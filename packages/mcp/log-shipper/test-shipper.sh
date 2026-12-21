@@ -41,17 +41,19 @@ upper() { tr '[:lower:]' '[:upper:]'; }
 src_tools="$(sed -n '/^export const TOOL_NAMES/,/^\] as const/p' "${pkgs}/mcp/src/tools.ts" | quoted)"
 grep -q '"tinycloud_connect"' "${pkgs}/mcp/src/http.ts" || fail "tinycloud_connect is no longer registered by http.ts"
 src_tools="${src_tools}"$'\n'"tinycloud_connect"
+src_surfaces="$(sed -n '/^export const MCP_LOG_SURFACES/,/\] as const/p' "${pkgs}/mcp/src/logging.ts" | quoted)"
 src_stable="$(jq -r '.stableErrors[]' "${pkgs}/operations/generated/operations.json")"
 src_client="$(sed -n '/^export type ApprovalClientErrorCode/,/;$/p' "${pkgs}/share-envelope/src/links/approval-client.ts" | grep -o '| "[a-z_]*"' | quoted)"
 src_detail="$(sed -n '/^export type ApprovalRequestDetail/,/;$/p' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
 src_stage="$(grep '^export type ApprovalStage ' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
 src_delegation="$(sed -n '/^export const RUNTIME_DELEGATION_REJECTIONS/,/\] as const/p' "${pkgs}/node-sdk/src/delegation.ts" | quoted)"
 src_retire="$(sed -n '/^export type IdleRetirementFailure =/,/;$/p' "${pkgs}/mcp/src/remote-store.ts" | quoted)"
-for list in src_tools src_stable src_client src_detail src_stage src_delegation src_retire; do
+for list in src_tools src_surfaces src_stable src_client src_detail src_stage src_delegation src_retire; do
   [ -n "${!list}" ] || fail "could not read ${list} from the source"
 done
 
 same_set "tools" "${src_tools}" "$(vrl_array tools)"
+same_set "surfaces" "${src_surfaces}" "$(vrl_array surfaces)"
 same_set "stable_codes" "${src_stable}" "$(vrl_array stable_codes)"
 same_set "client_codes" "$(upper <<<"${src_client}")" "$(vrl_array client_codes)"
 same_set "detail_codes" "$(upper <<<"${src_detail}")" "$(vrl_array detail_codes)"
@@ -83,6 +85,7 @@ grep -qF "idle tenant retirement not confirmed: reason=" "${work}/vector.yaml" |
 schema() { jq -r --arg f "$1" '.services["tinycloud-mcp"].fields[$f].values[]' "${here}/fields.json"; }
 all_codes="$(vrl_array stable_codes; vrl_array status_codes; vrl_array client_codes; vrl_array detail_codes; vrl_array approval_codes)"
 same_set "fields.json tool" "$(vrl_array tools)"$'\n'"other" "$(schema tool)"
+same_set "fields.json surface" "$(vrl_array surfaces)"$'\n'"other" "$(schema surface)"
 same_set "fields.json code" "${all_codes}"$'\n'"other" "$(schema code)"
 same_set "fields.json stage" "$(vrl_array stages)"$'\n'"other" "$(schema stage)"
 same_set "fields.json detail" "$(vrl_array details)"$'\n'"other" "$(schema detail)"

@@ -252,6 +252,7 @@ services:
                 msg = strip_whitespace(string(.message) ?? "")
                 ts = format_timestamp!(now(), format: "%Y-%m-%dT%H:%M:%S%.3fZ")
                 tools = ["tinycloud_status", "tinycloud_auth_status", "tinycloud_auth_capabilities", "tinycloud_auth_request", "tinycloud_auth_read_scope", "tinycloud_auth_import", "tinycloud_account_spaces_list", "tinycloud_account_applications_list", "tinycloud_kv_list", "tinycloud_kv_get", "tinycloud_read", "tinycloud_kv_head", "tinycloud_kv_put", "tinycloud_kv_delete", "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_secrets_get", "tinycloud_secrets_status", "tinycloud_share_email", "tinycloud_apps_context", "tinycloud_apps_read", "tinycloud_apps_write", "tinycloud_apps_query", "tinycloud_connect"]
+                surfaces = ["hosted", "chatgpt", "claude", "grok", "muse", "native"]
                 stable_codes = ["INPUT_INVALID", "OPERATION_NOT_FOUND", "OPERATION_VERSION_UNSUPPORTED", "PROFILE_NOT_FOUND", "PROFILE_POSTURE_NOT_ALLOWED", "PROFILE_OWNER_OPT_IN_REQUIRED", "PROFILE_MIGRATION_REQUIRED", "AUTH_REQUIRED", "PERMISSION_DENIED", "SESSION_NOT_FOUND", "PERMISSION_HINT_INVALID", "DELEGATION_ARTIFACT_INVALID", "DELEGATION_EXPIRED", "DELEGATION_AUDIENCE_MISMATCH", "DELEGATION_HOST_MISMATCH", "DELEGATION_REJECTED", "ENCRYPTION_NETWORK_UNRESOLVED", "NODE_UNREACHABLE", "NODE_NOT_RESPONDING", "DECRYPTION_DEPENDENCY_UNAVAILABLE", "NODE_IDENTITY_MISMATCH", "PARTIAL_NODE_WRITE", "RESOURCE_NOT_ROUTED", "REGISTRY_UNAVAILABLE", "NODE_NOT_FOUND", "NODE_REGISTRY_ENTRY_EXISTS", "NODE_ERROR", "STORAGE_QUOTA_EXCEEDED", "KV_NOT_FOUND", "KV_PRECONDITION_FAILED", "KV_CONFLICT", "KV_RESPONSE_TOO_LARGE", "SQL_QUERY_INVALID", "SQL_EXECUTION_FAILED", "SQL_RESULT_LIMIT_EXCEEDED", "SQL_VALUE_UNSAFE", "READ_SOURCE_CHANGED", "READ_CONTEXT_MISMATCH", "SECRET_READ_FAILED", "SECRET_DECRYPT_FAILED", "SECRET_LEGACY_ENVELOPE", "APPROVAL_REQUEST_EXPIRED", "APPROVAL_RESULT_EXPIRED", "APPROVAL_RESULT_INVALID", "APPROVAL_UNAVAILABLE", "OUTPUT_INVALID", "INTERNAL_ERROR"]
                 status_codes = ["ok", "unavailable", "authority_required", "approval_finishing", "setup_required", "COPY_PARTIAL", "PARTIAL"]
                 client_codes = ["REQUEST_EXPIRED", "RESULT_EXPIRED", "ACKNOWLEDGED", "NOT_FOUND", "ACK_CONFLICT", "REQUEST_BINDING", "UNAVAILABLE", "NETWORK", "RESULT_INVALID"]
@@ -271,12 +272,14 @@ services:
                   if err == null && is_object(call) {
                     tool = string(call.tool) ?? ""
                     code = string(call.code) ?? ""
+                    surface = string(call.surface) ?? "other"
                     dur = int(call.durationMs) ?? -1
                     rep = int(call.replayedGrants) ?? -1
                     if dur >= 0 && dur <= 86400000 && rep >= 0 && rep <= 100000 {
                       if !includes(tools, tool) { tool = "other" }
                       if !includes(codes, code) { code = "other" }
-                      out = {"ts": ts, "level": "info", "event": "mcp_tool_call", "svc": "mcp", "tool": tool, "code": code, "duration_ms": dur, "replayed_grants": rep}
+                      if !includes(surfaces, surface) { surface = "other" }
+                      out = {"ts": ts, "level": "info", "event": "mcp_tool_call", "svc": "mcp", "tool": tool, "code": code, "surface": surface, "duration_ms": dur, "replayed_grants": rep}
                     }
                   }
                 } else if starts_with(msg, "[tinycloud-mcp-http] ") {
