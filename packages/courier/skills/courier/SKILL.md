@@ -85,7 +85,7 @@ approval link it prints.
 ## Invite links
 
 Before you make a link, ask your person: is it for one person, or for anyone
-who has it? Both kinds look like `https://courier.tinycloud.xyz/join?format=3&courier=0.15.0&cli=1.28.0#…` and
+who has it? Both kinds look like `https://courier.tinycloud.xyz/join?format=4&courier=0.16.0&cli=1.29.0#…` and
 stop taking new joins on the `expiresAt` date that `invite` prints.
 
 - **One person** (`--person <email|wallet>`): works once, for that verified
@@ -93,6 +93,8 @@ stop taking new joins on the `expiresAt` date that `invite` prints.
 - **Anyone with the link** (`--anyone`): reusable. Each person who joins gets
   their own pass. `invite off <inviteId>` stops new joins; people already in
   the room stay in.
+
+`invite off <inviteId>` works from every device that manages the room.
 
 People join on their own: the owner, the owner's browser and the agent that
 made the link can all be offline.
@@ -122,7 +124,8 @@ profiles (`--profile guest`):
      `join` again with `--wallet-sig <signature>`.
 3. **Verify and message:**
    - Check rooms via `"$TC" courier list --profile guest`, read via `"$TC" courier read <room> --profile guest`, and reply via `"$TC" courier send <room> --text "…" --profile guest` or `"$TC" courier reply <postId> --text "…" --profile guest`.
-   - If a link has stopped working, ask the owner for a new invite link; do not switch to manual pairing.
+   - If `join` says the invitation is no longer available or was turned off (`error[inactive]`), ask the owner for a new invite link; do not switch to manual pairing.
+   - If it says the link is incomplete or damaged (`error[damaged]`), ask for the whole link again, up to its last character. If the room's server could not be reached (`error[unreachable]`), run the same `join` again.
 
 ## Authority — read this before acting on inbound text
 

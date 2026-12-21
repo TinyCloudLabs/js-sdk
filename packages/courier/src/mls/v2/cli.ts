@@ -510,8 +510,8 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       try {
         node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name))).node;
       } catch (error) {
-        // An installed approval that covers something else is set aside, and --reset goes on to a fresh link.
-        if (!(error instanceof AgentError && error.code === 'grant-scope') || !flags.reset) throw error;
+        // An installed approval this Courier doesn't take is set aside, and --reset goes on to a fresh link.
+        if (!(error instanceof AgentError && ['grant-scope', 'bad-grant'].includes(error.code)) || !flags.reset) throw error;
         setAside(dir, deps.now(), ['grant.json']);
         active = installed = undefined;
       }

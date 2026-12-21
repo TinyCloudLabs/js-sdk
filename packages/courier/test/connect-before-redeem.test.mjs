@@ -226,6 +226,13 @@ test('connect asks for at most 30 days and refuses an approval that lasts longer
   assert.ok(!existsSync(join(h.dir('bot'), 'grant.json')));
   h.state.stdin = await h.grantFor(key, 30);
   assert.equal((await h.run('connect', '--profile', 'bot', '--grant', '-')).code, 0);
+
+  // An approval that was installed with a longer lifetime: the same line, and --reset gets a fresh link.
+  const long = await h.grantFor(key, 31);
+  h.write('bot', 'grant.json', { ...h.read('bot', 'grant.json'), ...JSON.parse(long), expiresAt: new Date(Date.now() + 31 * 86_400_000).toISOString() });
+  assert.deepEqual((await h.run('connect', '--profile', 'bot')).err, ['error[bad-grant]: The approval lasts longer than 30 days.']);
+  assert.equal(JSON.parse((await h.run('connect', '--profile', 'bot', '--reset')).out[0]).state, 'awaiting-grant');
+  assert.ok(!existsSync(join(h.dir('bot'), 'grant.json')));
 });
 
 test('an approval that covers something else: nothing is saved, and the command it names gets a fresh link', async (t) => {
