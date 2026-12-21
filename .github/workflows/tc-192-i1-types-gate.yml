@@ -23,6 +23,7 @@ jobs:
       # signatures, out-of-bounds access) in the SDK verifier; about 8 of 400
       # processes fail with it on, 0 with it off, and 0 on newer Bun.
       BUN_JSC_useConcurrentJIT: "0"
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
 
