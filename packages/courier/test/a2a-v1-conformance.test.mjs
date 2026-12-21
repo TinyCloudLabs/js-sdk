@@ -9,7 +9,7 @@ import {
 import { base64urlnopad } from '@scure/base';
 import { device } from '../dist/mls/mls.js';
 import { openRooms } from '../dist/mls/v2/workspace.js';
-import { memoryNode, wallet, MANAGER } from './support-v2.mjs';
+import { joinRooms, memoryNode, wallet, MANAGER } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
 const memoryVault = () => ({ value: undefined, async load() { return this.value; }, async save(v) { this.value = v; }, close() {} });
@@ -35,13 +35,13 @@ async function setup(n) {
   for (let i = 0; i < n; i++) {
     const link = await owner.invite(general, { role: 'agent' });
     const a = await open(i === 0 ? 'Worker' : `Worker ${i + 1}`);
-    await a.join(link.url);
+    await joinRooms(node, a, link.url);
     agents.push({ a });
   }
   await owner.refresh();
   for (const { a } of agents) await a.refresh();
   return {
-    owner, agents, general,
+    node, owner, agents, general,
     cleanup: async () => { for (const r of [owner, ...agents.map((x) => x.a)]) await r.close().catch(() => undefined); },
   };
 }
@@ -255,12 +255,12 @@ test('A2A v1.0.0 PascalCase RPC + StreamResponse + multi-part preservation over 
 });
 
 test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandler (two-room taskId routing, blocking SendMessage, SSE)', async (t) => {
-  const { owner, agents: [{ a }], general, cleanup } = await setup(1);
+  const { node, owner, agents: [{ a }], general, cleanup } = await setup(1);
   t.after(cleanup);
   await a.refresh();
   await owner.refresh();
   const room2 = await owner.createRoom('ops');
-  await a.join((await owner.invite(room2, { role: 'agent' })).url);
+  await joinRooms(node, a, (await owner.invite(room2, { role: 'agent' })).url);
   await owner.refresh();
   await a.refresh();
 

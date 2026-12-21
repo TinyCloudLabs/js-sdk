@@ -2,6 +2,7 @@
 export * from './capability.js'
 export * from './room-mls.js'
 export * from './invite.js'
+export * from './bundle.js'
 export * from './log.js'
 export * from './meta.js'
 export * from './revocation.js'

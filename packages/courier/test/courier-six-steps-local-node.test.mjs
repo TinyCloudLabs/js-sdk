@@ -16,8 +16,9 @@ import { activateSessionWithHost } from '@tinycloud/sdk-core';
 import { nodeOpts } from '@tinycloud/courier';
 import { defaultNodeFactory, managerPermissions, MANAGER_PRESET } from '../dist/mls/agent-grant.js';
 import { createEmailProofVerifier } from '../dist/mls/v2/email.js';
-import { main, defaultConnectRoom } from '../dist/mls/v2/cli.js';
-import { client, openRooms, webAppPermissions, parseInviteLink, invitePolicyKey, inviteIdOfLink, ticketForGuest, LINK_FORMAT } from '../dist/mls/v2/index.js';
+import { device } from '../dist/mls/mls.js';
+import { main, defaultConnectRoom, defaultInviteAccess } from '../dist/mls/v2/cli.js';
+import { client, openRooms, webAppPermissions, inviteBundleKey, invitePolicyKey, inviteIdOfLink, inviteReadSession, INVITE_PROBLEM_MESSAGES, nodeErrorCode, parseInviteStub, resolveInviteLink, ticketForGuest, ucanCid, LINK_FORMAT } from '../dist/mls/v2/index.js';
 import { courierRegistryFixtureEnv, installCourierRegistryFixture } from './support/registry-fixture.mjs';
 import { makeWitness, makeWitnessCompleteProof, makeWitnessStoredVerifier } from './support/witness-stub.mjs';
 
@@ -141,8 +142,45 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
     assert.equal(u.searchParams.get('format'), String(LINK_FORMAT.format));
     assert.equal(u.searchParams.get('courier'), LINK_FORMAT.courier);
     assert.equal(u.searchParams.get('cli'), LINK_FORMAT.cli);
-    assert.ok(u.hash.length > 20, 'the secret stays in the fragment');
+    assert.deepEqual([...new URLSearchParams(u.hash.slice(1)).keys()], ['k', 't', 'a', 'h'], 'the fragment holds the key, the ticket id, the account and this node');
+    assert.ok(url.length < 240, `the link is ${url.length} characters`);
   }
+
+  // A guest opens the link with requests signed by the link's own key. The node gets exactly one delegation reference and
+  // no ticket: neither the ticket nor the stand-in header the SDK's signer asks for is ever sent.
+  const access = defaultInviteAccess;
+  const wire = async (fn) => {
+    const seen = [], real = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const sent = { url: request.url, method: request.method, headers: Object.fromEntries(request.headers), body: await request.clone().text() };
+      const response = await real(input, init);
+      seen.push({ ...sent, status: response.status, answer: await response.clone().text() });
+      return response;
+    };
+    try { return { result: await fn().then((value) => ({ value }), (error) => ({ error })), seen }; } finally { globalThis.fetch = real; }
+  };
+  const opened = await wire(() => resolveInviteLink(anyoneUrl, { access }));
+  assert.ok(opened.result.value, String(opened.result.error));
+  const anyoneLink = opened.result.value;
+  assert.equal(anyoneLink.room, room);
+  assert.equal(anyoneLink.spaceId, spaceId);
+  assert.equal(opened.seen.length, 1, 'one read opens the link');
+  assert.equal(new URL(opened.seen[0].url).pathname, '/invoke');
+  const payloadOf = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+  const stub = parseInviteStub(anyoneUrl);
+  const jwts = JSON.stringify([opened.seen[0].headers, opened.seen[0].body, opened.seen[0].url]).match(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g);
+  assert.equal(jwts.length, 1, 'one signed request and nothing else');
+  assert.deepEqual(payloadOf(jwts[0]).prf, [stub.ticketCid]);
+  assert.deepEqual(Object.keys(payloadOf(jwts[0]).att), [`${spaceId}/kv/${inviteBundleKey(stub.inviteId)}`]);
+  assert.ok(payloadOf(jwts[0]).exp - Date.now() / 1000 <= 125, 'the request is short-lived');
+  const sentText = JSON.stringify(opened.seen.map(({ answer: _a, ...sent }) => sent));
+  assert.equal(ucanCid(anyoneLink.inviteTicket.hops.at(-1)), stub.ticketCid);
+  for (const [what, jwt] of [['the ticket', anyoneLink.inviteTicket.hops.at(-1)], ['the stand-in header', inviteReadSession(stub).delegationHeader.Authorization]]) {
+    assert.ok(!sentText.includes(jwt) && !sentText.includes(jwt.split('.')[1]), `${what} is not on the wire`);
+  }
+  assert.ok(!jwts.some((j) => !payloadOf(j).prf.length), 'no request without a delegation behind it');
+  const emailLink = await resolveInviteLink(emailUrl, { access });
 
   // STEP 3 + 4: the second agent redeems the link. The person-only link asks for the email code and finishes
   // without a browser. Nothing of the owner's runs during any join: each call above has exited.
@@ -159,6 +197,9 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   assert.equal(JSON.parse(acquired.stdout.trim()).status, 'acquired');
   const emailJoin = await ok(['join', emailUrl, '--consent', '--profile', 'guest2', '--name', 'Emailer']);
   assert.equal(JSON.parse(emailJoin.stdout.trim()).joined, true);
+  const kept = fs.readdirSync(path.join(home, 'profiles', 'guest1')).filter((f) => fs.statSync(path.join(home, 'profiles', 'guest1', f)).isFile()).map((f) => fs.readFileSync(path.join(home, 'profiles', 'guest1', f), 'utf8')).join('\n');
+  const standIns = (kept.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g) ?? []).map(payloadOf).filter((p) => p.iss?.startsWith('did:key:') && p.iss.split('#')[0] === p.aud?.split('#')[0]);
+  assert.deepEqual(standIns, [], 'the stand-in header is not kept');
   const guest1Key = JSON.parse(fs.readFileSync(path.join(home, 'profiles', 'guest1', 'session-key.json'), 'utf8'));
 
   // STEP 5: the owner posts from the web app: the account's own web device holds room.post and the post shows the owner.
@@ -170,10 +211,14 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   const webNode = await defaultNodeFactory(host);
   await webNode.restoreSession({ ...webGrant, jwk: webKey.jwk, tinycloudHosts: [host] });
   const proof = { root: webGrant.delegationHeader.Authorization };
+  let deletesFail = false;
   const web = await openRooms({
     vault: memoryVault(), name: 'Owner (web)', role: 'human', seed: Buffer.from(webKey.jwk.d, 'base64url'), allRooms: true,
     session: { account: ownerDid, spaceId, host, proof, postAs: proof },
-    connect: (scope) => defaultConnectRoom(scope, webNode, webKey),
+    connect: async (scope) => {
+      const c = await defaultConnectRoom(scope, webNode, webKey);
+      return { ...c, node: { ...c.node, del: async (...a) => { if (deletesFail) throw new Error('The node is unavailable. Try again in a moment.'); return c.node.del(...a); } } };
+    },
     recipients: { email: createEmailProofVerifier(credentialDeps.verifyStored) },
   });
   t.after(() => web.close().catch(() => undefined));
@@ -234,43 +279,68 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
 
   // Turning the anyone link off ends the link's access at the node; the people who joined with it stay in.
   const probeKey = await import('../dist/mls/agent-grant.js').then((m) => m.newSessionKey());
-  const ticketWorks = async (url) => {
-    const link = parseInviteLink(url);
+  const ticketWorks = async (link) => {
     const key = invitePolicyKey(inviteIdOfLink(link));
     try {
       const conn = await defaultConnectRoom({ account: link.account, spaceId: link.spaceId, host: link.host, proof: await ticketForGuest(link, probeKey.did), via: 'invite' }, undefined, probeKey);
       return (await conn.node.get(key)) !== undefined;
     } catch { return false; }
   };
-  assert.equal(await ticketWorks(anyoneUrl), true, 'before it is turned off, the link reaches the node');
+  assert.equal(await ticketWorks(anyoneLink), true, 'before it is turned off, the link reaches the node');
   const anyoneInvite = lines((await ok(['invite', 'list', '--profile', 'owner'])).stdout).find((i) => i.mode === 'anyone');
   await ok(['invite', 'off', anyoneInvite.inviteId, '--profile', 'owner']);
   await until('the link ticket ended at the node', async () => {
     await ok(['read', room, '--profile', 'guest1']);
     await ok(['read', room, '--profile', 'owner']);
-    return !(await ticketWorks(anyoneUrl));
+    return !(await ticketWorks(anyoneLink));
   }, 60000);
   // An invite nobody used ends at the node too: turning it off succeeds and its ticket can no longer read the room's keys.
   const unusedUrl = JSON.parse((await ok(['invite', 'Ops', '--anyone', '--profile', 'owner'])).stdout.trim()).url;
-  // The ticket is not tried before it is turned off: trying it would make the node know it, which is what this checks without.
-  const unusedInvite = lines((await ok(['invite', 'list', '--profile', 'owner'])).stdout).find((i) => i.inviteId === inviteIdOfLink(parseInviteLink(unusedUrl)));
+  // The link is not opened before it is turned off, so this checks an invite no guest ever touched.
+  const unusedInvite = lines((await ok(['invite', 'list', '--profile', 'owner'])).stdout).find((i) => i.inviteId === parseInviteStub(unusedUrl).inviteId);
   assert.ok(unusedInvite, 'the unused invite is listed');
   await ok(['invite', 'off', unusedInvite.inviteId, '--profile', 'owner']);
-  assert.equal(await ticketWorks(unusedUrl), false, 'the unused link ticket can no longer read the room keys');
+  const ended = await wire(() => resolveInviteLink(unusedUrl, { access }));
+  assert.equal(ended.result.error?.problem, 'inactive', 'the unused link no longer opens');
+  assert.equal(ended.seen.length, 1);
+  assert.equal(ended.seen[0].status, 401);
+  assert.equal(nodeErrorCode(ended.seen[0].answer), 'delegation_revoked', 'the node says the ticket was revoked');
+  // Turning it off again changes nothing and succeeds.
+  await ok(['invite', 'off', unusedInvite.inviteId, '--profile', 'owner']);
+  // When the sealed invite cannot be deleted the command says so, the ticket has ended all the same, and trying again finishes.
+  const retry = await web.invite(room);
+  deletesFail = true;
+  await assert.rejects(web.inviteOff(retry.inviteId), /unavailable/);
+  deletesFail = false;
+  assert.equal((await wire(() => resolveInviteLink(retry.url, { access }))).result.error?.problem, 'inactive');
+  await web.inviteOff(retry.inviteId);
+  // An invite that runs out stops opening on its own.
+  const accountNode = (await defaultConnectRoom({ account: ownerDid, spaceId, host, proof, via: 'account' }, webNode, webKey)).node;
+  const brief = await client.invite(accountNode, { account: ownerDid, room, metaKey: anyoneLink.metaKey, proof, revoked: new Map() }, await device(0, Buffer.from(webKey.jwk.d, 'base64url')), { spaceId, host, mode: 'anyone', expiresAt: Date.now() + 5000 });
+  assert.equal((await resolveInviteLink(brief.url, { access })).room, room, 'it opens until it runs out');
+  await sleep(6500);
+  const ranOut = await wire(() => resolveInviteLink(brief.url, { access }));
+  assert.equal(ranOut.result.error?.problem, 'inactive', JSON.stringify(ranOut.seen.map((x) => [x.status, x.answer])));
+  await client.inviteOff(accountNode, { account: ownerDid, room, state: { off: [brief.inviteId], members: [] }, proof, revoked: new Map() }, brief.inviteId);
+  // The sealed invites went with the links; the two that are left belong to live invites.
+  const keysOf = async () => (await web.invites(room), await ownerNode.kvForSpace(spaceId).list({ prefix: 'xyz.tinycloud.courier/invites/' })).data.keys.filter((x) => x.endsWith('/bundle.json'));
+  assert.deepEqual(await keysOf(), [inviteBundleKey(inviteIdOfLink(emailLink))]);
   const late = await cli(['join', anyoneUrl, '--consent', '--profile', 'late']);
   assert.notEqual(late.code, 0, 'a turned-off link admits nobody new');
+  assert.ok(late.stderr.includes(INVITE_PROBLEM_MESSAGES.inactive), late.stderr);
   await ok(['send', room, '--text', 'still here', '--profile', 'guest1']);
 
   // Removing a member ends their access: they can no longer post, and the link they came with admits nobody else.
   const members = lines((await ok(['list', '--profile', 'owner'])).stdout)[0].members;
   const emailer = members.find((m) => m.name === 'Emailer');
   assert.ok(emailer, 'the person-only guest is a member');
-  assert.equal(await ticketWorks(emailUrl), true, 'before the removal, the person link reaches the node');
+  assert.equal(await ticketWorks(emailLink), true, 'before the removal, the person link reaches the node');
   await ok(['room', 'remove', room, emailer.id, '--profile', 'owner']);
   await until('the person link ticket ended at the node', async () => {
     await ok(['read', room, '--profile', 'owner']);
-    return !(await ticketWorks(emailUrl));
+    return !(await ticketWorks(emailLink));
   }, 60000);
+  assert.deepEqual(await keysOf(), [], 'removing the member deleted the invite they came by');
   const afterRemove = await cli(['send', room, '--text', 'should not post', '--profile', 'guest2']);
   assert.notEqual(afterRemove.code, 0, 'the removed member cannot post');
   const final = lines((await ok(['read', room, '--limit', '50', '--profile', 'owner'])).stdout).map((p) => p.text);

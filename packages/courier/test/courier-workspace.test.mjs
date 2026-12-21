@@ -5,7 +5,7 @@ import { base64urlnopad } from '@scure/base';
 import { device } from '../dist/mls/mls.js';
 import { openRooms } from '../dist/mls/v2/workspace.js';
 import { NodeError } from '../dist/mls/v2/node.js';
-import { wallet, memoryNode, emailIssuer, MANAGER } from './support-v2.mjs';
+import { wallet, memoryNode, emailIssuer, MANAGER, joinRooms } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
 const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -38,9 +38,9 @@ test('a guest joins from a link while everybody is offline, and both agents wake
   a.down.value = true; // the first agent is offline
 
   const b = await member(node, { name: 'Bea agent' });
-  const joined = await b.rooms.join(link.url);
+  const joined = await joinRooms(node, b.rooms, link.url);
   assert.deepEqual(joined, { room, name: 'Launch', already: false });
-  assert.deepEqual((await b.rooms.join(link.url)).already, true);
+  assert.deepEqual((await joinRooms(node, b.rooms, link.url)).already, true);
   assert.equal(b.scopes[0].via, 'invite');
   assert.ok(b.rooms.snapshot().members.some((m) => m.name === 'Ada agent'), 'the saved roster names the people already there');
 
@@ -78,7 +78,7 @@ test('agents wake on a mention only, and stop answering each other after five tu
   const a = await member(node, { owner, name: 'A' });
   const room = await a.rooms.createRoom('Talk');
   const b = await member(node, { name: 'B' });
-  await b.rooms.join((await a.rooms.invite(room)).url);
+  await joinRooms(node, b.rooms, (await a.rooms.invite(room)).url);
   await a.rooms.refresh();
   await a.rooms.send(room, 'for nobody');
   await b.rooms.refresh();
@@ -100,17 +100,17 @@ test('a one-person invite needs the email proof, works once, and lets the same d
   const link = await a.rooms.invite(room, { recipient: 'Bea@Example.com' });
   assert.deepEqual([link.mode, link.recipient], ['person', 'bea@example.com']);
   const b = await member(node, { name: 'B', recipients });
-  await assert.rejects(b.rooms.join(link.url), /email/);
+  await assert.rejects(joinRooms(node, b.rooms, link.url), /email/);
   const recipient = { kind: 'email', identifier: 'bea@example.com', credential: issuer.issue('bea@example.com', b.key.did) };
-  await b.rooms.join(link.url, { recipient });
+  await joinRooms(node, b.rooms, link.url, { recipient });
   await a.rooms.refresh();
   assert.equal((await a.rooms.invites(room))[0].joined, 1);
   // Someone else cannot use it again, not even with the proof.
   const c = await member(node, { name: 'C', recipients });
-  await assert.rejects(c.rooms.join(link.url, { recipient: { ...recipient, credential: issuer.issue('bea@example.com', c.key.did) } }), /already used/);
+  await assert.rejects(joinRooms(node, c.rooms, link.url, { recipient: { ...recipient, credential: issuer.issue('bea@example.com', c.key.did) } }), /already used/);
   // The vault was lost after the join: the same device takes its place again.
   const fresh = await member(node, { key: b.key, name: 'B', recipients });
-  await fresh.rooms.join(link.url, { recipient });
+  await joinRooms(node, fresh.rooms, link.url, { recipient });
   await fresh.rooms.send(room, 'back');
   await a.rooms.refresh();
   assert.deepEqual(texts(a.rooms), ['back']);
@@ -125,7 +125,7 @@ test('an invite that is turned off lets nobody else in', async () => {
   await a.rooms.inviteOff(link.inviteId);
   assert.equal((await a.rooms.invites())[0].active, false);
   const b = await member(node, { name: 'B' });
-  await assert.rejects(b.rooms.join(link.url), /turned off|401/);
+  await assert.rejects(joinRooms(node, b.rooms, link.url), (e) => e.problem === 'inactive' && /no longer available/.test(e.message));
   await assert.rejects(a.rooms.inviteOff('nope'), (e) => e.code === 'no-invite');
   await assert.rejects(b.rooms.createRoom('x'), (e) => e.code === 'invalid-input');
 });
@@ -139,8 +139,8 @@ test('a removed member leaves the room; a room that fails does not stop the othe
   const b = await member(node, { name: 'B' });
   const broken = new Set();
   const split = await b.open({ connect: async (scope) => ({ node: new Proxy(node, { get: (t, p) => typeof t[p] !== 'function' ? t[p] : (...x) => { if (broken.has(scope.account)) throw new NodeError('unavailable', 'The node is unavailable. Try again in a moment.'); return t[p](...x); } }) }) });
-  await split.join((await a.rooms.invite(room)).url);
-  await split.join((await z.rooms.invite(room2)).url);
+  await joinRooms(node, split, (await a.rooms.invite(room)).url);
+  await joinRooms(node, split, (await z.rooms.invite(room2)).url);
   await z.rooms.refresh();
   broken.add(owner.account);
   await z.rooms.send(room2, 'still here');
@@ -161,8 +161,8 @@ test('a message and a membership change at the same moment: the message arrives 
   const room = await a.rooms.createRoom('R');
   const link = await a.rooms.invite(room);
   const b = await member(node, { name: 'B' }), c = await member(node, { name: 'C' });
-  await b.rooms.join(link.url);
-  await Promise.all([a.rooms.send(room, 'hello'), c.rooms.join(link.url)]);
+  await joinRooms(node, b.rooms, link.url);
+  await Promise.all([a.rooms.send(room, 'hello'), joinRooms(node, c.rooms, link.url)]);
   for (const m of [b, c, a]) { await m.rooms.refresh(); await m.rooms.refresh(); }
   assert.deepEqual(texts(b.rooms), ['hello']);
   assert.deepEqual(texts(a.rooms), ['hello']);
@@ -176,7 +176,7 @@ test('a renewed approval reaches guests inside the room, so they stay after the 
   const a = await member(node, { owner, name: 'A', key: k, proof: short });
   const room = await a.rooms.createRoom('R');
   const b = await member(node, { name: 'B' });
-  await b.rooms.join((await a.rooms.invite(room)).url);
+  await joinRooms(node, b.rooms, (await a.rooms.invite(room)).url);
   await a.rooms.refresh();
   const before = JSON.parse(b.vault.value).rooms[room].client.proof;
   const renewed = await member(node, { owner, name: 'A', key: k, vault: a.vault });

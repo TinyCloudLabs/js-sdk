@@ -68,7 +68,7 @@ function harness() {
       if (saveVault) await vault.save(JSON.stringify({ secret: 'placeholder' }));
       return {
         device: agentId, snapshot, refresh: async () => {}, listen: async () => [],
-        send: async () => {}, takeWakes: async () => state.wakes.splice(0), close: async () => {},
+        send: async () => {}, takeWakes: async () => state.wakes.splice(0), takeNotices: async () => [], close: async () => {},
       };
     },
   };

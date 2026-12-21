@@ -2,13 +2,21 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { LINK_FORMAT, OLD_LINK_MESSAGE, buildInviteLink, compareVersions, linkMarker, linkProblem, newerLinkMessage, parseInviteLink } from '../dist/mls/v2/index.js';
+import { LINK_FORMAT, OLD_LINK_MESSAGE, buildInviteLink, compareVersions, linkMarker, linkProblem, newerLinkMessage, parseInviteStub } from '../dist/mls/v2/index.js';
+import { issueInvite } from '../dist/mls/v2/invite.js';
+import { MANAGER, newDevice, wallet } from './support-v2.mjs';
 
 const repo = new URL('../../../', import.meta.url);
 const base = 'https://courier.tinycloud.xyz/join';
 
-test('the marker sits before the # and says nothing secret', () => {
-  const url = new URL(buildInviteLink({ v: 3, account: 'did:pkh:eip155:1:0x' + '1'.repeat(40), room: 'ch_1', spaceId: 's', host: 'https://node.example', inviteKey: new Uint8Array(32), metaKey: new Uint8Array(32), inviteTicket: { root: 'r' } }));
+async function sampleLink() {
+  const w = wallet(), d = await newDevice();
+  const { link } = await issueInvite({ seed: Buffer.from(JSON.parse(d.secret).seed, 'base64url'), proof: await w.delegate(d.id, [{ path: 'rooms/', abilities: MANAGER }]), account: w.account, room: 'ch_1', spaceId: w.space, host: 'https://node.example', metaKey: new Uint8Array(32), mode: 'anyone' });
+  return buildInviteLink(link);
+}
+
+test('the marker sits before the # and says nothing secret', async () => {
+  const url = new URL(await sampleLink());
   assert.equal(url.pathname, '/join');
   assert.deepEqual([...url.searchParams.keys()], ['format', 'courier', 'cli']);
   assert.deepEqual(linkMarker(url.href), { ...LINK_FORMAT });
@@ -18,10 +26,10 @@ test('the marker sits before the # and says nothing secret', () => {
 
 test('a link for a newer release stops with one line and the command to run', () => {
   const line = 'This invite needs @tinycloud/cli 9.1.0 or newer (Courier 8.0.0). Set INVITATION_URL to the invite link, then run: npx --prefix "$HOME" -y -p @tinycloud/cli@9.1.0 tinycloud courier join "$INVITATION_URL" --consent';
-  const url = `${base}?format=3&courier=8.0.0&cli=9.1.0#v=3`;
-  assert.equal(linkProblem(url, '0.15.0'), line);
-  assert.equal(linkProblem(`${base}?format=4&courier=0.15.0&cli=9.1.0#v=4`), newerLinkMessage({ format: 4, courier: '0.15.0', cli: '9.1.0' }));
-  assert.throws(() => parseInviteLink(url), { message: line });
+  const url = `${base}?format=4&courier=8.0.0&cli=9.1.0#x=1`;
+  assert.equal(linkProblem(url, '0.16.0'), line);
+  assert.equal(linkProblem(`${base}?format=5&courier=0.16.0&cli=9.1.0#x=1`), newerLinkMessage({ format: 5, courier: '0.16.0', cli: '9.1.0' }));
+  assert.throws(() => parseInviteStub(url), { message: line });
   assert.ok(!/sudo|npm i/.test(line) && !line.includes('\n'));
   assert.equal(linkProblem(url, '8.0.0'), undefined);
 });
@@ -30,24 +38,24 @@ test('a link that names no newer CLI never points at an older release', () => {
   const latest = 'This invite needs a newer Courier. Set INVITATION_URL to the invite link, then run: npx --prefix "$HOME" -y -p @tinycloud/cli@latest tinycloud courier join "$INVITATION_URL" --consent';
   // A newer Courier but an older or equal CLI in the marker: the line names the latest CLI, never cli=1.2.3.
   for (const cli of ['1.2.3', LINK_FORMAT.cli]) {
-    const url = `${base}?format=3&courier=8.0.0&cli=${cli}#v=3`;
-    assert.equal(linkProblem(url, '0.15.0'), latest);
-    assert.equal(linkProblem(url, '0.15.0', '1.40.0'), latest);
-    assert.ok(!linkProblem(url, '0.15.0', '1.40.0').includes(`@${cli} `));
+    const url = `${base}?format=4&courier=8.0.0&cli=${cli}#x=1`;
+    assert.equal(linkProblem(url, '0.16.0'), latest);
+    assert.equal(linkProblem(url, '0.16.0', '1.40.0'), latest);
+    assert.ok(!linkProblem(url, '0.16.0', '1.40.0').includes(`@${cli} `));
   }
   // A CLI newer than the first that reads the format, but not newer than the one running.
-  assert.equal(linkProblem(`${base}?format=4&courier=0.15.0&cli=1.30.0#v=4`, '0.15.0', '1.40.0'), latest);
+  assert.equal(linkProblem(`${base}?format=5&courier=0.16.0&cli=1.30.0#x=1`, '0.16.0', '1.40.0'), latest);
   // Newer than the running CLI: that release is named.
-  assert.match(linkProblem(`${base}?format=3&courier=8.0.0&cli=1.41.0#v=3`, '0.15.0', '1.40.0'), /@tinycloud\/cli@1\.41\.0 tinycloud courier join "\$INVITATION_URL" --consent$/);
+  assert.match(linkProblem(`${base}?format=4&courier=8.0.0&cli=1.41.0#x=1`, '0.16.0', '1.40.0'), /@tinycloud\/cli@1\.41\.0 tinycloud courier join "\$INVITATION_URL" --consent$/);
   // The running CLI is older than the link's: run that one.
-  assert.match(linkProblem(`${base}?format=3&courier=0.15.0&cli=1.41.0#v=3`, '0.15.0', '1.40.0'), /@1\.41\.0 /);
-  assert.equal(linkProblem(`${base}?format=3&courier=0.15.0&cli=1.39.0#v=3`, '0.15.0', '1.40.0'), undefined);
+  assert.match(linkProblem(`${base}?format=4&courier=0.16.0&cli=1.41.0#x=1`, '0.16.0', '1.40.0'), /@1\.41\.0 /);
+  assert.equal(linkProblem(`${base}?format=4&courier=0.16.0&cli=1.39.0#x=1`, '0.16.0', '1.40.0'), undefined);
 });
 
 test('a link without a marker, or with an older one, is from an older Courier', () => {
-  for (const url of [`${base}#v=2&owner=x&claimKey=y`, `${base}#claimKey=y`, `${base}?format=2&courier=0.13.0&cli=1.25.2#x=1`, `${base}?format=3&courier=0.15.0;rm&cli=1#x=1`]) {
+  for (const url of [`${base}#v=2&owner=x&claimKey=y`, `${base}#claimKey=y`, `${base}?format=2&courier=0.13.0&cli=1.25.2#x=1`, `${base}?format=3&courier=0.15.0&cli=1.28.0#v=3&owner=x`, `${base}?format=4&courier=0.16.0;rm&cli=1#x=1`]) {
     assert.equal(linkProblem(url), OLD_LINK_MESSAGE);
-    assert.throws(() => parseInviteLink(url), { message: OLD_LINK_MESSAGE });
+    assert.throws(() => parseInviteStub(url), { message: OLD_LINK_MESSAGE });
   }
   assert.equal(OLD_LINK_MESSAGE, 'This link is from an older Courier version. Ask for a new invite.');
 });

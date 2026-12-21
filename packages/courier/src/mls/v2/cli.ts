@@ -31,7 +31,8 @@ import { checkMlsApproval, createMlsRequest, readMlsOrders } from '../private-me
 import { canonicalAccount } from './capability.js';
 import { linkProblem } from './compat.js';
 import { createEmailProofVerifier } from './email.js';
-import { InviteFailure, inviteIdOfLink, invitePolicyKey, parseInviteLink, ticketForGuest, walletProofMessage, type RecipientProof } from './invite.js';
+import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
+import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
 import { openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
 
@@ -46,6 +47,8 @@ export interface AgentDeps {
   nodeFactory: NodeFactory;
   /** How a room reaches its node: the Room Manager session for the account's rooms, the ticket for invited ones. */
   connectRoom?: (scope: RoomScope, manager: NodeLike | undefined, key: SessionKey) => Promise<RoomConnection>;
+  /** How `join` reads the invite a link points to; defaults to the SDK's direct read. */
+  inviteAccess?: InviteAccess;
   credentialDeps?: Partial<CredentialDeps>;
   /** Opens the rooms of a profile; embedders and tests can supply their own. */
   openRooms?: typeof openRooms;
@@ -371,6 +374,13 @@ export async function defaultConnectRoom(scope: RoomScope, manager: NodeLike | u
   return { node: kvRoomNode(access.kv, { revokeDelegation: async () => { throw new NodeError('refused', 'Only the account can revoke.'); } }), ...(access.hooks ? { hooks: access.hooks } : {}) };
 }
 
+/** Read an invite's own records with the link's key: one signed request each, nothing activated first. */
+export const defaultInviteAccess: InviteAccess = async (session, delegation, host) => {
+  const { DelegatedAccess } = await import('@tinycloud/node-sdk');
+  const w = await bindings();
+  return new (DelegatedAccess as unknown as new (...a: unknown[]) => { kv: SdkKv })(session, delegation, host, w.invoke, w.invokeAny);
+};
+
 // ---------- the locked, verified session ----------
 
 interface Session extends WatchSession {
@@ -386,6 +396,7 @@ interface Session extends WatchSession {
 
 function roomsFailure(error: unknown, prog: string, name: string): unknown {
   if (error instanceof CourierError && error.code === 'old-vault') return oldProfile(prog, name);
+  if (error instanceof InviteLinkProblem) return new AgentError(error.problem, error.message);
   if (error instanceof InviteFailure) return new AgentError('invite', error.message.replace(/^invite: /, ''));
   if (error instanceof NodeError) return new AgentError(error.code === 'refused' ? 'refused' : 'unavailable', error.message);
   return error;
@@ -427,7 +438,10 @@ async function withRooms<T>(name: string, deps: AgentDeps, run: (session: Sessio
   let session: Session | undefined;
   try {
     session = await openSession(dir, profile, key, deps, prog, lock);
-    if (opts.refresh !== false) await session.rooms.refresh();
+    if (opts.refresh !== false) {
+      await session.rooms.refresh();
+      for (const line of await session.rooms.takeNotices()) deps.stderr(safeText(line));
+    }
     session.sseTargets = await session.rooms.listen();
     return await run(session);
   } catch (error) {
@@ -514,6 +528,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         connect: (scope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key), recipients: { email: emailVerifier(deps) }, now: deps.now,
       });
       await rooms.refresh();
+      for (const line of await rooms.takeNotices()) deps.stderr(safeText(line));
       emit(deps, {
         state: 'active', profile: name, device: rooms.device, account, expiresAt: active.expiresAt,
         rooms: rooms.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText(c.name).slice(0, 256) })),
@@ -657,8 +672,8 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const problem = linkProblem(raw, undefined, deps.cliVersion);
   if (problem) throw new AgentError('link-version', problem);
   if (!flags.consent) throw new AgentError('usage', 'Joining needs your person\'s go-ahead: ask them, then run this again with --consent.');
-  let link;
-  try { link = parseInviteLink(raw); } catch (error) { throw roomsFailure(error, prog, name); }
+  let stub;
+  try { stub = parseInviteStub(raw); } catch (error) { throw roomsFailure(error, prog, name); }
   const label = flags.name;
   if (label !== undefined && (!label.trim() || label.length > 80)) throw new AgentError('usage', '--name must be 1-80 characters.');
   const dir = profileDir(homeOf(deps), name, true);
@@ -666,12 +681,14 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const key = ensureKey(dir);
   if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
   if (!profile) {
-    profile = { v: 2, name, host: link.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
+    profile = { v: 2, name, host: stub.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
   }
   if (label) profile.label = label;
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {
     throw new AgentError('awaiting-grant', `Profile ${name} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name}\` first, or join with another --profile.`);
   }
+  let link: InviteLink;
+  try { link = await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
   writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
   return withRooms(name, deps, async (session) => {
     const guest = session.rooms.device;
@@ -707,7 +724,7 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
       }
       recipient = { kind: 'wallet', identifier: wallet, sig: flags['wallet-sig'] };
     }
-    const joined = await session.rooms.join(raw, recipient ? { recipient } : {});
+    const joined = await session.rooms.join(link, recipient ? { recipient } : {});
     emit(deps, { joined: true, room: safeId(joined.room), name: safeText(joined.name).slice(0, 256), already: joined.already, profile: name });
     return 0;
   }, prog, { refresh: false });

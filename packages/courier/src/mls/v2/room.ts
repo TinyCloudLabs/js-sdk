@@ -6,15 +6,17 @@
 //   xyz.tinycloud.courier/streams/<room>/commits/<E>/<0..15> one commit record per epoch, lowest valid slot wins
 //   xyz.tinycloud.courier/streams/<room>/msg/<device>/<E>/<seq> application packets of one device in epoch E
 //   xyz.tinycloud.courier/invites/<inviteId>/policy.json     v3 invite policy
+//   xyz.tinycloud.courier/invites/<inviteId>/bundle.json     what the invite's link opens, sealed for its holder (bundle.ts)
 //   xyz.tinycloud.courier/invites/<inviteId>/status       `off` once the invite is turned off
 //   xyz.tinycloud.courier/invites/<inviteId>/requests/<did>  online admit requests
 //   xyz.tinycloud.courier/revocations/<cid>.json             signed revocation tombstones
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import type {Device} from '../mls.js'
-import {canonicalAccount, didKeyOf, ed25519KeyOfDid, lastLink, proofCids, validRoomId, type CapabilityProof} from './capability.js'
+import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, INVITE_OFF_MESSAGE, sealInviteBundle, stubOf} from './bundle.js'
+import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, proofCids, validRoomId, type CapabilityProof} from './capability.js'
 import {
-  INVITES, buildInviteLink, invitePolicyKey, inviteIdOfLink, inviteStatusKey, issueInvite, parseInviteLink, ticketForGuest, verifyInvitePolicy,
+  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, ticketForGuest, verifyInvitePolicy,
   type InviteJoin, type InviteLink, type InviteMode, type InvitePolicyV3, type Recipient, type RecipientProof, type RecipientVerifiers,
 } from './invite.js'
 import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from './log.js'
@@ -31,10 +33,15 @@ export interface RoomNode{
   /** Atomic create-if-absent (`ifNoneMatch: '*'`). 'exists' is HTTP 412. */
   create(key:string,value:string,auth:CapabilityProof):Promise<'created'|'exists'>
   put(key:string,value:string,auth:CapabilityProof):Promise<void>
+  /** Delete one key. A key that is not there is done. */
+  del(key:string,auth:CapabilityProof):Promise<void>
   list(prefix:string):Promise<string[]>
   /** Revoke a delegation at the node (TinyCloud revokeDelegation). */
   revokeDelegation(cid:string,auth:CapabilityProof):Promise<void>
-  /** Make the node know a delegation cut here, so it can be revoked later even if its holder never used it. */
+  /**
+   * Make the node know a delegation cut here, so it can be revoked later even if its holder never used it. An invite
+   * needs it: its guest names the ticket by id, so the node has to hold the ticket before the link is given out.
+   */
   activate?(proof:CapabilityProof):Promise<void>
 }
 
@@ -279,28 +286,61 @@ async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:s
 }
 
 // ---------- invites ----------
-export interface CreatedInvite{url:string;link:InviteLink;inviteId:string}
-/** Issue a v3 invite (invite.issue) and store its policy. */
+export interface CreatedInvite{url:string;link:InviteLink;inviteId:string;expiresAt:number}
+/**
+ * Issue a v3 invite (invite.issue): store its policy, then the sealed invite its link opens, then hand its ticket to the
+ * node. The link is returned only when all three are in place; otherwise what was written is taken back.
+ */
 export async function invite(node:RoomNode,c:RoomClient,device:Device,args:{spaceId:string;host:string;mode:InviteMode;recipient?:Recipient;role?:'human'|'agent';origin?:string;expiresAt?:number;at?:number}):Promise<CreatedInvite>{
+  if(!node.activate)return fail("This connection can't create invites.")
   const issued=await issueInvite({seed:deviceSeed(device),proof:c.proof,account:c.account,room:c.room,spaceId:args.spaceId,host:args.host,metaKey:c.metaKey??fail('Open this room on a device that already has its name before inviting people.'),
     mode:args.mode,...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),...(args.expiresAt?{expiresAt:args.expiresAt}:{}),...(args.at?{at:args.at}:{})})
-  if(await node.create(invitePolicyKey(issued.policy.inviteId),JSON.stringify(issued.policy),c.proof)==='exists')fail('Invite id collision. Try again.')
-  // The node knows the ticket before any guest uses it, so turning the invite off never depends on a first use.
-  await node.activate?.(issued.ticket)
-  return {url:buildInviteLink(issued.link,args.origin),link:issued.link,inviteId:issued.policy.inviteId}
+  const {link,policy}=issued, id=policy.inviteId
+  const url=buildInviteLink(link,args.origin), sealed=await sealInviteBundle(stubOf(link),bundleOf(link))
+  let taken=false
+  try{
+    taken=await node.create(invitePolicyKey(id),JSON.stringify(policy),c.proof)==='exists'
+    if(taken)fail('Invite id collision. Try again.')
+    if(await node.create(inviteBundleKey(id),sealed,c.proof)==='exists')fail('Invite id collision. Try again.')
+    await node.activate(issued.ticket)
+  }catch(e){
+    if(!taken)await abandonInvite(node,c,id)
+    throw e
+  }
+  await sweepInvites(node,c)
+  return {url,link,inviteId:id,expiresAt:policy.expiresAt}
+}
+/** Take back an invite whose link was never given out. Best effort: without its link nobody can use what is left. */
+export async function abandonInvite(node:RoomNode,c:RoomClient,inviteId:string){
+  await writeOff(node,c,inviteId).catch(()=>{})
+  await node.del(inviteBundleKey(inviteId),c.proof).catch(()=>{})
+}
+const writeOff=(node:RoomNode,c:RoomClient,inviteId:string)=>node.put(inviteStatusKey(inviteId),JSON.stringify({v:1,status:'off',at:Date.now()}),c.proof)
+/** Delete the sealed invites of this room that ended or were turned off. Only called after a write; never fails it. */
+async function sweepInvites(node:RoomNode,c:RoomClient,now=Date.now()){
+  const suffix='/bundle.json'
+  const keys=await node.list(INVITES).catch(()=>[] as string[])
+  for(const key of keys){
+    if(!key.endsWith(suffix))continue
+    try{
+      const id=key.slice(INVITES.length,-suffix.length)
+      const policy=await verifyInvitePolicy(JSON.parse(await node.get(invitePolicyKey(id))??'null'),{account:c.account,room:c.room})
+      if(policy.inviteId===id&&(now>policy.expiresAt+CLOCK_SKEW_MS||await inviteIsOff(node,id)))await node.del(key,c.proof)
+    }catch{/* another room's invite, or the next write tries again */}
+  }
 }
 async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>){
   const id=inviteIdOfLink(link)
   const raw=await node.get(invitePolicyKey(id))
-  if(!raw)return fail('This invitation is no longer available. Ask the person who invited you for a new link.')
-  if(await inviteIsOff(node,id))return fail('This invitation was turned off. Ask the person who invited you for a new link.')
-  return verifyInvitePolicy(JSON.parse(raw),{account:link.account,room:link.room,revoked})
+  if(!raw)throw new InviteLinkProblem('inactive')
+  if(await inviteIsOff(node,id))throw new InviteLinkProblem('inactive',INVITE_OFF_MESSAGE)
+  let policy:InvitePolicyV3|undefined
+  try{policy=JSON.parse(raw) as InvitePolicyV3}catch{/* not a policy */}
+  // The sealed invite and the policy describe one invite: same room, same space, same approval behind both.
+  if(policy?.room!==link.room||policy.spaceId!==link.spaceId||policy.proof?.root!==link.inviteTicket.root)throw new InviteLinkProblem('damaged')
+  return verifyInvitePolicy(policy,{account:link.account,room:link.room,revoked})
 }
-async function inviteIsOff(node:RoomNode,inviteId:string){
-  const raw=await node.get(inviteStatusKey(inviteId))
-  if(!raw)return false
-  try{return (JSON.parse(raw) as {status?:unknown}).status==='off'}catch{return false}
-}
+const inviteIsOff=async(node:RoomNode,inviteId:string)=>isOffStatus(await node.get(inviteStatusKey(inviteId)))
 export interface InviteEntry{policy:InvitePolicyV3;off:boolean}
 /** Every invite of the room whose policy verifies. */
 export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntry[]>{
@@ -318,27 +358,31 @@ export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntr
   return out.sort((a,b)=>a.policy.at-b.policy.at)
 }
 /**
- * Turn an invite off. Nobody new can join with it, and when its ticket is given the node stops accepting the
- * ticket whether or not anyone joined: guests who hold a ticket of their own keep their access.
+ * Turn an invite off. Nobody new can join with it: the room records it, its status says so and the sealed invite its
+ * link opens is deleted. With the ticket's id the node also stops accepting the ticket, whether or not anyone joined;
+ * guests who hold a ticket of their own keep their access. Safe to run again after a failure.
  */
-export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticket?:CapabilityProof,opts:SyncOpts={}){
+export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticketCid?:string,opts:SyncOpts={}){
   // First the room's own record: from this epoch on every member refuses a join under this invite, whenever it
   // reads the node. Members who joined earlier stay; they hold their own access.
   await sync(node,c,opts)
   if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,()=>commitMembership(c.state,{off:[inviteId],proof:c.proof}),opts)
-  await node.put(inviteStatusKey(inviteId),JSON.stringify({v:1,status:'off',at:Date.now()}),c.proof)
-  if(ticket)await revokeTicket(node,c,ticket)
+  await writeOff(node,c,inviteId)
+  // A failed delete does not keep the ticket alive; it is reported once the rest is done.
+  const failed=await node.del(inviteBundleKey(inviteId),c.proof).then(()=>undefined,(error:unknown)=>({error}))
+  if(ticketCid)await revokeTicket(node,c,ticketCid)
+  await sweepInvites(node,c)
+  if(failed)throw failed.error
 }
 /** The node stops accepting an invite ticket. A refusal from the node is an error, never read as done. */
-export async function revokeTicket(node:RoomNode,c:RoomClient,ticket:CapabilityProof){
-  await node.revokeDelegation((await lastLink(ticket)).cid,c.proof)
+export async function revokeTicket(node:RoomNode,c:RoomClient,ticketCid:string){
+  await node.revokeDelegation(ticketCid,c.proof)
 }
 /**
- * Join from a v3 invite link with an External Commit; nobody else needs to be online.
+ * Join from an invite (`resolveInviteLink`) with an External Commit; nobody else needs to be online.
  * For a person invite, pass the recipient proof (stored email credential or wallet signature).
  */
-export async function joinByLink(node:RoomNode,device:Device,url:string,args:{recipient?:RecipientProof;recipients?:RecipientVerifiers;resync?:boolean}={}):Promise<RoomClient>{
-  const link=parseInviteLink(url)
+export async function joinByLink(node:RoomNode,device:Device,link:InviteLink,args:{recipient?:RecipientProof;recipients?:RecipientVerifiers;resync?:boolean}={}):Promise<RoomClient>{
   const revoked=await loadRevocations(node,link.account,link.room)
   const policy=await policyOf(node,link,revoked)
   const ticket=await ticketForGuest(link,device.id)
@@ -349,8 +393,7 @@ export async function joinByLink(node:RoomNode,device:Device,url:string,args:{re
 // ---------- online admit fallback ----------
 export interface AdmitRequest{v:1;inviteId:string;device:string;keyPackage:string;at:number;sig:string}
 /** A guest that cannot prove the invite's recipient offline asks to be admitted by a manager who is online. */
-export async function requestAdmission(node:RoomNode,device:Device,url:string):Promise<{inviteId:string}>{
-  const link=parseInviteLink(url)
+export async function requestAdmission(node:RoomNode,device:Device,link:InviteLink):Promise<{inviteId:string}>{
   const inviteId=inviteIdOfLink(link)
   const keyPackage=device.packages[0]??fail('This device has no key packages left.')
   const body={v:1 as const,inviteId,device:device.id,keyPackage,at:Date.now()}
@@ -383,8 +426,7 @@ export async function admitRequest(node:RoomNode,c:RoomClient,device:Device,req:
   return {record,upgradedUrl:upgraded.url}
 }
 /** The admitted guest joins from the Welcome in the admitting record. */
-export async function joinFromWelcome(node:RoomNode,device:Device,url:string):Promise<RoomClient>{
-  const link=parseInviteLink(url)
+export async function joinFromWelcome(node:RoomNode,device:Device,link:InviteLink):Promise<RoomClient>{
   const revoked=await loadRevocations(node,link.account,link.room)
   for(const key of (await node.list(commitsPrefix(link.room))).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))){
     const raw=await node.get(key)
