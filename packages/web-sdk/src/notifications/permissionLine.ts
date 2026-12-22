@@ -173,8 +173,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // the node's own expansion says so; anything else gets the longer lifetime. A test pins this against node-sdk.
 const SECRET_KEY_GRANT_DEFAULT_MS = 60 * 60_000;
 const SECRET_KEY_GRANT_MAX_MS = 7 * DAY_MS;
-/** node-sdk delegateToHelpers.ts:77 `SECRET_KEY_RESOURCE`, applied as its `isSecretKeyEntry` applies it. */
+/** node-sdk delegateToHelpers.ts `SECRET_KEY_RESOURCE` and bot-history exemption, applied as `isSecretKeyEntry` applies them. */
 const SECRET_KEY_RESOURCE = /^urn:tinycloud:encryption:[^/]+\/secrets(?:\/|$)/;
+const BOT_HISTORY_KEY_RESOURCE =
+  /^urn:tinycloud:encryption:did:pkh:eip155:\d+:0x[0-9a-fA-F]{40}:default\/secrets\/scoped\/tinychat-bot-history\/bot-history$/;
+const BOT_HISTORY_ALLOWED_ACTIONS = new Set([
+  "decrypt",
+  "key.create",
+  "tinycloud.encryption/decrypt",
+  "tinycloud.encryption/key.create",
+]);
 // The prompt chunk must not import a value sdk-core's root defines itself (TC-4294): that root is one bundled module,
 // so any such import brings all of it, about 0.9 MB, into the chunk. These two are copies, pinned to sdk-core by a test;
 // expandPermissionEntries comes from the root bundle (see permissionExpansion.ts).
@@ -214,8 +222,16 @@ export function encryptionReach(entry: PermissionEntry): EncryptionReach | undef
 export function grantLifetimeMs(entries: readonly PermissionEntry[], expiryMs: number | undefined): number {
   let secretKey: boolean;
   try {
-    secretKey = expandPermissionEntries(entries)
-      .some((entry) => entry.service === ENCRYPTION && SECRET_KEY_RESOURCE.test(entry.path));
+    secretKey = expandPermissionEntries(entries).some(
+      (entry) =>
+        entry.service === ENCRYPTION &&
+        SECRET_KEY_RESOURCE.test(entry.path) &&
+        !(
+          BOT_HISTORY_KEY_RESOURCE.test(entry.path) &&
+          entry.actions.length > 0 &&
+          entry.actions.every((action) => BOT_HISTORY_ALLOWED_ACTIONS.has(action))
+        ),
+    );
   } catch {
     // The node refuses entries it cannot expand; until then, state the longer lifetime.
     secretKey = false;

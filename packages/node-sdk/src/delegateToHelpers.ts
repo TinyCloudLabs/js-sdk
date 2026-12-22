@@ -75,10 +75,26 @@ export const DEFAULT_DELEGATION_EXPIRY_MS = EXPIRY.SESSION_MS;
 export const SECRET_KEY_GRANT_DEFAULT_MS = 60 * 60_000;
 export const SECRET_KEY_GRANT_MAX_MS = 7 * 24 * 60 * 60_000;
 const SECRET_KEY_RESOURCE = /^urn:tinycloud:encryption:[^/]+\/secrets(?:\/|$)/;
+const BOT_HISTORY_KEY_RESOURCE =
+  /^urn:tinycloud:encryption:did:pkh:eip155:\d+:0x[0-9a-fA-F]{40}:default\/secrets\/scoped\/tinychat-bot-history\/bot-history$/;
+const BOT_HISTORY_ALLOWED_ACTIONS = new Set([
+  "decrypt",
+  "key.create",
+  "tinycloud.encryption/decrypt",
+  "tinycloud.encryption/key.create",
+]);
 
 /** Whether an expanded entry is an encryption grant on a secret's key, or on keys under `secrets`. */
 export function isSecretKeyEntry(entry: PermissionEntry): boolean {
-  return entry.service === "tinycloud.encryption" && SECRET_KEY_RESOURCE.test(entry.path);
+  if (entry.service !== "tinycloud.encryption") return false;
+  if (
+    BOT_HISTORY_KEY_RESOURCE.test(entry.path) &&
+    entry.actions.length > 0 &&
+    entry.actions.every((action) => BOT_HISTORY_ALLOWED_ACTIONS.has(action))
+  ) {
+    return false;
+  }
+  return SECRET_KEY_RESOURCE.test(entry.path);
 }
 
 /**

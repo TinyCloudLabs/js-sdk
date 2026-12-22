@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   extractSiweExpiration,
+  isSecretKeyEntry,
   legacyParamsToPermissionEntries,
   resolveExpiryMs,
 } from "./delegateToHelpers";
@@ -145,5 +146,67 @@ describe("extractSiweExpiration", () => {
     // rather than silently returning undefined — a corrupted session is
     // a bug we want to surface.
     expect(() => extractSiweExpiration("garbage not-siwe")).toThrow();
+  });
+});
+
+describe("isSecretKeyEntry", () => {
+  const OWNER = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+  const NETWORK = `urn:tinycloud:encryption:${OWNER}:default`;
+  const BOT_HISTORY = `${NETWORK}/secrets/scoped/tinychat-bot-history/bot-history`;
+  const encryption = (path: string, actions: string[]) => ({
+    service: "tinycloud.encryption",
+    path,
+    actions,
+  });
+
+  test("exempts only the exact reserved bot-history key with decrypt and/or key.create", () => {
+    for (const actions of [
+      ["decrypt"],
+      ["key.create"],
+      ["decrypt", "key.create"],
+      ["tinycloud.encryption/decrypt"],
+      ["tinycloud.encryption/key.create"],
+      ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+      ["decrypt", "tinycloud.encryption/key.create"],
+    ]) {
+      expect(isSecretKeyEntry(encryption(BOT_HISTORY, actions))).toBe(false);
+      expect(isSecretKeyEntry(encryption(BOT_HISTORY.replace(OWNER, OWNER.toLowerCase()), actions))).toBe(false);
+      expect(isSecretKeyEntry(encryption(BOT_HISTORY.replace(":eip155:1:", ":eip155:8453:"), actions))).toBe(false);
+    }
+  });
+
+  test("keeps the secret-key cap for disallowed verbs, empty actions, spoofed paths, and other keys", () => {
+    for (const actions of [
+      [],
+      ["key.delete"],
+      ["*"],
+      ["decrypt", "key.delete"],
+      ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.delete"],
+      [" decrypt"],
+      ["decrypt "],
+    ]) {
+      expect(isSecretKeyEntry(encryption(BOT_HISTORY, actions))).toBe(true);
+    }
+
+    for (const path of [
+      `${NETWORK}/secrets/scoped/tinychat-bot-history/\u202Eyrotsih-tob`,
+      `${NETWORK}/secrets/scoped/tinychat-bot-history/`,
+      `${NETWORK}/secrets/scoped/tinychat-bot-history/other`,
+      `${NETWORK}/secrets/scoped/tinychat-bot-history/bot-history-2`,
+      `${NETWORK}/secrets/bot-history`,
+      `${NETWORK}/secrets/scoped/other-scope/bot-history`,
+      `${NETWORK.replace(/:default$/, ":other")}/secrets/scoped/tinychat-bot-history/bot-history`,
+      "urn:tinycloud:encryption:did:key:z6MkPrincipal:default/secrets/scoped/tinychat-bot-history/bot-history",
+      `${NETWORK}/secrets/api_key`,
+      `${NETWORK}/secrets/scoped/my-app/api_key`,
+      `${NETWORK}/secrets`,
+      `${NETWORK}/secrets/`,
+    ]) {
+      expect(isSecretKeyEntry(encryption(path, ["decrypt", "key.create"]))).toBe(true);
+    }
+  });
+
+  test("returns false for non-encryption services", () => {
+    expect(isSecretKeyEntry({ service: "tinycloud.kv", space: "secrets", path: "vault/", actions: ["get"] })).toBe(false);
   });
 });

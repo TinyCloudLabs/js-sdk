@@ -29,7 +29,7 @@ function built(file: string): string {
 const OWNER = "did:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
 const secretKey: PermissionEntry = {
   service: "tinycloud.encryption",
-  path: `urn:tinycloud:encryption:${OWNER}:default/secrets/scoped/tinychat-bot-history/bot-history`,
+  path: `urn:tinycloud:encryption:${OWNER}:default/secrets/api_key`,
   actions: ["decrypt"],
 };
 
@@ -68,7 +68,7 @@ describe("the built prompt chunk", () => {
       return [...root.querySelectorAll('[data-role="permission-line"]')].map((line) => line.textContent);
     }
 
-    const LINE = "Decrypt with the key secrets/scoped/tinychat-bot-history/bot-history (only this key), for up to 1 hour.";
+    const LINE = "Decrypt with the key secrets/api_key (only this key), for up to 1 hour.";
 
     // Loaded at test time, not imported: the chunk defines its elements on evaluation, so the page must exist first.
     test("as ESM", async () => {
