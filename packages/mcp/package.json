@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/mcp",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "description": "TinyCloud delegated operations MCP server",
   "keywords": [
     "tinycloud",
@@ -74,7 +74,7 @@
     "@tinycloud/node-sdk": "3.36.1",
     "@tinycloud/sdk-core": "3.36.0",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/operations": "0.13.10",
+    "@tinycloud/operations": "0.14.0",
     "@tinycloud/share-envelope": "1.8.0",
     "jose": "6.2.4",
     "undici": "7.21.0"
