@@ -9,7 +9,7 @@ import { TC_APPS_RULES } from "../tc-apps/rules.generated.js";
 import { appsDatabase, checkCopyKinds, copyPermission, hasCopyAuthority, queryCopy, syncCopyRows, type CopyRow } from "../tc-apps/copy.js";
 import { decodeSqlInputValue, isSingleReadQuery, SqlOutputValueSchema, SqlParamsSchema } from "./sql.js";
 import { appDiscoveryPermission, appRecordsPermission, type AppsPermission, type ReadRecord, appsFailure, appsKv, appsSpace, discoveryPermission, hasDiscoveryAccess, jsonBytes, listAppsKeys, markAppsKindStale, readAppsRecords, type AppsKv } from "../tc-apps/kv.js";
-import { appRoot, catalogKey, catalogPrefix, copyKey, discoveryKey, legacyApp, newApp, parseKey, parsePrefix, TC_APPS_DISCOVERY_ROOT, TC_APPS_LEGACY_ROOT, type KeyParts, type Layout } from "../tc-apps/layout.js";
+import { appRoot, catalogKey, catalogPrefix, copyKey, discoveryKey, legacyApp, newApp, parseKey, parsePrefix, recordPrefix, TC_APPS_DISCOVERY_ROOT, TC_APPS_LEGACY_ROOT, type KeyParts, type Layout } from "../tc-apps/layout.js";
 import { appsCopyState, appsNow, appsTimezone, validTimezone, withLocalOffset } from "../tc-apps/state.js";
 import { catalogChangeAllowed, isObject, keyParts, KeySchema, newRecordFits, ObjectSchema, PrefixSchema, recordParts, recordWarnings, WriteInputSchema, type JsonObject, type WriteInput, type WriteOp } from "../tc-apps/records.js";
 
@@ -21,7 +21,26 @@ const ContextInputSchema = z.object({
   app: z.string().refine(legacyApp, "A valid app id is required.").optional().describe("Pass one personal app id to request access to its records and app list together."),
   access: z.enum(["read", "change"]).default("change").describe("Use read for a question that changes nothing; change requests the app's supported write access too."),
 }).strict();
-const ReadInputSchema = z.object({ prefixes: z.array(PrefixSchema).optional(), keys: z.array(KeySchema).max(100).optional() }).strict();
+const DaySchema = z.string().date();
+const RangeSchema = z.object({
+  app: z.string().refine(legacyApp).describe("Personal app id from context."),
+  kind: z.string().regex(/^[a-z0-9-]+$/).describe("Exact record kind from the app's catalog."),
+  from: DaySchema.describe("First local day, YYYY-MM-DD (inclusive)."),
+  to: DaySchema.describe("Last local day, YYYY-MM-DD (inclusive). Use the same date for one day."),
+  after: z.string().min(1).optional().describe("For continuation only: pass nextAfter from the previous page of this range."),
+});
+type RecordRange = z.infer<typeof RangeSchema>;
+const KeyReadSchema = z.object({ prefixes: z.array(PrefixSchema).optional(), keys: z.array(KeySchema).max(100).optional() });
+const monthNumber = (day: string) => Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1;
+// MCP requires a single object schema. Keep the two read modes mutually exclusive.
+const ReadInputSchema = KeyReadSchema.extend(RangeSchema.partial().shape).strict().refine(
+  (input): input is RecordRange | z.infer<typeof KeyReadSchema> => {
+    const { app, kind, from, to, after } = input;
+    if (app === undefined && kind === undefined && from === undefined && to === undefined && after === undefined) return true;
+    return app !== undefined && kind !== undefined && from !== undefined && to !== undefined &&
+      input.prefixes === undefined && input.keys === undefined && from <= to;
+  }, "Use app, kind, from and to for an ordered date range, or use keys and prefixes separately.",
+);
 const RecordSchema = z.object({ key: z.string(), value: ObjectSchema, etag: z.string().min(1) }).strict();
 const ReadRecordSchema = z.union([RecordSchema, z.object({ key: z.string(), outcome: z.enum(["NOT_FOUND", "MALFORMED"]) }).strict()]);
 const AppSchema = z.object({ app: z.string(), layout: LayoutSchema, title: z.string().optional(), copy: CopyStateSchema }).strict();
@@ -37,6 +56,8 @@ const ReadOutputSchema = z.object({
   records: z.array(ReadRecordSchema),
   truncated: z.literal(true).optional(),
   remainingKeys: z.array(z.string()).optional(),
+  coverage: RangeSchema.extend({ layout: LayoutSchema, complete: z.boolean(), undated: z.number().int().nonnegative() }).strict().optional(),
+  nextAfter: z.string().optional(),
 }).strict();
 const OpOutcomeSchema = z.object({
   key: z.string(), outcome: z.enum(["ok", "EXISTS", "CHANGED", "CATALOG_CHANGE", "INVALID", "NOT_FOUND", "TIMEZONE_REQUIRED", ...OPERATION_ERROR_CODES]),
@@ -64,7 +85,7 @@ type ReadInput = z.infer<typeof ReadInputSchema>;
 export type ReadOutput = z.infer<typeof ReadOutputSchema>;
 export type WriteOutput = z.infer<typeof WriteOutputSchema>;
 type OpOutcome = z.infer<typeof OpOutcomeSchema>;
-/** Hosted results stop at 100,000 serialized characters (packages/mcp/src/results.ts); the rules take about 26,000 of them. */
+/** Leave room for rules, app names and the envelope under the hosted 100,000-character cap. */
 const CONTEXT_CATALOG_BUDGET = 60_000;
 const POSTURES: readonly TinyCloudPosture[] = ["owner-openkey", "delegate-session", "local-owner-key"];
 const EXPOSURE: OperationExposure = {
@@ -136,8 +157,19 @@ const contextAuthority = async (context: RuntimeOperationContext, input: Context
   // A missing entry cannot rule out a same-named app in the original layout.
   return layout === "new" ? wanted : withLegacyDiscoveryNext(context, wanted);
 };
-const readAuthority = async (context: RuntimeOperationContext, input: ReadInput) =>
-  scopesFor(context, [...(input.prefixes ?? []), ...(input.keys ?? [])]);
+// The kernel passes the same freshly parsed input to planning and execution.
+// Bind the read to the approved layout even if discovery changes between them.
+const plannedLayouts = new WeakMap<OperationContext, { input: RecordRange; layout: Layout | undefined }>();
+const readAuthority = async (context: RuntimeOperationContext, input: ReadInput) => {
+  if (!("app" in input)) return scopesFor(context, [...(input.prefixes ?? []), ...(input.keys ?? [])]);
+  const layout = await existingLayout(context, input.app);
+  plannedLayouts.set(context, { input, layout });
+  if (layout) return [appRecordsPermission(context, input.app, TC_APPS_CATALOG_READ_ACTIONS, layout)];
+  // Discover before requesting records. Never default an unseen app to an empty new folder.
+  if (newApp(input.app) && !hasDiscoveryAccess(context)) return [discoveryPermission(context)];
+  if (!hasDiscoveryAccess(context, "legacy")) return [discoveryPermission(context, "legacy")];
+  return [];
+};
 /** Creating an app (its catalog or discovery entry, no ETag) first reads the original layout's list, so a same-named older app is found and kept. */
 const writeAuthority = async (context: RuntimeOperationContext, input: WriteInput) => {
   const scopes = scopesFor(
@@ -180,9 +212,9 @@ const contextDefinition: OperationDefinition<ContextInput, ContextOutput> = {
   sensitivity: { input: ["/timezone"], output: ["/apps", "/catalog", "/timezone", "/now"] }, authority: contextAuthority, execute: executeContext,
 };
 const readDefinition: OperationDefinition<ReadInput, ReadOutput> = {
-  id: "tinycloud.apps.read", version: 1, title: "Read personal records", description: "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing. If truncated is true, call again with remainingKeys to read the rest.",
+  id: "tinycloud.apps.read", version: 1, title: "Read personal records", description: "For dates or totals use app, kind, from and to (inclusive local log dates or item creation dates), not folder guesses. Continue with nextAfter as after. Incomplete coverage is not zero. Otherwise list prefixes or read up to 100 keys with ETags; follow remainingKeys if truncated. Read fresh before answering or editing.",
   input: ReadInputSchema, output: ReadOutputSchema, effects: ["read"], runtime: "authenticated", postures: POSTURES, exposure: EXPOSURE,
-  sensitivity: { input: ["/prefixes", "/keys"], output: ["/lists", "/records"] }, authority: readAuthority, execute: executeRead,
+  sensitivity: { input: ["/prefixes", "/keys", "/app", "/kind", "/from", "/to", "/after"], output: ["/lists", "/records", "/coverage", "/nextAfter", "/remainingKeys"] }, authority: readAuthority, execute: executeRead,
 };
 const writeDefinition: OperationDefinition<WriteInput, WriteOutput> = {
   id: "tinycloud.apps.write", version: 1, title: "Write personal records", description: "Run 1–10 personal-record puts, moves or requested deletes in order. Every value must omit top-level by, including when editing or moving a read-back record; the server supplies it. Omit an ETag to create; supply the read ETag to replace. Catalog writes may precede their records in the same call. Inspect every outcome and any completed move steps before retrying.",
@@ -250,10 +282,80 @@ async function discoveredApps(kv: AppsKv): Promise<Map<string, string | undefine
   }
   return apps;
 }
+// For short log ranges list only the months involved. Items span states, and a
+// long range should cost one paginated kind listing, not years of empty calls.
+function* rangePrefixes(prefix: string, range: RecordRange, log: boolean) {
+  const first = monthNumber(range.from);
+  const last = monthNumber(range.to);
+  if (!log || last - first >= 12) {
+    yield prefix;
+    return;
+  }
+  for (let m = first; m <= last; m++) {
+    const folder = `${prefix}${String(Math.floor(m / 12)).padStart(4, "0")}-${String(m % 12 + 1).padStart(2, "0")}/`;
+    if (!range.after || folder > range.after || range.after.startsWith(folder)) yield folder;
+  }
+}
+
+async function readRange(context: OperationContext, range: RecordRange, layout: Layout | undefined): Promise<OperationExecutionOutcome<ReadOutput>> {
+  const { app, kind, from, to, after } = range;
+  if (!layout) return { status: "error", error: operationError("INPUT_INVALID", "App not found. Check the app list in tinycloud_apps_context.") };
+  const kv = appsKv(context, layout);
+  const [catalog] = await readAppsRecords(kv, [catalogKey(app, kind, layout)]);
+  if (!catalog || !("value" in catalog) || catalog.value.app !== app || catalog.value.kind !== kind ||
+      (catalog.value.shape !== "log" && catalog.value.shape !== "item")) {
+    return { status: "error", error: operationError("INPUT_INVALID", "No matching kind catalog. Check the app and kind before answering.") };
+  }
+
+  // The ID carries the owner's local day. `at` can be a UTC timestamp on another day.
+  const prefix = recordPrefix(app, kind, layout);
+  const log = catalog.value.shape === "log";
+  const recordDay = (key: string) => {
+    const parts = parseKey(key);
+    if (parts?.area !== "record" || !key.startsWith(prefix)) return undefined;
+    const day = parts.id.slice(0, 10);
+    if (log && parts.folder !== day.slice(0, 7)) return undefined;
+    return DaySchema.safeParse(day).success ? day : undefined;
+  };
+  if (after) {
+    const day = recordDay(after);
+    if (!day || day < from || day > to) {
+      return { status: "error", error: operationError("INPUT_INVALID", "Use nextAfter from the same app, kind and date range.") };
+    }
+  }
+
+  const keys: string[] = [];
+  let undated = 0;
+  pages: for (const folder of rangePrefixes(prefix, range, log)) {
+    const listed = await listAppsKeys(kv, folder);
+    for (const key of listed.sort()) {
+      if (after && key <= after) continue;
+      const day = recordDay(key);
+      if (!day) { undated++; continue; }
+      if (day < from || day > to) continue;
+      keys.push(key);
+      if (keys.length > 100) break pages;
+    }
+  }
+  const more = keys.length > 100;
+  if (more) keys.pop();
+  const records = await readAppsRecords(kv, keys);
+  const complete = !more && !undated && records.every((record) => "value" in record && isObject(record.value.data));
+  return { status: "ok", output: {
+    lists: [], records, coverage: { ...range, layout, complete, undated },
+    ...(more ? { truncated: true, nextAfter: keys[keys.length - 1]! } : {}),
+  } };
+}
+
 async function executeRead(context: OperationContext, input: ReadInput): Promise<OperationExecutionOutcome<ReadOutput>> {
   const parsed = ReadInputSchema.safeParse(input);
-  if (!parsed.success) return { status: "error", error: operationError("INPUT_INVALID", "Personal-record keys or prefixes are invalid; read at most 100 keys.") };
+  if (!parsed.success) return { status: "error", error: operationError("INPUT_INVALID", parsed.error.issues[0]!.message) };
   try {
+    if ("app" in parsed.data) {
+      const plan = plannedLayouts.get(context);
+      const layout = plan?.input === input ? plan.layout : await existingLayout(context, parsed.data.app);
+      return await readRange(context, parsed.data, layout);
+    }
     const prefixes = parsed.data.prefixes ?? [];
     const requested = parsed.data.keys ?? [];
     const layouts = (["legacy", "new"] as const)

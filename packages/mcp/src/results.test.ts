@@ -84,6 +84,21 @@ test("hosted apps_read paginates oversized multi-record batches instead of faili
   expect([...output.records.map((r) => r.key), ...(output.remainingKeys ?? [])]).toEqual(records.map((r) => r.key));
   expect(JSON.parse(projected.content[0].text.split("\n").slice(1).join("\n"))).toEqual(projected.structuredContent);
 
+  // The byte cap can cut a date page before its operation-level continuation.
+  for (const paging of [{ complete: true }, { complete: false, nextAfter: records[5]!.key }]) {
+    const range = toMcpToolResult({
+      ...envelope, output: {
+        ...envelope.output, coverage: { app: "archive", complete: paging.complete },
+        nextAfter: paging.nextAfter,
+      },
+    }, [], options);
+    const page = JSON.parse(range.content[0].text.split("\n").slice(1).join("\n")).output;
+    expect(page.coverage).toEqual({ app: "archive", complete: false });
+    expect(page.nextAfter).toBe(page.records.at(-1).key);
+    expect(page.nextAfter).not.toBe(records[5]!.key);
+    expect(page.remainingKeys).toBeUndefined();
+  }
+
   // A single record that already exceeds 100,000 characters still reports KV_RESPONSE_TOO_LARGE.
   const singleOversized = {
     status: "ok" as const,
