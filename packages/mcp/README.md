@@ -173,6 +173,17 @@ reads records with ETags, and `tinycloud_apps_write` creates, conditionally edit
 moves or deletes records in ordered batches of up to ten operations.
 `tinycloud_apps_query` refreshes an app's optional fast copy and queries selected
 kinds of that one app.
+
+For a date range, pass `tinycloud_apps_read` the app and kind from the catalog,
+for example `{"app":"garden","kind":"harvest","from":"2026-12-22","to":"2026-12-22"}`.
+Both dates are inclusive. The connector uses the local date in the record ID:
+the event day for logs, the creation day for items across states. It resolves
+the layout automatically. For a due date or other custom field, filter that
+field instead. Follow `nextAfter` by passing it as `after` with the same range.
+Only report a full total or zero matches after the last page has
+`coverage.complete: true` and no page has undated or unreadable records.
+Existing `keys` and `prefixes` reads still use `remainingKeys` for continuation.
+
 These tools are hosted-only and share the coding-agent skill's records without a
 local CLI or skill installation. A new app lives in the owner's `applications`
 space under `xyz.tinycloud.tinyapps.<app>/` with a discovery entry at

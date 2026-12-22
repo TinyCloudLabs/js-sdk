@@ -5623,7 +5623,7 @@
       "id": "tinycloud.apps.read",
       "version": 1,
       "title": "Read personal records",
-      "description": "List personal-record prefixes in full and read up to 100 records with their ETags. Read fresh before answering or editing. If truncated is true, call again with remainingKeys to read the rest.",
+      "description": "For dates or totals use app, kind, from and to (inclusive local log dates or item creation dates), not folder guesses. Continue with nextAfter as after. Incomplete coverage is not zero. Otherwise list prefixes or read up to 100 keys with ETags; follow remainingKeys if truncated. Read fresh before answering or editing.",
       "input": {
         "type": "object",
         "properties": {
@@ -5639,6 +5639,30 @@
               "type": "string"
             },
             "maxItems": 100
+          },
+          "app": {
+            "type": "string",
+            "description": "Personal app id from context."
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$",
+            "description": "Exact record kind from the app's catalog."
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "First local day, YYYY-MM-DD (inclusive)."
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "Last local day, YYYY-MM-DD (inclusive). Use the same date for one day."
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1,
+            "description": "For continuation only: pass nextAfter from the previous page of this range."
           }
         },
         "additionalProperties": false,
@@ -5754,6 +5778,62 @@
             "items": {
               "type": "string"
             }
+          },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "app": {
+                "type": "string",
+                "description": "Personal app id from context."
+              },
+              "kind": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$",
+                "description": "Exact record kind from the app's catalog."
+              },
+              "from": {
+                "type": "string",
+                "format": "date",
+                "description": "First local day, YYYY-MM-DD (inclusive)."
+              },
+              "to": {
+                "type": "string",
+                "format": "date",
+                "description": "Last local day, YYYY-MM-DD (inclusive). Use the same date for one day."
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1,
+                "description": "For continuation only: pass nextAfter from the previous page of this range."
+              },
+              "layout": {
+                "type": "string",
+                "enum": [
+                  "legacy",
+                  "new"
+                ]
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "undated": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "app",
+              "kind",
+              "from",
+              "to",
+              "layout",
+              "complete",
+              "undated"
+            ],
+            "additionalProperties": false
+          },
+          "nextAfter": {
+            "type": "string"
           }
         },
         "required": [
@@ -6935,6 +7015,62 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "coverage": {
+                "type": "object",
+                "properties": {
+                  "app": {
+                    "type": "string",
+                    "description": "Personal app id from context."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9-]+$",
+                    "description": "Exact record kind from the app's catalog."
+                  },
+                  "from": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "First local day, YYYY-MM-DD (inclusive)."
+                  },
+                  "to": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "Last local day, YYYY-MM-DD (inclusive). Use the same date for one day."
+                  },
+                  "after": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For continuation only: pass nextAfter from the previous page of this range."
+                  },
+                  "layout": {
+                    "type": "string",
+                    "enum": [
+                      "legacy",
+                      "new"
+                    ]
+                  },
+                  "complete": {
+                    "type": "boolean"
+                  },
+                  "undated": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "app",
+                  "kind",
+                  "from",
+                  "to",
+                  "layout",
+                  "complete",
+                  "undated"
+                ],
+                "additionalProperties": false
+              },
+              "nextAfter": {
+                "type": "string"
               }
             },
             "required": [

@@ -109,22 +109,24 @@ function paginateHostedAppsRead(
 ): { readonly canonical: CanonicalOperationResult; readonly serialized: string } | undefined {
   const output = canonical.output;
   if (typeof output !== "object" || output === null) return undefined;
-  const records = (output as { readonly records?: unknown }).records;
-  if (!Array.isArray(records) || records.length < 2) return undefined;
-  const keys = records.map((record) =>
-    typeof record === "object" && record !== null && typeof (record as { readonly key?: unknown }).key === "string"
-      ? (record as { readonly key: string }).key
-      : undefined);
-  if (keys.some((key) => key === undefined)) return undefined;
-
+  if (!("records" in output) || !Array.isArray(output.records) || output.records.length < 2) return undefined;
+  const keys: string[] = [];
+  for (const record of output.records) {
+    if (!record || typeof record.key !== "string") return undefined;
+    keys.push(record.key);
+  }
+  const { records } = output;
+  const coverage = "coverage" in output && typeof output.coverage === "object" ? output.coverage : undefined;
   const build = (count: number) => {
     const next: CanonicalOperationResult = {
       ...canonical,
       output: {
-        ...(output as Record<string, unknown>),
+        ...output,
         records: records.slice(0, count),
         truncated: true,
-        remainingKeys: keys.slice(count) as string[],
+        ...(coverage
+          ? { coverage: { ...coverage, complete: false }, nextAfter: keys[count - 1] }
+          : { remainingKeys: keys.slice(count) }),
       },
     };
     return { canonical: next, serialized: JSON.stringify(next) };

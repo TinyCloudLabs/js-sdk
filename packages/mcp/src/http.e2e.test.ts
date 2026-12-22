@@ -1661,6 +1661,11 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
     { key: `${root}catalog/weight`, value: { kind: "weight" } },
   ] } });
   expect(JSON.stringify(read.content)).toContain("80.5");
+  const range = { app: "fitness", kind: "weight", from: "2026-10-14", to: "2026-10-14" };
+  expect((await client.callTool({ name: "tinycloud_apps_read", arguments: range })).structuredContent)
+    .toMatchObject({ status: "ok", output: {
+      coverage: { ...range, layout: "new", complete: true }, records: [{ key, value: { data: { kg: 80.5 } } }],
+    } });
   expect(approvalCount).toBe(namedApp ? 2 : 3);
   const beforeLaterApp = approvalCount;
   expect(await approved("tinycloud_apps_context", { app: "books" })).toMatchObject({ status: "ok" });
@@ -1761,6 +1766,11 @@ test(`${resourcePath} keeps a persisted legacy-only connection readable and writ
       records: [{ key, value: { data: { text: "Original note" }, by: "existing-agent" } }],
     },
   });
+  const range = { app: "books", kind: "note", from: "2026-11-01", to: "2026-11-01" };
+  expect((await client.callTool({ name: "tinycloud_apps_read", arguments: range })).structuredContent)
+    .toMatchObject({ status: "ok", output: {
+      coverage: { ...range, layout: "legacy", complete: false, undated: 1 }, records: [],
+    } });
   const addedKey = `${legacy}books/note/saved/recovered`;
   const update = { op: "put", key: addedKey, value: { v: 1, data: { text: "Written in the existing app" } } };
   expect((await client.callTool({

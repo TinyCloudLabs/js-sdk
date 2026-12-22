@@ -58,6 +58,111 @@ describe("personal apps key grammar", () => {
   });
 });
 
+describe("date reads across personal record layouts", () => {
+  const range = { app: "books", kind: "read", from: "2026-12-31", to: "2027-01-01" };
+  const read = definition("read");
+  const reader = kvScope(SPACE, root, ALL.slice(0, 2));
+  const original = kvScope(DEFAULT_SPACE, OLDER_ROOT, ALL.slice(0, 2));
+
+  test("uses the discovered app, local ID dates, both endpoints and every list page", async () => {
+    await fixture(async (kv, context, legacy) => {
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      kv.seed(`${root}catalog/read`, readKind);
+      legacy.seed(`${OLDER_ROOT}catalog/books`, booksApp);
+      legacy.seed(`${OLDER_ROOT}catalog/books/read`, readKind);
+      const active = withGrants(context, [discoveryGrant, reader, original]);
+      const first = `${root}read/2026-12/2026-12-31T2300-first`;
+      const last = `${root}read/2027-01/2027-01-01T0015-second`;
+      kv.seed(`${root}read/2026-12/2026-12-30T1200-early`, { data: {} });
+      kv.seed(`${root}read/2027-01/2027-01-02T1200-late`, { data: {} });
+      kv.seed(first, { data: { title: "First" } });
+      kv.seed(last, { at: "2026-12-31T23:15:00Z", data: { title: "Second" } });
+      kv.pageSize = 1;
+      expect(await read.authority(active, range)).toEqual([reader]);
+      const { output } = await read.execute(active, range);
+      expect(output.coverage).toEqual({ ...range, layout: "new", complete: true, undated: 0 });
+      expect(output.records).toMatchObject([{ key: first, etag: expect.any(String) }, { key: last, value: { data: { title: "Second" } } }]);
+      expect(legacy.reads).toEqual([]);
+      expect(kv.reads.flat()).not.toContain(`${root}read/2027-01/2027-01-02T1200-late`);
+    });
+  });
+
+  test("legacy-only custom log: same-day totals, no writes or new-layout approval", async () => {
+    await fixture(async (kv, context, legacy) => {
+      const input = { app: "garden", kind: "harvest", from: "2028-02-29", to: "2028-02-29" };
+      legacy.seed(`${OLDER_ROOT}catalog/garden`, { app: "garden", title: "Garden" });
+      legacy.seed(`${OLDER_ROOT}catalog/garden/harvest`, { ...readKind, app: "garden", kind: "harvest", fields: { grams: "number" } });
+      for (let n = 1; n <= 8; n++) {
+        legacy.seed(`${OLDER_ROOT}garden/harvest/2028-02/2028-02-29T1200-crop-${n}`, { data: { grams: n } });
+      }
+      expect(await read.authority(context, input)).toEqual([discoveryGrant]);
+      const list = kvScope(DEFAULT_SPACE, `${OLDER_ROOT}catalog/`, ALL.slice(0, 2));
+      expect(await read.authority(withGrants(context, [list]), input)).toEqual([original]);
+      const active = withGrants(context, [original]);
+      const { output } = await read.execute(active, input);
+      expect(output.coverage).toMatchObject({ layout: "legacy", complete: true });
+      expect(output.records.map((r) => "value" in r ? r.value.data : r.outcome)).toEqual(
+        Array.from({ length: 8 }, (_, i) => ({ grams: i + 1 })),
+      );
+      expect(kv.reads).toEqual([]);
+      expect(legacy.writes).toEqual([]);
+    });
+  });
+
+  test("reads items in different states by creation day, never silently discarding undated items", async () => {
+    await fixture(async (kv, context) => {
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      kv.seed(`${root}catalog/note`, { ...readKind, kind: "note", shape: "item", states: ["draft", "saved"] });
+      const input = { ...range, kind: "note" };
+      const active = withGrants(context, [discoveryGrant, reader]);
+      const keys = ["draft/2026-12-31-a", "saved/2027-01-01-b"].map((id) => `${root}note/${id}`);
+      for (const key of keys) kv.seed(key, { data: { tags: ["paper"] } });
+      const { output } = await read.execute(active, input);
+      expect(output.records.map((r) => r.key)).toEqual(keys);
+      expect(output.coverage?.complete).toBe(true);
+      kv.seed(`${root}note/saved/older`, { data: {} });
+      expect((await read.execute(active, input)).output.coverage).toMatchObject({ complete: false, undated: 1 });
+    });
+  });
+
+  test("pages a busy month without losing records and rejects a different kind's cursor", async () => {
+    await fixture(async (kv, context) => {
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      kv.seed(`${root}catalog/read`, readKind);
+      const active = withGrants(context, [discoveryGrant, reader]);
+      const keys = Array.from({ length: 101 }, (_, i) => `${root}read/2026-12/2026-12-31T1000-book-${i}`);
+      for (const key of keys) kv.seed(key, { data: { title: key } });
+      const first = (await read.execute(active, range)).output;
+      expect(first.coverage?.complete).toBe(false);
+      expect(first.nextAfter).toBe(first.records[99]!.key);
+      const last = (await read.execute(active, { ...range, after: first.nextAfter })).output;
+      expect(last.coverage?.complete).toBe(true);
+      expect([...first.records, ...last.records].map((r) => r.key)).toEqual(keys.sort());
+      expect((await read.execute(active, { ...range, after: `${root}other/2026-12/2026-12-31` })).error.code).toBe("INPUT_INVALID");
+    });
+  });
+
+  test("distinguishes a verified empty range from missing catalogs, invalid dates and unreadable values", async () => {
+    await fixture(async (kv, context) => {
+      const active = withGrants(context, [discoveryGrant, reader, original]);
+      expect((await read.execute(active, range)).error.code).toBe("INPUT_INVALID");
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      expect((await read.execute(active, range)).error.code).toBe("INPUT_INVALID");
+      kv.seed(`${root}catalog/read`, readKind);
+      expect((await read.execute(active, range)).output).toMatchObject({ records: [], coverage: { complete: true } });
+      const bad = `${root}read/2026-12/2026-12-31T0900-other`;
+      kv.seed(bad, "not json");
+      const broken = (await read.execute(active, { ...range, from: "2020-01-01" })).output;
+      expect(broken.records).toEqual([{ key: bad, outcome: "MALFORMED" }]);
+      expect(broken.coverage?.complete).toBe(false);
+      for (const invalid of [{ from: "2026-02-29" }, { from: "2027-01-02" }, { kind: "../other" }, { app: "catalog" },
+        { to: undefined }, { keys: [record] }, { prefixes: [root] }]) {
+        expect((await read.execute(active, { ...range, ...invalid })).error.code).toBe("INPUT_INVALID");
+      }
+    });
+  });
+});
+
 describe("personal apps approvals", () => {
   test("a named task bundles only its app and app list, with read-only access when requested", async () => {
     await fixture(async (kv, context) => {
