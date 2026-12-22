@@ -1,23 +1,10 @@
 import { appRoot, newApp, parseKey, TC_APPS_DISCOVERY_ROOT, TC_APPS_ID_PREFIX, TC_APPS_LEGACY_DATABASE, TC_APPS_LEGACY_ROOT } from "./tc-apps/layout.js";
-import { HEALTHLOG_DATABASE, HEALTHLOG_LINK, RECIPES_LINK } from "./tc-apps/preamble.js";
 
 export { TC_APPS_DISCOVERY_ROOT, TC_APPS_LEGACY_DATABASE, TC_APPS_LEGACY_ROOT, type Layout } from "./tc-apps/layout.js";
 export const TC_APPS_RECORDS_ACTIONS = ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put", "tinycloud.kv/del"] as const;
 export const TC_APPS_DISCOVERY_ENTRY_ACTIONS = ["tinycloud.kv/get", "tinycloud.kv/put"] as const;
 export const TC_APPS_CATALOG_READ_ACTIONS = ["tinycloud.kv/get", "tinycloud.kv/list"] as const;
 export const TC_APPS_COPY_ACTIONS = ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] as const;
-
-/** Only the pinned catalog targets; Recipes learns its database from its notes. */
-export const TC_APPS_CATALOG_PERMISSIONS: Readonly<Record<string, { service: string; path: string; actions: readonly string[] }>> = {
-  healthlog: { service: "tinycloud.sql", path: HEALTHLOG_DATABASE, actions: ["tinycloud.sql/read", "tinycloud.sql/write"] },
-  recipes: { service: "tinycloud.kv", path: "xyz.tinycloud.sample.recipes/knowledge/", actions: TC_APPS_CATALOG_READ_ACTIONS },
-};
-
-/** The same catalog apps by the slug `tinycloud_apps_context` takes as `app`: the name an owner knows each by, and its tiny-app page. */
-export const TC_APPS_CATALOG_APPS: Readonly<Record<string, { title: string; link: string }>> = {
-  healthlog: { title: "Health Log", link: HEALTHLOG_LINK },
-  recipes: { title: "Recipes", link: RECIPES_LINK },
-};
 
 /** What one stored or requested permission entry is, when it is one of the connector's own. */
 export type TcAppsPermissionKind =
@@ -28,7 +15,6 @@ export type TcAppsPermissionKind =
   | { kind: "app-records"; app: string }
   | { kind: "discovery" }
   | { kind: "app-discovery"; app: string }
-  | { kind: "catalog"; app: string; change: boolean }
   | { kind: "app-copy"; app: string };
 
 const SPACE_ID = /^tinycloud:[^\s*]+:applications$/;
@@ -49,11 +35,6 @@ export function tcAppsPermissionKind(permission: unknown): TcAppsPermissionKind 
   }
   if (inDefault && entry.service === "tinycloud.sql" && path === TC_APPS_LEGACY_DATABASE && inside(TC_APPS_COPY_ACTIONS)) return { kind: "legacy-copy" };
   if (!inApplications) return undefined;
-  for (const [app, catalog] of Object.entries(TC_APPS_CATALOG_PERMISSIONS)) {
-    if (entry.service === catalog.service && path === catalog.path && inside(catalog.actions)) {
-      return { kind: "catalog", app, change: entry.actions.includes("tinycloud.sql/write") };
-    }
-  }
   if (entry.service === "tinycloud.kv" && path === TC_APPS_DISCOVERY_ROOT && inside(TC_APPS_CATALOG_READ_ACTIONS)) return { kind: "discovery" };
   const discovery = parseKey(path);
   if (entry.service === "tinycloud.kv" && discovery?.area === "discovery" && newApp(discovery.app) && inside(TC_APPS_DISCOVERY_ENTRY_ACTIONS)) return { kind: "app-discovery", app: discovery.app };
@@ -98,9 +79,7 @@ export function tcAppsApprovalReason(permissions: readonly unknown[]): string | 
       : kind.kind === "discovery" ? "your app list"
       : kind.kind === "app-discovery" ? `the app-list entry for ${kind.app}`
       : kind.kind === "app-records" ? `your personal records for ${kind.app}`
-      : kind.kind === "app-copy" ? `the searchable copy of your records for ${kind.app}`
-      : kind.app === "healthlog" ? "your whole Health Log database"
-      : "your Recipes app's notes";
+      : `the searchable copy of your records for ${kind.app}`;
     return `Lets the TinyCloud connector ${authority.join(", ")} ${target} (${path}) in your TinyCloud ${kind.kind.startsWith("legacy-") ? "default" : "applications"} space.`;
   }).join(" ");
 }

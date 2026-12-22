@@ -71,6 +71,38 @@ async function request(context: RuntimeOperationContext, wanted: readonly AppsPe
 }
 
 describe("a fresh connection on an account with legacy records", () => {
+  test("explicit discovery requests only missing catalog reads, one space at a time, without an app id", async () => {
+    await fixture(async (_kv, context, legacy) => {
+      seedLegacy(legacy);
+      const input = { includeLegacy: true };
+      expect(await asked("context", context, input)).toEqual([newDiscovery]);
+      for (const [held, missing] of [[newDiscovery, legacyDiscovery], [legacyDiscovery, newDiscovery]] as const) {
+        const partial = withGrants(context, [held]);
+        expect(await asked("context", partial, {})).toEqual([held]);
+        expect(await asked("context", partial, input)).toEqual([missing]);
+        const both = withGrants(context, [held, missing]);
+        expect(satisfied(both, await asked("context", both, input))).toBe(true);
+        const result = (await definition("context").execute(both, input)).output;
+        expect(result).toMatchObject({ discovery: "listed", legacy: "listed" });
+        expect(result.apps.map(({ app, layout }) => ({ app, layout }))).toEqual([
+          { app: "fitness", layout: "new" }, { app: "todos", layout: "legacy" },
+        ]);
+        expect(result.catalog.keys).toContain(`${OLDER_ROOT}catalog/todos/todo`);
+      }
+    });
+  });
+
+  test("explicit discovery resolves a named legacy app before requesting record access", async () => {
+    await fixture(async (_kv, context, legacy) => {
+      seedLegacy(legacy);
+      const input = { includeLegacy: true, app: "todos", access: "read" };
+      expect(await asked("context", context, input)).toEqual([newDiscovery]);
+      expect(await asked("context", withGrants(context, [newDiscovery]), input)).toEqual([legacyDiscovery]);
+      const both = withGrants(context, [newDiscovery, legacyDiscovery]);
+      expect(await asked("context", both, input)).toEqual([newDiscovery, legacyDiscovery, kvScope(DEFAULT_SPACE, OLDER_ROOT, READ)]);
+    });
+  });
+
   test("listing apps asks only for the connection's own app list, never the original one", async () => {
     await fixture(async (_kv, context, legacy) => {
       seedLegacy(legacy);
@@ -195,14 +227,30 @@ describe("a fresh connection on an account with legacy records", () => {
     });
   });
 
-  test("a catalog slug does not ask for the original list", async () => {
-    await fixture(async (_kv, context, legacy) => {
-      seedLegacy(legacy);
-      for (const access of ["change", "read"] as const) {
-        const afterFirst = await afterFirstApproval(context, "context", { app: "healthlog", access });
-        const next = await asked("context", afterFirst, { app: "healthlog", access });
-        expect(next).not.toContainEqual(legacyDiscovery);
-        expect(satisfied(afterFirst, next)).toBe(true);
+  test("formerly reserved names find existing kinds and request only the chosen access in the original layout", async () => {
+    await fixture(async (kv, context, legacy) => {
+      for (const app of ["healthlog", "recipes"]) {
+        const key = `${OLDER_ROOT}${app}/todo/open/existing`;
+        legacy.seed(`${OLDER_ROOT}catalog/${app}`, { ...todos, app });
+        legacy.seed(`${OLDER_ROOT}catalog/${app}/todo`, { ...todoKind, app });
+        legacy.seed(key, { v: 1, data: { title: "Existing" } });
+        const input = { app, access: "read" };
+        const first = await afterFirstApproval(context, "context", input);
+        expect(await asked("context", first, input)).toEqual([legacyDiscovery]);
+        const listed = withGrants(first, [...first.runtime.granted, legacyDiscovery]);
+        const read = kvScope(DEFAULT_SPACE, OLDER_ROOT, READ);
+        expect(await asked("context", listed, input)).toContainEqual(read);
+        expect(await definition("read").authority(listed, { keys: [key] })).toEqual([read]);
+        const active = withGrants(listed, [...listed.runtime.granted, read]);
+        const result = (await definition("context").execute(active, input)).output;
+        expect(result.apps).toContainEqual(expect.objectContaining({ app, layout: "legacy" }));
+        expect(result.catalog.keys).toContain(`${OLDER_ROOT}catalog/${app}/todo`);
+        expect((await definition("read").execute(active, { keys: [key] })).output.records[0]).toMatchObject({ value: { data: { title: "Existing" } } });
+        const change = await asked("context", active, { app, access: "change" });
+        expect(change).toContainEqual(kvScope(DEFAULT_SPACE, OLDER_ROOT, [...READ, "tinycloud.kv/put", "tinycloud.kv/del"]));
+        const updated = await write(withGrants(active, change), [{ op: "put", key, etag: legacy.values.get(key)!.etag, value: { data: { title: "Edited" } } }]);
+        expect(updated.output.ops[0]).toMatchObject({ outcome: "ok", key, value: { data: { title: "Edited" } } });
+        expect(kv.writes).toEqual([]);
       }
     });
   });

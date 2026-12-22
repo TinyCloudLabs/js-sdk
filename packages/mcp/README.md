@@ -156,14 +156,14 @@ fetched from; it defaults to `https://api.openkey.so` when `TC_OPENKEY_HOST` is
 only from that origin. `TC_LINKS_API_ORIGIN` names the links service that holds
 the request (default `https://api.tinycloud.xyz`). Both must be `https` origins.
 
-The hosted server also serves a restricted surface with only `tinycloud_connect`
-and the four personal-record tools, for assistant directories: `/chatgpt/mcp`,
+The hosted server also serves a restricted personal-record and installed-app
+surface for assistant directories: `/chatgpt/mcp`,
 `/claude/mcp`, `/grok/mcp` and `/muse/mcp` beside `/mcp`. Every address is its
 own OAuth resource with its own protected-resource metadata, approval route
 (`/<prefix>/connect`) and tenant state, so a token or approval for one opens no
 other. An address works only once OpenKey issues tokens for its audience and
 the server's token-status client is registered for it. The addresses list the
-same five tools. `/claude/mcp` also
+same tools. `/claude/mcp` also
 repeats each tool's `title` as `annotations.title`, where Claude's directory
 reads the listing name; the other addresses do not.
 
@@ -193,18 +193,22 @@ never catalog-root writes. Omitting `app` retains per-call approvals.
 adding, changing or deleting records. Each new-layout grant lasts 30 days and
 uses one prefix per app rather than one grant per key. Existing legacy apps
 retain their original legacy-root permission scope.
-For Health Log on hosted `/mcp`, `app: "healthlog"` bundles app-list read
-and Health Log database read/write into one task approval; `access: "read"`
-requests read only. A first meal without `app` retains three task approvals.
-`app: "recipes"` bundles app-list and Recipes-notes reads; its database is
-learned from those notes and SQL read access is requested separately.
-Recipes writes remain unsupported. The restricted public surface has no generic
-SQL or knowledge tools, so it cannot work with either app: there `app`'s
-description names no catalog slug, and `app: "healthlog"` or `app: "recipes"`
-returns `INPUT_INVALID` with `details.reason: "catalog_app_unavailable"` and the
-app's tiny-app link, without requesting any approval. The catalog rules still
-route meals, body weight and recipes to those apps, so the assistant gives the
-link rather than saving that data as generic records.
+
+No topic or app name selects a special store. If no existing kind matches,
+`includeLegacy: true` on context checks both personal app lists with separate
+read approvals as needed. Reuse existing records and extend their fields, or
+create a new kind for the requested data. Do not copy records between stores.
+
+For existing installed apps, `tinycloud_knowledge_list` discovers app indexes
+and `tinycloud_knowledge_read` reads individual notes. Listing without an app id
+requires listing key names throughout `applications`; pass `app_id` to limit
+discovery to one app's notes. Directory clients can inspect, query and change
+an installed app's rows through `tinycloud_sql_schema_inspect`, `tinycloud_sql_query`
+and `tinycloud_sql_execute`. The server checks for the app's knowledge index
+on each call and accepts only `applications` databases named `<app_id>/<name>`,
+excluding personal-record index namespaces. Database approval covers the whole
+named database. Reading does not request SQL write access. Writes require
+separate authority and one parameterized statement, never schema changes.
 Generic KV tools retain their exact-input scopes. The connector asks for an
 IANA timezone once, not the owner's city or precise location. In Claude
 **Settings → Connectors → TinyCloud**, set `tinycloud_apps_write` to

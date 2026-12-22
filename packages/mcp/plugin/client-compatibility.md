@@ -17,7 +17,7 @@ client registration, token exchange, personal-data access or submission was perf
   the required tool set and OAuth audience.
 - The Claude, Grok and Muse directory listings each get their own restricted
   address: `https://mcp.tinycloud.xyz/claude/mcp`, `/grok/mcp` and `/muse/mcp`.
-  Each serves the same five tools as `/chatgpt/mcp` under its own OAuth audience,
+  Each serves the same tools as `/chatgpt/mcp` under its own OAuth audience,
   protected-resource metadata, approval route and tenant state, so a change one
   directory's review demands does not alter what another lists. None is live
   until OpenKey issues tokens for its audience, accepts its approval callback and
@@ -77,13 +77,12 @@ these clients was signed in or exercised by this draft's checks.
 
 ## Public candidate tool boundary
 
-The checked source's `/chatgpt/mcp` surface registers only `tinycloud_connect`,
-`tinycloud_apps_context`, `tinycloud_apps_read`, `tinycloud_apps_write` and
-`tinycloud_apps_query`. It excludes named-secrets retrieval, generic KV/SQL,
-account discovery, permission requests and reusable read-scope tools. The
-private `/mcp` service still offers its broader authorized tool set. This
-existing isolation is not a claim that either surface passed directory review.
-No tool was removed or relabeled by this draft.
+The candidate offers `tinycloud_connect`, the four `tinycloud_apps_*` tools,
+installed-app knowledge discovery and reads, and schema inspection, queries
+and row changes on separately approved installed-app databases. It excludes
+named secrets, generic KV, arbitrary spaces, account discovery, permission
+requests and reusable read-scope tools. The private `/mcp` service retains its
+broader authorized tool set. This is not evidence of directory review.
 
 Directory submissions have extra reviewer-account, domain-verification and policy requirements; they are tracked internally in TC-1360.
 

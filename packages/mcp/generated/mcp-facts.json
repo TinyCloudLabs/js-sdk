@@ -205,7 +205,8 @@
       "name": "tinycloud_knowledge_list",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "public"
       ],
       "operationId": "tinycloud.knowledge.list",
       "operationVersion": 1,
@@ -223,7 +224,8 @@
       "name": "tinycloud_knowledge_read",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "public"
       ],
       "operationId": "tinycloud.knowledge.read",
       "operationVersion": 1,
@@ -419,7 +421,8 @@
       "name": "tinycloud_sql_execute",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "public"
       ],
       "operationId": "tinycloud.sql.execute",
       "operationVersion": 1,
@@ -438,7 +441,8 @@
       "name": "tinycloud_sql_query",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "public"
       ],
       "operationId": "tinycloud.sql.query",
       "operationVersion": 1,
@@ -456,7 +460,8 @@
       "name": "tinycloud_sql_schema_inspect",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "public"
       ],
       "operationId": "tinycloud.sql.schema.inspect",
       "operationVersion": 1,

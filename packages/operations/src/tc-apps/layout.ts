@@ -4,16 +4,16 @@ export const TC_APPS_LEGACY_ROOT = "xyz.tinycloud.agent-data/";
 export const TC_APPS_LEGACY_DATABASE = "xyz.tinycloud.agent-data.index";
 export const TC_APPS_ID_PREFIX = "xyz.tinycloud.tinyapps.";
 export const TC_APPS_DISCOVERY_ROOT = `${TC_APPS_ID_PREFIX}catalog/`;
-/** Generic apps may not use these names; `healthlog` and `recipes` belong to catalog apps. */
-export const TC_APPS_RESERVED_APPS: readonly string[] = ["catalog", "index-stale", "healthlog", "recipes"];
+/** These segments belong to discovery and stale-marker storage. */
+export const TC_APPS_RESERVED_APPS: readonly string[] = ["catalog", "index-stale"];
 
 const CHARS = /^[A-Za-z0-9/._~:+@=,-]+$/;
 const NAME = /^[a-z0-9-]+$/;
 const NEW_APP = /^[a-z][a-z0-9-]*$/;
 
-export function legacyApp(value: string): boolean { return NAME.test(value) && value !== "catalog" && value !== "index-stale"; }
+export function legacyApp(value: string): boolean { return NAME.test(value) && !TC_APPS_RESERVED_APPS.includes(value); }
 export function newApp(value: string): boolean { return NEW_APP.test(value) && !TC_APPS_RESERVED_APPS.includes(value); }
-function kindName(value: string): boolean { return NAME.test(value) && value !== "catalog" && value !== "index-stale"; }
+function kindName(value: string): boolean { return NAME.test(value) && !TC_APPS_RESERVED_APPS.includes(value); }
 
 export function appId(app: string): string { return `${TC_APPS_ID_PREFIX}${app}`; }
 export function appRoot(app: string): string { return `${appId(app)}/`; }

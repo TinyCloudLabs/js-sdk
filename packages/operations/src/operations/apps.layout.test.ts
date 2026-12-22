@@ -33,9 +33,9 @@ describe("personal apps key grammar", () => {
     expect(parseKey(`${DISCOVERY}books/entry`)).toEqual({ layout: "new", area: "discovery", app: "books" });
     expect(parseKey(`${root}index-stale/read`)).toEqual({ layout: "new", area: "stale", app: "books", kind: "read" });
     for (const bad of [
-      `${ID}healthlog/catalog`, `${ID}recipes/catalog`, `${ID}index-stale/catalog`, `${ID}Books/catalog`, `${ID}1books/catalog`,
+      `${ID}index-stale/catalog`, `${ID}Books/catalog`, `${ID}1books/catalog`,
       `${root}catalog/catalog`, `${root}catalog/index-stale`, `${root}index-stale/index-stale`, `${root}read/2026-11`, `${root}read/2026-11/a/b`,
-      `${DISCOVERY}books`, `${DISCOVERY}books/other`, `${DISCOVERY}healthlog/entry`, `${root}read/2026-11/a?b`, `${root}../x/catalog`, `${ID}books`,
+      `${DISCOVERY}books`, `${DISCOVERY}books/other`, `${DISCOVERY}catalog/entry`, `${root}read/2026-11/a?b`, `${root}../x/catalog`, `${ID}books`,
     ]) expect(parseKey(bad)).toBeUndefined();
   });
   test("a prefix names the discovery folder, one app or part of one app, never every app", () => {
@@ -44,7 +44,7 @@ describe("personal apps key grammar", () => {
     expect(parsePrefix(root)).toEqual({ layout: "new", app: "books" });
     expect(parsePrefix(`${root}read/2026-11/`)).toEqual({ layout: "new", app: "books" });
     expect(parsePrefix(`${root}catalog/`)).toEqual({ layout: "new", app: "books" });
-    for (const bad of [ID, `${ID}books`, `${ID}healthlog/`, `${root}a/b/c/`, `${root}read`]) expect(parsePrefix(bad)).toBeUndefined();
+    for (const bad of [ID, `${ID}books`, `${ID}index-stale/`, `${root}a/b/c/`, `${root}read`]) expect(parsePrefix(bad)).toBeUndefined();
   });
   test("legacy keys retain their original grammar and reject traversal and malformed segments", () => {
     expect(parseKey(`${OLDER_ROOT}catalog/todos`)).toEqual({ layout: "legacy", area: "catalog", app: "todos" });
@@ -79,8 +79,8 @@ describe("personal apps approvals", () => {
       const plan = await definition("write").authority(withGrants(context, change as AppsPermission[]), edit);
       expect(evaluateOperationAuthority(change as AppsPermission[], plan as AppsPermission[]).missing).toEqual([]);
       expect((await definition("write").execute(withGrants(context, change as AppsPermission[]), edit)).output.ops[0]?.outcome).toBe("ok");
-      expect(await definition("write").authority(withGrants(context, read as AppsPermission[]), edit)).toEqual([kvScope(SPACE, root, ALL.slice(2))]);
-      expect(await definition("read").authority(context, { keys: [record] })).toEqual([kvScope(SPACE, root)]);
+      expect(await definition("write").authority(withGrants(context, read as AppsPermission[]), edit)).toEqual([kvScope(SPACE, root)]);
+      expect(await definition("read").authority(context, { keys: [record] })).toEqual([kvScope(SPACE, root, ALL.slice(0, 2))]);
     });
   });
   test("a first record in a new app needs two approvals with app and three without, the last for the original app list; a later new app needs one", async () => {
@@ -132,7 +132,7 @@ describe("personal apps approvals", () => {
       expect(await definition("write").authority(withGrants(context, [booksRoot, entryGrant]), create)).toEqual([kvScope(DEFAULT_SPACE, `${OLDER_ROOT}catalog/`, ALL.slice(0, 2))]);
       expect(await definition("write").authority(context, { ops: [{ op: "put", key: record, etag: `"blake3-${"a".repeat(64)}"`, value: { data: {} } }] } as never)).toEqual([booksRoot]);
       const mixed = { keys: [record], prefixes: [`${DISCOVERY}books/`] } as never;
-      expect(await definition("read").authority(context, mixed)).toEqual([discoveryGrant, booksRoot]);
+      expect(await definition("read").authority(context, mixed)).toEqual([discoveryGrant, kvScope(SPACE, root, ALL.slice(0, 2))]);
       const sql = (path: string) => ({ service: "tinycloud.sql", space: SPACE, path, actions: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] });
       expect(await definition("query").authority(context, { kinds: [{ app: "books", kind: "read" }], sql: "SELECT 1" } as never)).toEqual([booksRoot, sql(`${root}index`)]);
     });
@@ -141,7 +141,7 @@ describe("personal apps approvals", () => {
     await fixture(async () => {
       const books = kvScope(SPACE, root);
       expect(tcAppsApprovalReason([{ ...books, path: ID }])).toBeUndefined();
-      expect(tcAppsApprovalReason([{ ...books, path: `${ID}healthlog/` }])).toBeUndefined();
+      expect(tcAppsApprovalReason([{ ...books, path: `${ID}index-stale/` }])).toBeUndefined();
       expect(tcAppsApprovalReason([{ ...books, path: `${root}read/` }])).toBeUndefined();
       expect(tcAppsApprovalReason([{ ...books, space: "other" }])).toBeUndefined();
       expect(tcAppsApprovalReason([{ ...books, actions: ["tinycloud.kv/metadata"] }])).toBeUndefined();
@@ -326,7 +326,7 @@ describe("personal apps fast copy", () => {
       const active = withSql(context, sql, { space: SPACE, path: `${root}index` });
       const two = [{ app: "books", kind: "read" }, { app: "films", kind: "seen" }];
       expect((await definition("query").execute(active, { kinds: two, sql: "SELECT 1" })).error.code).toBe("INPUT_INVALID");
-      expect((await definition("query").execute(active, { kinds: [{ app: "healthlog", kind: "meal" }], sql: "SELECT 1" })).error.code).toBe("INPUT_INVALID");
+      expect((await definition("query").execute(active, { kinds: [{ app: "catalog", kind: "read" }], sql: "SELECT 1" })).error.code).toBe("INPUT_INVALID");
       expect(sql.calls).toEqual([]);
     });
   });
