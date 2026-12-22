@@ -1,5 +1,17 @@
 # @tinycloud/mcp
 
+## 0.16.2
+
+### Patch Changes
+
+- 2208e63: Bump the MCP Docker base image (`node:22-alpine`) digest from `1314fb3` to `83d923b`.
+
+  Details: TC-3761
+
+- c4599f7: The hosted HTTP server can answer Meta's Muse domain verification. Set `TC_MCP_MUSE_CHALLENGE` to the token (or the whole `muse-challenge=<token>` line) and `GET /.well-known/muse-challenge/<token>` returns 200 `text/plain; charset=utf-8` with `muse-challenge=<token>`, without sign-in. Any other token, or no variable, gets the usual 404. The MCP addresses and their tools are unchanged.
+
+  Details: TC-2416
+
 ## 0.16.1
 
 ### Patch Changes
