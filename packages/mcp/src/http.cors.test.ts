@@ -90,7 +90,7 @@ test("a preflight from any Origin is answered without a token, allows a fixed he
     const allowed = (response.headers.get("access-control-allow-headers") ?? "").split(",").map((name) => name.trim().toLowerCase());
     expect(allowed.sort()).toEqual([
       "accept", "authorization", "content-type", "last-event-id",
-      "mcp-method", "mcp-name", "mcp-protocol-version", "mcp-session-id",
+      "mcp-method", "mcp-name", "mcp-param", "mcp-protocol-version", "mcp-session-id",
     ]);
     expectNoCredentialedCors(response);
   }

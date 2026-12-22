@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 
+import { createTinyCloudEventsExtension } from "./events.js";
 import {
   createJsonSchemaValidator,
+  invocationTargetForMcp,
   registerTinyCloudTools,
   selectToolBindings,
   type McpStartupSelection,
@@ -23,9 +25,15 @@ export function createTinyCloudMcpServer(selection: LocalMcpSelection): McpServe
     surface: "local",
     toolNames: new Set(active.map((binding) => binding.name)),
   });
+  const target = invocationTargetForMcp(selection);
+  const events = createTinyCloudEventsExtension({
+    resolveTarget: () => target,
+    enableWebhooks: false,
+    onerror: () => writeBoundedDiagnostic("MCP events error"),
+  });
   const server = new McpServer(
     { name: MCP_SERVER_NAME, version: MCP_VERSION },
-    { jsonSchemaValidator: validator, instructions },
+    { jsonSchemaValidator: validator, instructions, extensions: [events] },
   );
   registerTinyCloudTools(server, fullSelection, validator);
   return server;
