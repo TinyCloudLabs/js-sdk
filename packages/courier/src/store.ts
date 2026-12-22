@@ -315,6 +315,17 @@ function isChangesUnavailableError(error: unknown): boolean {
   return e.code === 'NETWORK_ERROR' && typeof e.message === 'string' && /tinycloud\.kv\/sync/i.test(e.message);
 }
 
+function listFallbackResult(keys: string[], extra: { reset?: boolean; changesUnavailable?: boolean }): PrefixSyncResult {
+  // Preserve `listAll`'s return shape without throwing `new Set(keys)` inside `syncPrefix`
+  // when a caller's KV double/fixture returns a non-iterable `keys` payload.
+  return {
+    keys,
+    mode: 'list',
+    ...(Array.isArray(keys) ? { nextLive: new Set(keys) } : {}),
+    ...extra,
+  };
+}
+
 /**
  * Incrementally sync a prefix with cursor-based `kv.changes()` (`tinycloud.kv/sync`), falling back to
  * `listAll(kv, prefix, { entries: true })` when `changes()` is absent, unsupported, lacks `tinycloud.kv/sync`,
@@ -331,7 +342,7 @@ export async function syncPrefix(
   const changesFn = (kv as KVWithChanges).changes;
   if (state?.changesUnavailable || typeof changesFn !== 'function') {
     const keys = await listAll(kv, prefix, { entries: true });
-    return { keys, mode: 'list', nextLive: new Set(keys), changesUnavailable: true };
+    return listFallbackResult(keys, { changesUnavailable: true });
   }
 
   let cursor = state?.cursor;
@@ -350,11 +361,11 @@ export async function syncPrefix(
     } catch (error) {
       if (isChangesResetError(error)) {
         const keys = await listAll(kv, prefix, { entries: true });
-        return { keys, mode: 'list', nextLive: new Set(keys), reset: true };
+        return listFallbackResult(keys, { reset: true });
       }
       if (isChangesUnavailableError(error)) {
         const keys = await listAll(kv, prefix, { entries: true });
-        return { keys, mode: 'list', nextLive: new Set(keys), changesUnavailable: true };
+        return listFallbackResult(keys, { changesUnavailable: true });
       }
       throw error;
     }
@@ -362,11 +373,11 @@ export async function syncPrefix(
     if (r && typeof r === 'object' && r.ok === false) {
       if (isChangesResetError(r.error)) {
         const keys = await listAll(kv, prefix, { entries: true });
-        return { keys, mode: 'list', nextLive: new Set(keys), reset: true };
+        return listFallbackResult(keys, { reset: true });
       }
       if (isChangesUnavailableError(r.error)) {
         const keys = await listAll(kv, prefix, { entries: true });
-        return { keys, mode: 'list', nextLive: new Set(keys), changesUnavailable: true };
+        return listFallbackResult(keys, { changesUnavailable: true });
       }
       unwrap(r, `changes ${prefix}`);
     }
@@ -374,7 +385,7 @@ export async function syncPrefix(
     const data = unwrap(r, `changes ${prefix}`);
     if (!data || !Array.isArray(data.changes) || typeof data.cursor !== 'string' || typeof data.more !== 'boolean') {
       const keys = await listAll(kv, prefix, { entries: true });
-      return { keys, mode: 'list', nextLive: new Set(keys), changesUnavailable: true };
+      return listFallbackResult(keys, { changesUnavailable: true });
     }
 
     for (const change of data.changes) {

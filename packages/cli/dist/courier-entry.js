@@ -19172,11 +19172,19 @@ function isChangesUnavailableError(error) {
     return true;
   return e.code === "NETWORK_ERROR" && typeof e.message === "string" && /tinycloud\.kv\/sync/i.test(e.message);
 }
+function listFallbackResult(keys2, extra) {
+  return {
+    keys: keys2,
+    mode: "list",
+    ...Array.isArray(keys2) ? { nextLive: new Set(keys2) } : {},
+    ...extra
+  };
+}
 async function syncPrefix(kv2, prefix, state, options = {}) {
   const changesFn = kv2.changes;
   if (state?.changesUnavailable || typeof changesFn !== "function") {
     const keys2 = await listAll(kv2, prefix, { entries: true });
-    return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+    return listFallbackResult(keys2, { changesUnavailable: true });
   }
   let cursor = state?.cursor;
   const live = options.trackLive && cursor !== void 0 && state?.live ? new Set(state.live) : options.trackLive ? /* @__PURE__ */ new Set() : void 0;
@@ -19193,29 +19201,29 @@ async function syncPrefix(kv2, prefix, state, options = {}) {
     } catch (error) {
       if (isChangesResetError(error)) {
         const keys2 = await listAll(kv2, prefix, { entries: true });
-        return { keys: keys2, mode: "list", nextLive: new Set(keys2), reset: true };
+        return listFallbackResult(keys2, { reset: true });
       }
       if (isChangesUnavailableError(error)) {
         const keys2 = await listAll(kv2, prefix, { entries: true });
-        return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+        return listFallbackResult(keys2, { changesUnavailable: true });
       }
       throw error;
     }
     if (r && typeof r === "object" && r.ok === false) {
       if (isChangesResetError(r.error)) {
         const keys2 = await listAll(kv2, prefix, { entries: true });
-        return { keys: keys2, mode: "list", nextLive: new Set(keys2), reset: true };
+        return listFallbackResult(keys2, { reset: true });
       }
       if (isChangesUnavailableError(r.error)) {
         const keys2 = await listAll(kv2, prefix, { entries: true });
-        return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+        return listFallbackResult(keys2, { changesUnavailable: true });
       }
       unwrap(r, `changes ${prefix}`);
     }
     const data = unwrap(r, `changes ${prefix}`);
     if (!data || !Array.isArray(data.changes) || typeof data.cursor !== "string" || typeof data.more !== "boolean") {
       const keys2 = await listAll(kv2, prefix, { entries: true });
-      return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+      return listFallbackResult(keys2, { changesUnavailable: true });
     }
     for (const change of data.changes) {
       if (!change.key.startsWith(prefix))
