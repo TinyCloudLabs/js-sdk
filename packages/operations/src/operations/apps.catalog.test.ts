@@ -50,7 +50,7 @@ describe("user-defined personal app catalogs", () => {
         expect(found.lists.map((item) => item.keys)).toEqual([[`${root}catalog/${kind}`], [key]]);
         expect(found.records).toMatchObject([{ value: schema }, { key, value: { data } }]);
         const edit = { ops: [{ op: "put", key, etag: result.output.ops[3]!.etag, value: { data } }] };
-        expect(await definition("write").authority(reader, edit)).toEqual([{ ...read, actions: ["tinycloud.kv/put", "tinycloud.kv/del"] }]);
+        expect(await definition("write").authority(reader, edit)).toEqual([change]);
 
         const sql = new FakeSql();
         const query = { kinds: [{ app, kind }], sql: "SELECT count(*) AS n FROM records WHERE instr(key, ?) = 1", params: [`${kind}/`] };

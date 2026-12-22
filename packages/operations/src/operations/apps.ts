@@ -95,6 +95,9 @@ function scopesFor(context: RuntimeOperationContext, targets: readonly string[],
   if (!forWrite) return [...entries.values()];
   const resolve = operationSpaceResolver(context.runtime!.node, context.summary.space);
   return [...entries.values()].map((entry) => {
+    // A folder grant must include list. Upgrade a reader to the app's complete
+    // change scope; only an exact discovery key can request put by itself.
+    if (entry.path.endsWith("/")) return entry;
     const actions = entry.actions.filter((action) => !evaluateOperationAuthority(context.runtime!.granted as unknown as readonly PermissionEntry[], [{ ...entry, actions: [action] }], resolve).satisfied);
     return actions.length > 0 ? { ...entry, actions } : entry;
   });

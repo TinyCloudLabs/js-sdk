@@ -1079,10 +1079,18 @@ test("a revoked records approval is asked for again by the personal-record tools
 
   proxy.onInvocation = undefined;
   const again = record((await client.callTool({ name: "tinycloud_apps_read", arguments: read })).structuredContent);
-  expect(again.status).toBe("authority_required");
+  expect(again).toMatchObject({ status: "authority_required", missing: [{
+    path: "xyz.tinycloud.tinyapps.fitness/", actions: ["tinycloud.kv/get", "tinycloud.kv/list"],
+  }] });
   await approve(String(record(again.approval).url));
   expect(record((await client.callTool({ name: "tinycloud_apps_read", arguments: read })).structuredContent).status)
     .toBe("ok");
+  const change = record((await client.callTool({ name: "tinycloud_apps_write", arguments: write })).structuredContent);
+  expect(change).toMatchObject({ status: "authority_required", missing: [{
+    path: "xyz.tinycloud.tinyapps.fitness/",
+    actions: ["tinycloud.kv/del", "tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"],
+  }] });
+  await approve(String(record(change.approval).url));
   const listAsk = record((await client.callTool({ name: "tinycloud_apps_write", arguments: write })).structuredContent);
   expect(listAsk).toMatchObject({ status: "authority_required", missing: [{ path: "xyz.tinycloud.agent-data/catalog/" }] });
   await approve(String(record(listAsk.approval).url));

@@ -79,7 +79,7 @@ describe("personal apps approvals", () => {
       const plan = await definition("write").authority(withGrants(context, change as AppsPermission[]), edit);
       expect(evaluateOperationAuthority(change as AppsPermission[], plan as AppsPermission[]).missing).toEqual([]);
       expect((await definition("write").execute(withGrants(context, change as AppsPermission[]), edit)).output.ops[0]?.outcome).toBe("ok");
-      expect(await definition("write").authority(withGrants(context, read as AppsPermission[]), edit)).toEqual([kvScope(SPACE, root, ALL.slice(2))]);
+      expect(await definition("write").authority(withGrants(context, read as AppsPermission[]), edit)).toEqual([kvScope(SPACE, root)]);
       expect(await definition("read").authority(context, { keys: [record] })).toEqual([kvScope(SPACE, root, ALL.slice(0, 2))]);
     });
   });
