@@ -58,6 +58,9 @@ export async function main(): Promise<void> {
     ...(process.env.TC_MCP_OPENAI_APPS_CHALLENGE === undefined
       ? {}
       : { openaiAppsChallenge: process.env.TC_MCP_OPENAI_APPS_CHALLENGE }),
+    ...(process.env.TC_MCP_MUSE_CHALLENGE === undefined
+      ? {}
+      : { museChallenge: process.env.TC_MCP_MUSE_CHALLENGE }),
     oauthMetadata,
     ...(rateLimit === undefined ? {} : { rateLimit }),
     introspection: {
