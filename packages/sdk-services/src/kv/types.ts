@@ -72,6 +72,13 @@ export interface KVGetOptions {
   maxResponseBytes?: number;
 
   /**
+   * Conditional ETag for HTTP 304 validation. Single-key `get` matches the
+   * value's `"blake3-..."` ETag; multi-key `batchGet` (2–100 keys) matches the
+   * batch state's `"kv-batch-..."` ETag. Bypasses local replication.
+   */
+  ifNoneMatch?: string;
+
+  /**
    * Custom timeout for this operation in milliseconds. Overrides
    * `KVServiceConfig.timeout`; `0` disables a configured timeout.
    */
@@ -192,6 +199,12 @@ export interface KVBatchReadResponse<T = unknown> {
     result: Result<KVResponse<T>>;
   }>;
   count: number;
+  /** Batch-level ETag (e.g. `"kv-batch-..."`) when returned by the node. */
+  etag?: string;
+  /** True when the node answered HTTP 304 Not Modified for `ifNoneMatch`. */
+  notModified?: boolean;
+  /** HTTP status when notable (304 on a conditional cache hit). */
+  status?: number;
 }
 
 /**
@@ -286,6 +299,19 @@ export interface KVHeadOptions {
    * Custom abort signal for this operation.
    */
   signal?: AbortSignal;
+}
+
+/**
+ * Options for KV batch head (metadata) operations.
+ */
+export interface KVBatchHeadOptions extends KVHeadOptions {
+  /**
+   * Conditional batch ETag (`"kv-batch-..."`) for HTTP 304 validation on
+   * multi-key `batchHead` (2–100 keys). Single-key `head` and 1-key
+   * `batchHead` omit this header because `tinycloud-node` currently rejects
+   * non-`*` `If-None-Match` on single-key `tinycloud.kv/metadata` with HTTP 400.
+   */
+  ifNoneMatch?: string;
 }
 
 /**
@@ -385,6 +411,12 @@ export interface KVResponse<T = unknown> {
    * Response headers with metadata.
    */
   headers: KVResponseHeaders;
+
+  /** True when the node answered HTTP 304 Not Modified for `ifNoneMatch`. */
+  notModified?: boolean;
+
+  /** HTTP status when notable (304 on a conditional cache hit). */
+  status?: number;
 
   /** Attempts and total backoff for the request behind this response; see `RetryPolicy`. */
   retry?: RetryStats;

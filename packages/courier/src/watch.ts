@@ -7,7 +7,7 @@ import { k, PREFIX, stateKeys, type StateKeys } from './keys.js';
 import type { StoredPeer } from './profile.js';
 import { isRecord, messageView, oneLine, taskView } from './a2a.js';
 import { commitReceipts, selectUndelivered, type KV, type Receipts } from './inbox.js';
-import { del, getJson, isTooLarge, listAll, putCreate, putMatch, putOverwrite, readJsonMany, type JsonRead, type JsonReadOutcome } from './store.js';
+import { del, getJson, isTooLarge, listAll, putCreate, putMatch, putOverwrite, readJsonMany, syncPrefix, type JsonRead, type JsonReadOutcome, type PrefixSyncState } from './store.js';
 import type { WakeApproval, WakeMessage, Waker, WatchLog } from './wake.js';
 import { appendNotice, type Notice, type Notifier } from './notify.js';
 import { nextNoticeId, writePauseMarker } from './pause.js';
@@ -372,6 +372,8 @@ export class Watcher {
   private readonly renewalDue = new Set<string>();
   /** Peers whose delegation changed (a marker hook event): their next sync checks authority before anything else. */
   private readonly authorityDue = new Set<string>();
+  /** Per-prefix cursor/live-set sync state for `kv.changes()` incremental fallback sweeps. */
+  private readonly prefixSync = new Map<string, PrefixSyncState>();
   /** Open hook streams by subscription id; absent while one is failed, ended or not yet opened. */
   private readonly hookStreams = new Map<string, { openedAt: number; proven: boolean }>();
   private reconcileHooks?: () => void;
@@ -406,6 +408,7 @@ export class Watcher {
     this.markerReadAt.delete(peer.handle);
     this.metaMirrored.delete(peer.handle);
     for (const cache of [this.taskCache, this.tooLarge]) for (const key of [...cache.keys()]) if (key.startsWith(`${peer.handle}\n`)) cache.delete(key);
+    for (const key of [...this.prefixSync.keys()]) if (key.startsWith(`peer:${peer.handle}:`)) this.prefixSync.delete(key);
     this.factIdentity.set(peer.handle, identity);
     this.localDirty = true;
   }
@@ -880,7 +883,18 @@ export class Watcher {
     // `courier resume` or `courier pause` takes effect on the very next message instead of at the next poll (a
     // message delivered while the watcher still thought the thread was paused would never wake anyone).
     const prefix = peer.sessionId ? `${k.threadRoot(mailbox, peer.sessionId)}/` : `${PREFIX}/to/${mailbox}/threads/`;
-    const [keys] = await Promise.all([listAll(peerKv, prefix), listPaused ? this.syncPaused() : undefined]);
+    const syncKey = `peer:${peer.handle}:${readerCid}:${prefix}`;
+    const priorSync = this.prefixSync.get(syncKey);
+    const [synced] = await Promise.all([syncPrefix(peerKv, prefix, priorSync, { trackLive: false }), listPaused ? this.syncPaused() : undefined]);
+    if (synced.reset) this.prefixSync.delete(syncKey);
+    if (synced.changesUnavailable) this.prefixSync.set(syncKey, { ...this.prefixSync.get(syncKey), changesUnavailable: true });
+    const keys = synced.keys;
+    const commitPeerCursor = () => {
+      if (synced.mode === 'changes' && synced.nextCursor !== undefined && readerCurrent()) {
+        this.prefixSync.set(syncKey, { cursor: synced.nextCursor });
+      }
+    };
+    let hadError = false;
     // Receipts are read only when the listing holds a message they were not already known to cover.
     if (!readerCurrent()) return;
     const seen = this.receipted.get(peer.handle) ?? new Set<string>();
@@ -908,6 +922,7 @@ export class Watcher {
       outcomes = await readJsonMany<unknown>(peerKv, selectedItems.map(item => item.key));
     } catch (error) {
       if (isAuthorizationRefusal(error)) throw error;
+      hadError = true;
       this.dirtyPeers.add(peer.handle);
       log('sync-error', { peer: peer.handle, messages: selectedItems.length, ...errInfo(error) });
       outcomes = new Map();
@@ -933,12 +948,14 @@ export class Watcher {
       } catch (error) {
         if (isAuthorizationRefusal(error)) throw error;
         // Not delivered, so no receipt: this message is retried on the next sync; the others go ahead.
+        hadError = true;
         this.dirtyPeers.add(peer.handle);
         log('sync-error', { peer: peer.handle, messageId: selected.messageId, ...errInfo(error) });
       }
     }
     if (!delivered.length) {
-      await this.mirrorThreads(peer, peerKv, keys, authorized);
+      const mirrored = await this.mirrorThreads(peer, peerKv, keys, authorized);
+      if (!hadError && mirrored) commitPeerCursor();
       return;
     }
 
@@ -1008,7 +1025,8 @@ export class Watcher {
     await commitReceipts(selfKv, new Map([[peer.handle, delivered.map(({ threadId, messageId }) => ({ threadId, messageId }))]]));
     for (const item of delivered) seen.add(`${item.threadId}/${item.messageId}`);
     if (delivered.length) this.localDirty = true;
-    await this.mirrorThreads(peer, peerKv, keys, authorized);
+    const mirrored = await this.mirrorThreads(peer, peerKv, keys, authorized);
+    if (!hadError && mirrored) commitPeerCursor();
   }
 
   /** Only locally authored meta/messages/tasks, or a local wake/pause witness, establish a known thread. */
@@ -1039,7 +1057,7 @@ export class Watcher {
    * meta.json is immutable (create-only); tasks are mutable, so copy the latest until they are terminal. Runs after
    * message delivery and each item is isolated: a bad or unwritable peer task never blocks receipts or wakes.
    */
-  private async mirrorThreads(peer: StoredPeer, peerKv: KV, keys: string[], authorized: () => Promise<boolean>): Promise<void> {
+  private async mirrorThreads(peer: StoredPeer, peerKv: KV, keys: string[], authorized: () => Promise<boolean>): Promise<boolean> {
     // Only what may need copying is read: a meta not yet mirrored, a task not yet terminal, never a key found oversized.
     const wanted = keys.filter(key => {
       if (this.tooLarge.has(`${peer.handle}\n${key}`)) return false;
@@ -1054,8 +1072,9 @@ export class Watcher {
     } catch (error) {
       this.dirtyPeers.add(peer.handle);
       this.deps.log('mirror-error', { peer: peer.handle, ...errInfo(error) });
-      return;
+      return false;
     }
+    let clean = true;
     for (const key of wanted) {
       try {
         const outcome = outcomes.get(key)!;
@@ -1069,10 +1088,12 @@ export class Watcher {
         if ('error' in outcome) throw outcome.error;
         await this.mirrorThreadItem(peer, key, outcome.got, authorized);
       } catch (error) {
+        clean = false;
         this.dirtyPeers.add(peer.handle);
         this.deps.log('mirror-error', { peer: peer.handle, ...errInfo(error) });
       }
     }
+    return clean;
   }
 
   private async mirrorThreadItem(peer: StoredPeer, key: string, got: JsonRead<unknown>, authorized: () => Promise<boolean>): Promise<void> {
@@ -1122,13 +1143,26 @@ export class Watcher {
 
   private async syncApprovalsOnce(via: Via): Promise<void> {
     const { selfKv, log } = this.deps;
-    const keys = await listAll(selfKv, k.approvalsPrefix);
+    const syncKey = `approvals:${k.approvalsPrefix}`;
+    const synced = await syncPrefix(selfKv, k.approvalsPrefix, this.prefixSync.get(syncKey), { trackLive: false });
+    if (synced.reset) this.prefixSync.delete(syncKey);
+    if (synced.changesUnavailable) this.prefixSync.set(syncKey, { changesUnavailable: true });
+    const keys = synced.keys;
+    const commitApprovalsCursor = () => {
+      if (synced.mode === 'changes' && synced.nextCursor !== undefined) {
+        this.prefixSync.set(syncKey, { cursor: synced.nextCursor });
+      }
+    };
     const ids = keys.map((key) => /\/([^/]+)\.json$/.exec(key)?.[1]).filter((id): id is string => Boolean(id));
     const fresh = ids.filter((id) => !this.state.approvalsSeen.includes(id));
-    if (!fresh.length) return;
+    if (!fresh.length) {
+      commitApprovalsCursor();
+      return;
+    }
 
     const handled: string[] = [];
     const wakes: ApprovalWake[] = [];
+    let hadError = false;
     for (const id of fresh) {
       try {
         const found = await this.approvalWake(id);
@@ -1141,6 +1175,7 @@ export class Watcher {
         handled.push(id);
       } catch (error) {
         // Unread (transient failure): left unseen so the next sync retries it.
+        hadError = true;
         this.approvalsDirty = true;
         log('sync-error', { source: 'approvals', approvalId: id, ...errInfo(error) });
       }
@@ -1160,6 +1195,7 @@ export class Watcher {
       }
       if (this.deps.notifyOnly) this.fillOutbox();
     });
+    if (!hadError) commitApprovalsCursor();
   }
 
   /** Reads one new approval and its request; `skip` says why it should not wake anyone. */
@@ -1610,14 +1646,23 @@ export class Watcher {
     let recoveredTimeRefusal = false;
     await this.exclusive(async () => {
       try {
-        const list = () => listAll(this.deps.selfKv, this.keys.pausedPrefix);
-        let keys: string[];
-        try { keys = await list(); }
+        const syncKey = `paused:${this.keys.pausedPrefix}`;
+        const list = () => syncPrefix(this.deps.selfKv, this.keys.pausedPrefix, this.prefixSync.get(syncKey), { trackLive: true });
+        let synced: Awaited<ReturnType<typeof list>>;
+        try { synced = await list(); }
         catch (error) {
           if (!isInvocationTimeRefusal(error)) throw error;
-          keys = await list();
+          synced = await list();
           recoveredTimeRefusal = true;
         }
+        if (synced.mode === 'changes' && synced.nextCursor !== undefined) {
+          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
+        } else if (synced.changesUnavailable) {
+          this.prefixSync.set(syncKey, { changesUnavailable: true });
+        } else if (synced.reset) {
+          this.prefixSync.delete(syncKey);
+        }
+        const keys = synced.keys;
         const listed = new Set<string>();
         for (const key of keys) {
           const match = /\/paused\/([^/]+)\/([^/]+)\.json$/.exec(key);

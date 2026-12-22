@@ -20,6 +20,7 @@ import {
   KVChangesResponse,
   KVDeleteOptions,
   KVHeadOptions,
+  KVBatchHeadOptions,
   KVCreateSignedReadUrlOptions,
   KVResponse,
   KVListResponse,
@@ -169,7 +170,7 @@ export interface IKVService extends IService {
 
   batchHead(
     keys: string[],
-    options?: KVHeadOptions
+    options?: KVBatchHeadOptions
   ): Promise<Result<KVBatchReadResponse<void>>>;
 
   /**

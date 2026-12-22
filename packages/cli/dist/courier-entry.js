@@ -19144,10 +19144,103 @@ function jsonResult(r, key) {
   const etag = typeof headers?.etag === "string" ? headers.etag : null;
   return { value: value2, etag };
 }
-async function listAll(kv2, prefix) {
-  const r = await readRetry(() => kv2.list({ prefix }));
+async function listAll(kv2, prefix, options) {
+  const listOptions = options?.entries ? { prefix, entries: true } : { prefix };
+  const r = await readRetry(() => kv2.list(listOptions));
   const data = unwrap(r, `list ${prefix}`);
   return data?.keys ?? [];
+}
+var REVOKED_SYNC_CODES = /* @__PURE__ */ new Set(["AUTH_DELEGATION_REVOKED", "AUTH_DELEGATION_ANCESTOR_REVOKED"]);
+var FALLBACK_SYNC_CODES = /* @__PURE__ */ new Set(["AUTH_UNAUTHORIZED", "INVALID_INPUT", "KV_NOT_FOUND", "NOT_IMPLEMENTED"]);
+var MAX_CHANGES_PAGES = 100;
+function isChangesResetError(error) {
+  if (!error || typeof error !== "object")
+    return false;
+  const e = error;
+  return e.code === "KV_SYNC_RESET_REQUIRED" || e.status === 410 || e.meta?.status === 410;
+}
+function isChangesUnavailableError(error) {
+  if (isInvocationTimeRefusal(error) || !error || typeof error !== "object")
+    return false;
+  const e = error;
+  if (typeof e.code === "string" && REVOKED_SYNC_CODES.has(e.code))
+    return false;
+  const status2 = typeof e.status === "number" ? e.status : typeof e.meta?.status === "number" ? e.meta.status : void 0;
+  if (status2 === 400 || status2 === 404 || status2 === 405 || status2 === 501)
+    return true;
+  if (typeof e.code === "string" && FALLBACK_SYNC_CODES.has(e.code))
+    return true;
+  return e.code === "NETWORK_ERROR" && typeof e.message === "string" && /tinycloud\.kv\/sync/i.test(e.message);
+}
+async function syncPrefix(kv2, prefix, state, options = {}) {
+  const changesFn = kv2.changes;
+  if (state?.changesUnavailable || typeof changesFn !== "function") {
+    const keys2 = await listAll(kv2, prefix, { entries: true });
+    return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+  }
+  let cursor = state?.cursor;
+  const live = options.trackLive && cursor !== void 0 && state?.live ? new Set(state.live) : options.trackLive ? /* @__PURE__ */ new Set() : void 0;
+  const changed = /* @__PURE__ */ new Set();
+  const deleted = /* @__PURE__ */ new Set();
+  for (let page = 0; page < MAX_CHANGES_PAGES; page++) {
+    let r;
+    try {
+      r = await readRetry(() => changesFn.call(kv2, {
+        prefix,
+        ...cursor === void 0 ? {} : { cursor },
+        ...options.limit === void 0 ? {} : { limit: options.limit }
+      }));
+    } catch (error) {
+      if (isChangesResetError(error)) {
+        const keys2 = await listAll(kv2, prefix, { entries: true });
+        return { keys: keys2, mode: "list", nextLive: new Set(keys2), reset: true };
+      }
+      if (isChangesUnavailableError(error)) {
+        const keys2 = await listAll(kv2, prefix, { entries: true });
+        return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+      }
+      throw error;
+    }
+    if (r && typeof r === "object" && r.ok === false) {
+      if (isChangesResetError(r.error)) {
+        const keys2 = await listAll(kv2, prefix, { entries: true });
+        return { keys: keys2, mode: "list", nextLive: new Set(keys2), reset: true };
+      }
+      if (isChangesUnavailableError(r.error)) {
+        const keys2 = await listAll(kv2, prefix, { entries: true });
+        return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+      }
+      unwrap(r, `changes ${prefix}`);
+    }
+    const data = unwrap(r, `changes ${prefix}`);
+    if (!data || !Array.isArray(data.changes) || typeof data.cursor !== "string" || typeof data.more !== "boolean") {
+      const keys2 = await listAll(kv2, prefix, { entries: true });
+      return { keys: keys2, mode: "list", nextLive: new Set(keys2), changesUnavailable: true };
+    }
+    for (const change of data.changes) {
+      if (!change.key.startsWith(prefix))
+        continue;
+      if (change.deleted) {
+        live?.delete(change.key);
+        changed.delete(change.key);
+        deleted.add(change.key);
+      } else {
+        live?.add(change.key);
+        deleted.delete(change.key);
+        changed.add(change.key);
+      }
+    }
+    const previousCursor = cursor;
+    cursor = data.cursor;
+    if (!data.more || data.changes.length === 0 && cursor === previousCursor)
+      break;
+  }
+  return {
+    keys: live ? [...live] : [...changed],
+    mode: "changes",
+    nextCursor: cursor,
+    ...live ? { nextLive: live } : {}
+  };
 }
 async function del(kv2, key) {
   let failed = false;
@@ -40165,6 +40258,8 @@ var Watcher = class {
   renewalDue = /* @__PURE__ */ new Set();
   /** Peers whose delegation changed (a marker hook event): their next sync checks authority before anything else. */
   authorityDue = /* @__PURE__ */ new Set();
+  /** Per-prefix cursor/live-set sync state for `kv.changes()` incremental fallback sweeps. */
+  prefixSync = /* @__PURE__ */ new Map();
   /** Open hook streams by subscription id; absent while one is failed, ended or not yet opened. */
   hookStreams = /* @__PURE__ */ new Map();
   reconcileHooks;
@@ -40204,6 +40299,9 @@ var Watcher = class {
         if (key.startsWith(`${peer.handle}
 `))
           cache3.delete(key);
+    for (const key of [...this.prefixSync.keys()])
+      if (key.startsWith(`peer:${peer.handle}:`))
+        this.prefixSync.delete(key);
     this.factIdentity.set(peer.handle, identity3);
     this.localDirty = true;
   }
@@ -40699,7 +40797,20 @@ var Watcher = class {
       return;
     const authorized = async () => readerCurrent() && await (allowed2 ??= this.authorized(peer)) && readerCurrent();
     const prefix = peer.sessionId ? `${k.threadRoot(mailbox, peer.sessionId)}/` : `${PREFIX}/to/${mailbox}/threads/`;
-    const [keys2] = await Promise.all([listAll(peerKv2, prefix), listPaused ? this.syncPaused() : void 0]);
+    const syncKey = `peer:${peer.handle}:${readerCid}:${prefix}`;
+    const priorSync = this.prefixSync.get(syncKey);
+    const [synced] = await Promise.all([syncPrefix(peerKv2, prefix, priorSync, { trackLive: false }), listPaused ? this.syncPaused() : void 0]);
+    if (synced.reset)
+      this.prefixSync.delete(syncKey);
+    if (synced.changesUnavailable)
+      this.prefixSync.set(syncKey, { ...this.prefixSync.get(syncKey), changesUnavailable: true });
+    const keys2 = synced.keys;
+    const commitPeerCursor = () => {
+      if (synced.mode === "changes" && synced.nextCursor !== void 0 && readerCurrent()) {
+        this.prefixSync.set(syncKey, { cursor: synced.nextCursor });
+      }
+    };
+    let hadError = false;
     if (!readerCurrent())
       return;
     const seen = this.receipted.get(peer.handle) ?? /* @__PURE__ */ new Set();
@@ -40732,6 +40843,7 @@ ${selected.key}`))
     } catch (error) {
       if (isAuthorizationRefusal(error))
         throw error;
+      hadError = true;
       this.dirtyPeers.add(peer.handle);
       log("sync-error", { peer: peer.handle, messages: selectedItems.length, ...errInfo(error) });
       outcomes = /* @__PURE__ */ new Map();
@@ -40761,12 +40873,15 @@ ${selected.key}`);
       } catch (error) {
         if (isAuthorizationRefusal(error))
           throw error;
+        hadError = true;
         this.dirtyPeers.add(peer.handle);
         log("sync-error", { peer: peer.handle, messageId: selected.messageId, ...errInfo(error) });
       }
     }
     if (!delivered.length) {
-      await this.mirrorThreads(peer, peerKv2, keys2, authorized);
+      const mirrored2 = await this.mirrorThreads(peer, peerKv2, keys2, authorized);
+      if (!hadError && mirrored2)
+        commitPeerCursor();
       return;
     }
     const subjects = /* @__PURE__ */ new Map();
@@ -40853,7 +40968,9 @@ ${selected.key}`);
       seen.add(`${item.threadId}/${item.messageId}`);
     if (delivered.length)
       this.localDirty = true;
-    await this.mirrorThreads(peer, peerKv2, keys2, authorized);
+    const mirrored = await this.mirrorThreads(peer, peerKv2, keys2, authorized);
+    if (!hadError && mirrored)
+      commitPeerCursor();
   }
   /** Only locally authored meta/messages/tasks, or a local wake/pause witness, establish a known thread. */
   async syncKnownThreads(peer) {
@@ -40905,8 +41022,9 @@ ${key}`)?.terminal);
     } catch (error) {
       this.dirtyPeers.add(peer.handle);
       this.deps.log("mirror-error", { peer: peer.handle, ...errInfo(error) });
-      return;
+      return false;
     }
+    let clean4 = true;
     for (const key of wanted2) {
       try {
         const outcome = outcomes.get(key);
@@ -40921,10 +41039,12 @@ ${key}`);
           throw outcome.error;
         await this.mirrorThreadItem(peer, key, outcome.got, authorized);
       } catch (error) {
+        clean4 = false;
         this.dirtyPeers.add(peer.handle);
         this.deps.log("mirror-error", { peer: peer.handle, ...errInfo(error) });
       }
     }
+    return clean4;
   }
   async mirrorThreadItem(peer, key, got, authorized) {
     if (!got)
@@ -40977,13 +41097,27 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
   }
   async syncApprovalsOnce(via) {
     const { selfKv, log } = this.deps;
-    const keys2 = await listAll(selfKv, k.approvalsPrefix);
+    const syncKey = `approvals:${k.approvalsPrefix}`;
+    const synced = await syncPrefix(selfKv, k.approvalsPrefix, this.prefixSync.get(syncKey), { trackLive: false });
+    if (synced.reset)
+      this.prefixSync.delete(syncKey);
+    if (synced.changesUnavailable)
+      this.prefixSync.set(syncKey, { changesUnavailable: true });
+    const keys2 = synced.keys;
+    const commitApprovalsCursor = () => {
+      if (synced.mode === "changes" && synced.nextCursor !== void 0) {
+        this.prefixSync.set(syncKey, { cursor: synced.nextCursor });
+      }
+    };
     const ids = keys2.map((key) => /\/([^/]+)\.json$/.exec(key)?.[1]).filter((id) => Boolean(id));
     const fresh = ids.filter((id) => !this.state.approvalsSeen.includes(id));
-    if (!fresh.length)
+    if (!fresh.length) {
+      commitApprovalsCursor();
       return;
+    }
     const handled = [];
     const wakes = [];
+    let hadError = false;
     for (const id of fresh) {
       try {
         const found = await this.approvalWake(id);
@@ -40995,6 +41129,7 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
         }
         handled.push(id);
       } catch (error) {
+        hadError = true;
         this.approvalsDirty = true;
         log("sync-error", { source: "approvals", approvalId: id, ...errInfo(error) });
       }
@@ -41021,6 +41156,8 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
       if (this.deps.notifyOnly)
         this.fillOutbox();
     });
+    if (!hadError)
+      commitApprovalsCursor();
   }
   /** Reads one new approval and its request; `skip` says why it should not wake anyone. */
   async approvalWake(id) {
@@ -41530,16 +41667,25 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
     let recoveredTimeRefusal = false;
     await this.exclusive(async () => {
       try {
-        const list = () => listAll(this.deps.selfKv, this.keys.pausedPrefix);
-        let keys2;
+        const syncKey = `paused:${this.keys.pausedPrefix}`;
+        const list = () => syncPrefix(this.deps.selfKv, this.keys.pausedPrefix, this.prefixSync.get(syncKey), { trackLive: true });
+        let synced;
         try {
-          keys2 = await list();
+          synced = await list();
         } catch (error) {
           if (!isInvocationTimeRefusal(error))
             throw error;
-          keys2 = await list();
+          synced = await list();
           recoveredTimeRefusal = true;
         }
+        if (synced.mode === "changes" && synced.nextCursor !== void 0) {
+          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
+        } else if (synced.changesUnavailable) {
+          this.prefixSync.set(syncKey, { changesUnavailable: true });
+        } else if (synced.reset) {
+          this.prefixSync.delete(syncKey);
+        }
+        const keys2 = synced.keys;
         const listed = /* @__PURE__ */ new Set();
         for (const key of keys2) {
           const match = /\/paused\/([^/]+)\/([^/]+)\.json$/.exec(key);
