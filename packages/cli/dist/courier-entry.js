@@ -9032,10 +9032,10 @@ function ecdsa(Point, hash, ecdsaOpts = {}) {
   function tryParsingSig(sg) {
     let sig = void 0;
     const isHex = typeof sg === "string" || isBytes(sg);
-    const isObj4 = !isHex && sg !== null && typeof sg === "object" && typeof sg.r === "bigint" && typeof sg.s === "bigint";
-    if (!isHex && !isObj4)
+    const isObj6 = !isHex && sg !== null && typeof sg === "object" && typeof sg.r === "bigint" && typeof sg.s === "bigint";
+    if (!isHex && !isObj6)
       throw new Error("invalid signature, expected Uint8Array, hex string or Signature instance");
-    if (isObj4) {
+    if (isObj6) {
       sig = new Signature(sg.r, sg.s);
     } else if (isHex) {
       try {
@@ -14566,6 +14566,7 @@ __export(capability_exports, {
   authDigest: () => authDigest,
   authDigestB64: () => authDigestB64,
   canonicalAccount: () => canonicalAccount,
+  cidOfDigest: () => cidOfDigest,
   courierResource: () => courierResource,
   courierSpace: () => courierSpace,
   delegate: () => delegate,
@@ -14580,6 +14581,7 @@ __export(capability_exports, {
   proofSpace: () => proofSpace,
   resourceExtends: () => resourceExtends,
   ucanCid: () => ucanCid,
+  ucanDigest: () => ucanDigest,
   validRoomId: () => validRoomId,
   verifyCapabilityProof: () => verifyCapabilityProof
 });
@@ -14630,8 +14632,9 @@ function authDigest(value2) {
 function authDigestB64(value2) {
   return base64urlnopad.encode(authDigest(value2));
 }
-function ucanCid(jwt) {
-  const digest = blake3(enc.encode(jwt));
+function cidOfDigest(digest) {
+  if (digest.length !== 32)
+    fail5("bad delegation digest");
   const bytes2 = new Uint8Array(4 + digest.length);
   bytes2.set([1, 85, 30, 32]);
   bytes2.set(digest, 4);
@@ -14911,7 +14914,7 @@ async function delegate(proof, args) {
   });
   return { root: proof.root, hops: [...proof.hops ?? [], jwt] };
 }
-var COURIER_SERVICE, COURIER_ABILITY_NAMES, fullAbility, MAX_ROOT_LIFETIME_MS, MAX_HOPS, CLOCK_SKEW_MS2, TERMINAL_FACT_KEY, CapabilityError, fail5, enc, dec, ACCOUNT, ROOM, bareDid2, ED_PREFIX, isObj;
+var COURIER_SERVICE, COURIER_ABILITY_NAMES, fullAbility, MAX_ROOT_LIFETIME_MS, MAX_HOPS, CLOCK_SKEW_MS2, TERMINAL_FACT_KEY, CapabilityError, fail5, enc, dec, ACCOUNT, ROOM, bareDid2, ED_PREFIX, ucanDigest, ucanCid, isObj;
 var init_capability = __esm({
   "../courier/dist/mls/v2/capability.js"() {
     "use strict";
@@ -14942,6 +14945,8 @@ var init_capability = __esm({
     ROOM = /^[A-Za-z0-9_-]{1,128}$/;
     bareDid2 = (did2) => did2.split("#", 1)[0];
     ED_PREFIX = new Uint8Array([237, 1]);
+    ucanDigest = (jwt) => blake3(enc.encode(jwt));
+    ucanCid = (jwt) => cidOfDigest(ucanDigest(jwt));
     isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
   }
 });
@@ -23596,16 +23601,16 @@ async function maintainPeerSet(node, target2, collect = false, strict = false, o
               verdicts.set(handle, `error: ${error.code}`);
               break;
             }
-            const refused2 = refusedInvocationCid(error);
-            if (refused2 !== void 0 && loadProfile().peers[handle]?.inbound?.cid === refused2) {
-              await recordAuthorityRefusal(`peer:${handle}`, refused2, error, node);
+            const refused = refusedInvocationCid(error);
+            if (refused !== void 0 && loadProfile().peers[handle]?.inbound?.cid === refused) {
+              await recordAuthorityRefusal(`peer:${handle}`, refused, error, node);
             }
             const latest = loadProfile().peers[handle];
             if (!latest || !watchPeerEligible(latest)) {
               verdicts.set(handle, "ineligible");
               break;
             }
-            if (attempt === 0 && latest.inbound?.cid !== refused2) {
+            if (attempt === 0 && latest.inbound?.cid !== refused) {
               refreshFrom = peer.inbound.cid;
               continue;
             }
@@ -39057,7 +39062,8 @@ var AGENTS_SPACE = "agents";
 var DEFAULT_HOST2 = "https://node.tinycloud.xyz";
 var DEFAULT_OPENKEY_HOST2 = "https://openkey.so";
 var DEFAULT_GRANT_EXPIRY = "30d";
-var MAX_GRANT_MS = 90 * 864e5;
+var MAX_GRANT_EXPIRY = "30d";
+var MAX_GRANT_MS = 30 * 864e5;
 var EXPIRY_MARGIN_MS2 = 6e4;
 var PRIVATE_JWK_FIELDS2 = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 var rawRecapSpaces = /* @__PURE__ */ new WeakMap();
@@ -39107,7 +39113,7 @@ function durationMs2(value2) {
     throw new AgentError("usage", `Invalid --expiry ${value2}; use a duration such as 12h or 30d.`);
   const ms2 = Number(match[1]) * { m: 6e4, h: 36e5, d: 864e5 }[match[2]];
   if (ms2 <= 0 || ms2 > MAX_GRANT_MS)
-    throw new AgentError("usage", "--expiry must be between 1m and 90d.");
+    throw new AgentError("usage", "--expiry must be between 1m and 30d.");
   return ms2;
 }
 function checkOrigin(value2, label3) {
@@ -39122,13 +39128,6 @@ function checkOrigin(value2, label3) {
     throw new AgentError("usage", `${label3} must be an HTTPS origin (or a loopback HTTP origin).`);
   }
   return url.origin;
-}
-function buildApprovalUrl(options) {
-  durationMs2(options.expiry);
-  const params = new URLSearchParams({ did: options.key.did, host: options.host, reason: options.reason, expiry: options.expiry, protocolVersion: "1" });
-  params.set("jwk", Buffer.from(JSON.stringify({ kty: "OKP", crv: "Ed25519", x: options.key.jwk.x })).toString("base64url"));
-  params.set("permissions", Buffer.from(JSON.stringify({ permissions: options.permissions, reason: options.reason })).toString("base64url"));
-  return `${options.openkeyHost}/delegate?${params}`;
 }
 function isShortCode2(input) {
   return /^[a-z2-7]{4}-[a-z2-7]{4}$/i.test(input.trim());
@@ -39274,7 +39273,7 @@ async function verifyAndOpenSession(grant, key, agentId2, host, factory, now, ex
   if (expiresAt.getTime() - EXPIRY_MARGIN_MS2 <= now)
     throw new AgentError("grant-expired", `The Courier grant has expired; ${connectHint}`);
   if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS2)
-    throw new AgentError("bad-grant", "The grant lasts longer than 90 days.");
+    throw new AgentError("bad-grant", "The approval lasts longer than 30 days.");
   const node = await factory(host);
   await node.restoreSession({ ...grant, jwk: key.jwk, expiresAt: expiresAt.toISOString(), tinycloudHosts: [host] });
   if (node.credentialHolderDid.split("#")[0] !== key.did)
@@ -39315,11 +39314,18 @@ function managerPermissions() {
     actions: p.actions.map((a) => a.includes("/") ? a : `${p.service}/${a}`)
   }));
 }
+var MANAGER_PRESET = "courier-manager.1";
 function managerApprovalUrl(options) {
-  return buildApprovalUrl({ ...options, reason: MANAGER_GRANT_REASON, permissions: managerPermissions() });
+  durationMs2(options.expiry);
+  const params = new URLSearchParams({ preset: MANAGER_PRESET, did: options.key.did });
+  if (options.host !== DEFAULT_HOST2)
+    params.set("host", options.host);
+  if (options.expiry !== DEFAULT_GRANT_EXPIRY)
+    params.set("expiry", options.expiry);
+  return `${options.openkeyHost}/delegate?${params}`;
 }
-async function openManagerSession(grant, key, host, factory, now) {
-  return verifyAndOpenSession(grant, key, key.did, host, factory, now, managerPermissions(), "Approve the Courier Room Manager permissions in your agents space.", "run `connect` to request a new approval.");
+async function openManagerSession(grant, key, host, factory, now, restart = "courier connect --profile <name> --reset") {
+  return verifyAndOpenSession(grant, key, key.did, host, factory, now, managerPermissions(), `The approval didn't match what Courier asked for, so nothing was saved. Run \`${restart}\` for a fresh link.`, "run `connect` to request a new approval.");
 }
 
 // ../courier/dist/mls/owner-node.js
@@ -40526,11 +40532,11 @@ var Watcher = class {
             this.deps.log("sync-error", { peer: peer.handle, ...errInfo(error) });
             continue;
           }
-          const refused2 = refusedInvocationCid(error);
+          const refused = refusedInvocationCid(error);
           const latest = this.deps.loadPeers().find((candidate) => candidate.handle === peer.handle);
           if (!latest?.inbound)
             return;
-          if (refused2 !== latest.inbound.cid) {
+          if (refused !== latest.inbound.cid) {
             if (!retriedRefusal) {
               retriedRefusal = true;
               if (latest.inbound.cid !== peer.inbound?.cid)
@@ -40555,9 +40561,9 @@ var Watcher = class {
           if (!renewed) {
             if (this.syncing.get(peer.handle)?.successor)
               continue;
-            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused2, error);
+            await this.deps.onAuthorityRefusal?.(`peer:${peer.handle}`, refused, error);
             const installed = this.deps.loadPeers().find((candidate) => candidate.handle === peer.handle);
-            if (installed?.inbound && installed.inbound.cid !== refused2 && !retriedRefusal) {
+            if (installed?.inbound && installed.inbound.cid !== refused && !retriedRefusal) {
               retriedRefusal = true;
               this.inboundRenewed(installed);
               continue;
@@ -40580,9 +40586,9 @@ var Watcher = class {
    * did) and check its authority at once. Returns the peer to retry only under a different grant, never the refused one.
    */
   async afterRefusal(peer, markerRead) {
-    const refused2 = peer.inbound?.cid;
+    const refused = peer.inbound?.cid;
     const latest = this.deps.loadPeers().find((candidate) => candidate.handle === peer.handle);
-    if (latest?.inbound && latest.inbound.cid !== refused2) {
+    if (latest?.inbound && latest.inbound.cid !== refused) {
       this.authorityDue.add(peer.handle);
       return latest;
     }
@@ -40598,7 +40604,7 @@ var Watcher = class {
       throw error;
     }
     const current = this.deps.loadPeers().find((candidate) => candidate.handle === peer.handle);
-    return current?.inbound && current.inbound.cid !== refused2 ? current : void 0;
+    return current?.inbound && current.inbound.cid !== refused ? current : void 0;
   }
   async recheckUnavailable(handle) {
     for (const peer of this.deps.loadPeers()) {
@@ -42017,9 +42023,9 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
           return;
         this.hookStreams.delete(id);
         if (isAuthorizationRefusal(error)) {
-          const refused2 = refusedInvocationCid(error);
-          if (!isInvocationTimeRefusal(error) && (!onRefused || refused2 !== void 0)) {
-            await this.deps.onAuthorityRefusal?.(id, refused2, error);
+          const refused = refusedInvocationCid(error);
+          if (!isInvocationTimeRefusal(error) && (!onRefused || refused !== void 0)) {
+            await this.deps.onAuthorityRefusal?.(id, refused, error);
             if (!signal.aborted)
               onRefused?.();
             if (!onRefused || signal.aborted)
@@ -42197,9 +42203,9 @@ ${watchUsage()}`);
   for (const rel of homeFiles) {
     if (rel === "true" || rel === "")
       throw new CourierError("usage", "--home-file needs a value.");
-    const refused2 = homeFileRefusal(rel, { adapter, agentCli: adapter === "exec" && exec ? agentCliStarted(exec) : void 0 });
-    if (refused2)
-      throw new CourierError("usage", `${refused2}.`);
+    const refused = homeFileRefusal(rel, { adapter, agentCli: adapter === "exec" && exec ? agentCliStarted(exec) : void 0 });
+    if (refused)
+      throw new CourierError("usage", `${refused}.`);
   }
   return {
     adapter,
@@ -42913,7 +42919,7 @@ async function runWatch(argv, deps, prog, host) {
     verify: async (payload, subject) => {
       const { profile: p, key } = subject;
       const grant = parseGrant(payload, key, p.host);
-      const { installed } = await openManagerSession(grant, key, p.host, deps.nodeFactory, deps.now());
+      const { installed } = await openManagerSession(grant, key, p.host, deps.nodeFactory, deps.now(), `${prog} connect --profile ${name2} --reset`);
       if (installed.sessionDid !== key.did)
         throw new AgentError("bad-grant", "The renewed grant is for a different key.");
       return { ...installed, agentId: subject.grant.agentId || p.agentId };
@@ -43136,7 +43142,7 @@ async function checkMlsApproval(kv2, id, opts) {
 init_capability();
 
 // ../courier/dist/mls/v2/compat.js
-var LINK_FORMAT = { format: 3, courier: "0.15.0", cli: "1.28.0" };
+var LINK_FORMAT = { format: 4, courier: "0.16.0", cli: "1.29.0" };
 var VERSION2 = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 var OLD_LINK_MESSAGE = "This link is from an older Courier version. Ask for a new invite.";
 var joinCommand = (cli) => `npx --prefix "$HOME" -y -p @tinycloud/cli@${cli} tinycloud courier join "$INVITATION_URL" --consent`;
@@ -43205,6 +43211,11 @@ function createEmailProofVerifier(verifyStored = verifyStoredEmailProof2) {
   };
 }
 var defaultEmailProofVerifier = createEmailProofVerifier(verifyStoredEmailProof2);
+
+// ../courier/dist/mls/v2/bundle.js
+init_ed255192();
+init_base2();
+init_capability();
 
 // ../courier/dist/mls/v2/invite.js
 init_ed255192();
@@ -44313,7 +44324,6 @@ init_capability();
 var DEFAULT_APP_ORIGIN = "https://courier.tinycloud.xyz";
 var INVITE_LIFETIME_MS = 30 * 864e5;
 var enc2 = new TextEncoder();
-var dec2 = new TextDecoder("utf-8", { fatal: true });
 var POLICY_LABEL = enc2.encode("xyz.tinycloud.courier/mls/v2/invite-policy\n");
 function holderBindingMessage(a) {
   return enc2.encode(["xyz.tinycloud.courier/mls/v2/holder-binding", a.inviteId, a.room, a.guest].join("\n"));
@@ -44338,6 +44348,15 @@ function inviteIdFor(inviteDid) {
 var INVITES = "xyz.tinycloud.courier/invites/";
 var invitePolicyKey = (inviteId) => `${INVITES}${inviteId}/policy.json`;
 var inviteStatusKey = (inviteId) => `${INVITES}${inviteId}/status`;
+function isOffStatus(raw) {
+  if (!raw)
+    return false;
+  try {
+    return JSON.parse(raw).status === "off";
+  } catch {
+    return false;
+  }
+}
 function parseRecipient(raw) {
   const t = raw.trim();
   if (/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(t))
@@ -44526,80 +44545,12 @@ async function issueInvite(args) {
   };
   const policy = { ...body, sig: base64urlnopad.encode(ed255192.sign(policyBytes(body), args.seed)) };
   await verifyInvitePolicy(policy, { account, room: args.room });
-  return { policy, ticket, inviteSeed, link: { v: 3, account, room: args.room, spaceId: args.spaceId, host: args.host, inviteKey: inviteSeed, inviteTicket: ticket, metaKey: args.metaKey } };
+  return { policy, ticket, inviteSeed, link: { v: 4, account, room: args.room, spaceId: args.spaceId, host: args.host, inviteKey: inviteSeed, inviteTicket: ticket, metaKey: args.metaKey } };
 }
 async function ticketForGuest(link, guest) {
   return delegate(link.inviteTicket, { seed: link.inviteKey, audience: guest, account: link.account, grants: [{ path: `rooms/${link.room}`, abilities: ["room.join"] }], extra: inviteAccess(link.spaceId, link.room, inviteIdOfLink(link), guest), expiresAt: Number.POSITIVE_INFINITY });
 }
 var inviteIdOfLink = (link) => inviteIdFor(didKeyOf(ed255192.getPublicKey(link.inviteKey)));
-function buildInviteLink(link, origin3 = DEFAULT_APP_ORIGIN) {
-  const q = new URLSearchParams({
-    v: "3",
-    account: link.account,
-    room: link.room,
-    spaceId: link.spaceId,
-    host: link.host,
-    inviteKey: base64urlnopad.encode(link.inviteKey),
-    inviteTicket: base64urlnopad.encode(enc2.encode(JSON.stringify(link.inviteTicket))),
-    metaKey: base64urlnopad.encode(link.metaKey)
-  });
-  return `${origin3.replace(/\/+$/, "")}/join?${linkMarkerQuery()}#${q.toString()}`;
-}
-var LinkVersionError = class extends InviteFailure {
-  constructor(message) {
-    super("");
-    this.message = message;
-    this.name = "LinkVersionError";
-  }
-};
-function parseInviteLink(raw) {
-  let url;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    return fail6("not an invitation link");
-  }
-  const q = new URLSearchParams(url.hash.replace(/^#/, ""));
-  if (!url.hash && !linkMarker(raw))
-    fail6("not an invitation link");
-  const problem = linkProblem(raw);
-  if (problem)
-    throw new LinkVersionError(problem);
-  if (q.get("v") !== "3")
-    fail6("not an invitation link");
-  const get = (k2) => q.get(k2) ?? fail6(`invitation link is missing ${k2}`);
-  const b = (k2) => {
-    try {
-      return base64urlnopad.decode(get(k2));
-    } catch {
-      return fail6(`invitation link has a malformed ${k2}`);
-    }
-  };
-  const account = canonicalAccount(get("account")) ?? fail6("invitation link has a malformed account");
-  const room = get("room");
-  if (!validRoomId(room))
-    fail6("invitation link has a malformed room");
-  let host;
-  try {
-    host = new URL(get("host"));
-  } catch {
-    return fail6("invitation link has a malformed host");
-  }
-  if (host.protocol !== "https:" && !(host.protocol === "http:" && /^(localhost|127\.0\.0\.1)$/.test(host.hostname)))
-    fail6("invitation link host must use https");
-  const inviteKey = b("inviteKey"), metaKey = b("metaKey");
-  if (inviteKey.length !== 32 || metaKey.length !== 32)
-    fail6("invitation link keys are malformed");
-  let ticket;
-  try {
-    ticket = JSON.parse(dec2.decode(b("inviteTicket")));
-  } catch {
-    return fail6("invitation link has a malformed ticket");
-  }
-  if (!isObj2(ticket) || typeof ticket.root !== "string" || ticket.hops !== void 0 && !Array.isArray(ticket.hops))
-    fail6("invitation link has a malformed ticket");
-  return { v: 3, account, room, spaceId: get("spaceId"), host: host.origin, inviteKey, inviteTicket: ticket, metaKey };
-}
 
 // ../courier/dist/mls/v2/node.js
 var NodeError = class extends Error {
@@ -44613,16 +44564,16 @@ var NodeError = class extends Error {
 var common = { prefix: "", timeout: 8e3 };
 var TEXT2 = "text/plain;charset=UTF-8";
 var MAX_BYTES = 1 << 20;
-var notFound = (r) => !r.ok && (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404);
+var kvNotFound = (r) => !r.ok && (r.error.code === "KV_NOT_FOUND" || Number(r.error.meta?.status) === 404);
 var precondition = (r) => !r.ok && (r.error.code === "KV_PRECONDITION_FAILED" || Number(r.error.meta?.status) === 412);
-var refused = (r) => !r.ok && [401, 403].includes(Number(r.error.meta?.status));
+var kvRefused = (r) => !r.ok && [401, 403].includes(Number(r.error.meta?.status));
 function kvRoomNode(kv2, opts) {
   async function get(key) {
     const r = await kv2.get(key, { ...common, raw: true, maxResponseBytes: MAX_BYTES });
-    if (notFound(r))
+    if (kvNotFound(r))
       return void 0;
     if (!r.ok)
-      throw new NodeError(refused(r) ? "refused" : "unavailable", refused(r) ? "The node refused this read: the delegation is missing or revoked." : "The node is unavailable. Try again in a moment.");
+      throw new NodeError(kvRefused(r) ? "refused" : "unavailable", kvRefused(r) ? "The node refused this read: the delegation is missing or revoked." : "The node is unavailable. Try again in a moment.");
     const v = r.data.data;
     return typeof v === "string" ? v : JSON.stringify(v);
   }
@@ -44637,7 +44588,7 @@ function kvRoomNode(kv2, opts) {
       }
       if (r?.ok)
         return "created";
-      if (r && refused(r))
+      if (r && kvRefused(r))
         throw new NodeError("refused", "The node refused this write: the delegation is missing or revoked.");
       if (r && !precondition(r))
         throw new NodeError("unavailable", "The node is unavailable. Try again in a moment.");
@@ -44651,7 +44602,13 @@ function kvRoomNode(kv2, opts) {
     async put(key, value2, _auth) {
       const r = await kv2.put(key, value2, { ...common, contentType: TEXT2 });
       if (!r.ok)
-        throw new NodeError(refused(r) ? "refused" : "unavailable", refused(r) ? "The node refused this write: the delegation is missing or revoked." : "The node is unavailable. Try again in a moment.");
+        throw new NodeError(kvRefused(r) ? "refused" : "unavailable", kvRefused(r) ? "The node refused this write: the delegation is missing or revoked." : "The node is unavailable. Try again in a moment.");
+    },
+    async del(key, _auth) {
+      const r = await kv2.delete(key, common);
+      if (r.ok || kvNotFound(r))
+        return;
+      throw new NodeError(kvRefused(r) ? "refused" : "unavailable", kvRefused(r) ? "The node refused this delete: the delegation is missing or revoked." : "The node is unavailable. Try again in a moment.");
     },
     async list(prefix) {
       const keys2 = /* @__PURE__ */ new Set(), cursors = /* @__PURE__ */ new Set();
@@ -44682,6 +44639,217 @@ function kvRoomNode(kv2, opts) {
   };
 }
 
+// ../courier/dist/mls/v2/seal.js
+init_base2();
+async function gcmSeal(key, plaintext, aad) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, plaintext);
+  return { iv: base64urlnopad.encode(iv), ct: base64urlnopad.encode(new Uint8Array(ct)) };
+}
+async function gcmOpen(key, s, aad) {
+  const iv = base64urlnopad.decode(s.iv);
+  if (iv.length !== 12)
+    throw new Error("bad iv");
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, key, base64urlnopad.decode(s.ct)));
+}
+
+// ../courier/dist/mls/v2/bundle.js
+var LABEL2 = "xyz.tinycloud.courier/invite-bundle/v4";
+var READ_SECONDS = 120;
+var enc3 = new TextEncoder();
+var dec2 = new TextDecoder("utf-8", { fatal: true });
+var isObj3 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var inviteBundleKey = (inviteId) => `${INVITES}${inviteId}/bundle.json`;
+var INVITE_OFF_MESSAGE = "This invitation was turned off. Ask the person who invited you for a new link.";
+var INVITE_PROBLEM_MESSAGES = {
+  inactive: "This invitation is no longer available. Ask the person who invited you for a new link.",
+  unreachable: "Couldn't reach the room's server. Check your connection and try again.",
+  damaged: "This invitation link is incomplete or damaged. Ask the person who invited you to send it again."
+};
+var InviteLinkProblem = class extends InviteFailure {
+  problem;
+  constructor(problem, message = INVITE_PROBLEM_MESSAGES[problem]) {
+    super("");
+    this.problem = problem;
+    this.message = message;
+    this.name = "InviteLinkProblem";
+  }
+};
+var damaged = () => {
+  throw new InviteLinkProblem("damaged");
+};
+var LinkVersionError = class extends InviteFailure {
+  constructor(message) {
+    super("");
+    this.message = message;
+    this.name = "LinkVersionError";
+  }
+};
+function hostOrigin(raw) {
+  const url = new URL(raw);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)))
+    throw new InviteFailure("the node host must use https");
+  return url.origin;
+}
+var accountPart = (account) => {
+  const [chainId, address] = account.slice("did:pkh:eip155:".length).split(":");
+  return `${chainId}.${base64urlnopad.encode(Uint8Array.from({ length: 20 }, (_, i) => Number.parseInt(address.slice(2 + i * 2, 4 + i * 2), 16)))}`;
+};
+function accountOfPart(raw) {
+  const m = /^([1-9]\d{0,11})\.([A-Za-z0-9_-]{27})$/.exec(raw);
+  if (!m)
+    return void 0;
+  const bytes2 = base64urlnopad.decode(m[2]);
+  return canonicalAccount(`did:pkh:eip155:${m[1]}:0x${Array.from(bytes2, (b) => b.toString(16).padStart(2, "0")).join("")}`);
+}
+function buildInviteLink(link, origin3 = DEFAULT_APP_ORIGIN) {
+  const hop = link.inviteTicket.hops?.at(-1);
+  const account = canonicalAccount(link.account);
+  if (!hop || !account)
+    throw new InviteFailure("this invite has no ticket");
+  const host = hostOrigin(link.host);
+  const q = new URLSearchParams({ k: base64urlnopad.encode(link.inviteKey), t: base64urlnopad.encode(ucanDigest(hop)), a: accountPart(account), ...host === DEFAULT_HOST ? {} : { h: host } });
+  return `${origin3.replace(/\/+$/, "")}/join?${linkMarkerQuery()}#${q.toString()}`;
+}
+function parseInviteStub(raw) {
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new InviteFailure("not an invitation link");
+  }
+  if (!url.hash && !linkMarker(raw))
+    throw new InviteFailure("not an invitation link");
+  const problem = linkProblem(raw);
+  if (problem)
+    throw new LinkVersionError(problem);
+  const q = new URLSearchParams(url.hash.replace(/^#/, ""));
+  try {
+    const inviteKey = base64urlnopad.decode(q.get("k") ?? ""), digest = base64urlnopad.decode(q.get("t") ?? ""), account = accountOfPart(q.get("a") ?? "");
+    if (inviteKey.length !== 32 || digest.length !== 32 || !account)
+      return damaged();
+    const h = q.get("h");
+    return { account, host: h === null ? DEFAULT_HOST : hostOrigin(h), inviteKey, inviteId: inviteIdFor(didKeyOf(ed255192.getPublicKey(inviteKey))), ticketCid: cidOfDigest(digest) };
+  } catch {
+    return damaged();
+  }
+}
+function stubOf(link) {
+  const hop = link.inviteTicket.hops?.at(-1);
+  if (!hop)
+    throw new InviteFailure("this invite has no ticket");
+  return { account: canonicalAccount(link.account) ?? damaged(), host: hostOrigin(link.host), inviteKey: link.inviteKey, inviteId: inviteIdFor(didKeyOf(ed255192.getPublicKey(link.inviteKey))), ticketCid: ucanCid(hop) };
+}
+async function bundleKey(stub) {
+  const ikm = await crypto.subtle.importKey("raw", stub.inviteKey, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc3.encode(stub.inviteId), info: enc3.encode(LABEL2) }, ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+var bundleAad = (s) => enc3.encode([LABEL2, "4", s.inviteId, s.account, s.host, s.ticketCid].join("\n"));
+function bundleOf(link) {
+  const { account, host, inviteId } = stubOf(link);
+  return { v: 4, inviteId, account, host, room: link.room, spaceId: link.spaceId, metaKey: base64urlnopad.encode(link.metaKey), ticket: { root: link.inviteTicket.root, hops: [...link.inviteTicket.hops] } };
+}
+async function sealInviteBundle(stub, bundle) {
+  return JSON.stringify({ v: 4, ...await gcmSeal(await bundleKey(stub), enc3.encode(JSON.stringify(bundle)), bundleAad(stub)) });
+}
+async function openInviteBundle(stub, sealed) {
+  try {
+    const s = JSON.parse(sealed);
+    if (!isObj3(s) || s.v !== 4 || typeof s.iv !== "string" || typeof s.ct !== "string")
+      return damaged();
+    const b = JSON.parse(dec2.decode(await gcmOpen(await bundleKey(stub), s, bundleAad(stub))));
+    const inviteDid = didKeyOf(ed255192.getPublicKey(stub.inviteKey));
+    if (!isObj3(b) || b.v !== 4 || b.inviteId !== stub.inviteId)
+      return damaged();
+    if (canonicalAccount(b.account) !== stub.account)
+      return damaged();
+    if (b.host !== stub.host)
+      return damaged();
+    if (!sameSpace2(b.spaceId, courierSpace(stub.account)))
+      return damaged();
+    const ticket = { root: b.ticket.root, hops: b.ticket.hops };
+    const hop = b.ticket.hops.at(-1);
+    if (typeof hop !== "string" || ucanCid(hop) !== stub.ticketCid)
+      return damaged();
+    const last = await lastLink(ticket);
+    if (last.audience !== inviteDid)
+      return damaged();
+    const metaKey = base64urlnopad.decode(b.metaKey);
+    if (!validRoomId(b.room) || metaKey.length !== 32)
+      return damaged();
+    await verifyCapabilityProof(ticket, { account: stub.account, room: b.room, ability: "room.join", holder: inviteDid, at: last.expiresAt });
+    return { v: 4, account: stub.account, room: b.room, spaceId: b.spaceId, host: stub.host, inviteKey: stub.inviteKey, inviteTicket: ticket, metaKey };
+  } catch {
+    return damaged();
+  }
+}
+function inviteReadSession(stub, now = Date.now()) {
+  const did2 = didKeyOf(ed255192.getPublicKey(stub.inviteKey));
+  const m = /^did:pkh:eip155:(\d+):(0x[0-9a-f]{40})$/.exec(stub.account) ?? damaged();
+  const jwk = { kty: "OKP", crv: "Ed25519", x: base64urlnopad.encode(ed255192.getPublicKey(stub.inviteKey)), d: base64urlnopad.encode(stub.inviteKey), alg: "EdDSA" };
+  return {
+    address: m[2],
+    chainId: Number(m[1]),
+    spaceId: courierSpace(stub.account),
+    sessionKey: JSON.stringify(jwk),
+    jwk,
+    verificationMethod: `${did2}#${did2.slice("did:key:".length)}`,
+    // The node already knows the ticket, so its id is what the read cites.
+    delegationCid: stub.ticketCid,
+    // The SDK's signer wants a well-formed header too. The guest does not have the ticket yet, so this stands in for it:
+    // it grants nothing, stays in memory and is never sent.
+    delegationHeader: { Authorization: issueUcan({ seed: stub.inviteKey, audience: did2, att: {}, prf: [], exp: now / 1e3 + READ_SECONDS }) },
+    siwe: "",
+    signature: ""
+  };
+}
+var REVOKED = /* @__PURE__ */ new Set(["delegation_revoked", "delegation_ancestor_revoked"]);
+function nodeErrorCode(message) {
+  const body = typeof message === "string" ? /\{[^]*\}\s*$/.exec(message)?.[0] : void 0;
+  if (!body)
+    return void 0;
+  try {
+    const code3 = JSON.parse(body).code;
+    return typeof code3 === "string" ? code3 : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function resolveInviteLink(from3, opts) {
+  const stub = typeof from3 === "string" ? parseInviteStub(from3) : from3;
+  const session = inviteReadSession(stub, opts.now);
+  const unreachable2 = () => {
+    throw new InviteLinkProblem("unreachable");
+  };
+  let kv2;
+  try {
+    kv2 = (await opts.access(session, { path: "", resources: [1, 2], spaceId: session.spaceId }, stub.host)).kv;
+  } catch {
+    return unreachable2();
+  }
+  const read3 = async (key) => {
+    let r;
+    try {
+      r = await kv2.get(key, { prefix: "", timeout: 8e3, raw: true, maxResponseBytes: MAX_BYTES });
+    } catch {
+      return unreachable2();
+    }
+    if (r.ok)
+      return typeof r.data.data === "string" ? r.data.data : JSON.stringify(r.data.data);
+    if (kvNotFound(r))
+      return void 0;
+    if (kvRefused(r) || REVOKED.has(nodeErrorCode(r.error.message) ?? ""))
+      throw new InviteLinkProblem("inactive");
+    if (r.error.code === "KV_RESPONSE_TOO_LARGE")
+      return damaged();
+    return unreachable2();
+  };
+  const sealed = await read3(inviteBundleKey(stub.inviteId));
+  if (sealed !== void 0)
+    return openInviteBundle(stub, sealed);
+  throw new InviteLinkProblem("inactive", isOffStatus(await read3(inviteStatusKey(stub.inviteId))) ? INVITE_OFF_MESSAGE : void 0);
+}
+
 // ../courier/dist/mls/v2/workspace.js
 init_base2();
 init_errors();
@@ -44691,8 +44859,8 @@ init_ed255192();
 init_base2();
 
 // ../../node_modules/ts-mls/dist/src/codec/tlsEncoder.js
-function encode5(enc7, t) {
-  const [len, write] = enc7(t);
+function encode5(enc8, t) {
+  const [len, write] = enc8(t);
   const buf = new ArrayBuffer(len);
   write(0, buf);
   return new Uint8Array(buf);
@@ -44706,8 +44874,8 @@ function viewFor(buffer) {
   }
   return _cachedView;
 }
-function contramapBufferEncoder(enc7, f) {
-  return (u) => enc7(f(u));
+function contramapBufferEncoder(enc8, f) {
+  return (u) => enc8(f(u));
 }
 function contramapBufferEncoders(encoders, toTuple) {
   return (value2) => {
@@ -45070,14 +45238,14 @@ var varLenDataDecoder = (buf, offset) => {
   const data = buf.subarray(offset + lengthFieldSize, offset + totalBytes);
   return [data, totalBytes];
 };
-function varLenTypeEncoder(enc7, until) {
+function varLenTypeEncoder(enc8, until) {
   return (data) => {
     const len = until ?? data.length;
     const lengths = new Array(len);
     const writes = new Array(len);
     let totalLength = 0;
     for (let i = 0; i < len; i++) {
-      const [itemLength, write] = enc7(data[i]);
+      const [itemLength, write] = enc8(data[i]);
       lengths[i] = itemLength;
       writes[i] = write;
       totalLength += itemLength;
@@ -46801,8 +46969,8 @@ function encryptSecretsForPath(updatedTree, updatedGroupContext, cs) {
     for (let start = 0; start < pathSecret.sendTo.length; start += HPKE_ENCRYPT_BATCH_SIZE) {
       const end = Math.min(start + HPKE_ENCRYPT_BATCH_SIZE, pathSecret.sendTo.length);
       const batch = await Promise.all(pathSecret.sendTo.slice(start, end).map(async (nodeIndex) => {
-        const { ct, enc: enc7 } = await encryptWithLabel(await cs.hpke.importPublicKey(getHpkePublicKey(updatedTree[nodeIndex])), "UpdatePathNode", encodedContext, pathSecret.secret, cs.hpke);
-        return { ciphertext: ct, kemOutput: enc7 };
+        const { ct, enc: enc8 } = await encryptWithLabel(await cs.hpke.importPublicKey(getHpkePublicKey(updatedTree[nodeIndex])), "UpdatePathNode", encodedContext, pathSecret.secret, cs.hpke);
+        return { ciphertext: ct, kemOutput: enc8 };
       }));
       for (let j = 0; j < batch.length; j++)
         encryptedPathSecret[start + j] = batch[j];
@@ -49137,7 +49305,7 @@ async function joinGroupExternal(params) {
   const allExtensionsSupported = extensionsSupportedByCapabilities(groupInfo.groupContext.extensions, keyPackage.leafNode.capabilities);
   if (!allExtensionsSupported)
     throw new UsageError("client does not support every extension in the GroupContext");
-  const { enc: enc7, secret: initSecret } = await exportSecret(externalPub, cs);
+  const { enc: enc8, secret: initSecret } = await exportSecret(externalPub, cs);
   const mutableTree = ratchetTreeFromExtension(groupInfo) ?? tree?.slice();
   if (mutableTree === void 0)
     throw new UsageError("No RatchetTree passed and no ratchet_tree extension");
@@ -49162,7 +49330,7 @@ async function joinGroupExternal(params) {
   const commitSecret = lastPathSecret === void 0 ? new Uint8Array(cs.kdf.size) : await getCommitSecret(newTree, toNodeIndex(lastPathSecret.nodeIndex), lastPathSecret.secret, cs.kdf);
   const externalInitProposal = {
     proposalType: defaultProposalTypes.external_init,
-    externalInit: { kemOutput: enc7 }
+    externalInit: { kemOutput: enc8 }
   };
   const proposals = formerLeafIndex !== void 0 ? [{ proposalType: defaultProposalTypes.remove, remove: { removed: formerLeafIndex } }, externalInitProposal] : [externalInitProposal];
   for (const psk of psks) {
@@ -50067,7 +50235,7 @@ var Dhkem = class {
     } else {
       ke = await this.deriveKeyPair(params.ekm);
     }
-    const enc7 = await this._prim.serializePublicKey(ke.publicKey);
+    const enc8 = await this._prim.serializePublicKey(ke.publicKey);
     const pkrm = await this._prim.serializePublicKey(params.recipientPublicKey);
     let dh = EMPTY2;
     let dh1 = EMPTY2;
@@ -50085,10 +50253,10 @@ var Dhkem = class {
         const pks = isCryptoKeyPair(params.senderKey) ? params.senderKey.publicKey : await this._prim.derivePublicKey(params.senderKey);
         pksm = new Uint8Array(await this._prim.serializePublicKey(pks));
       }
-      const kemContext = concat(new Uint8Array(enc7), new Uint8Array(pkrm), pksm);
+      const kemContext = concat(new Uint8Array(enc8), new Uint8Array(pkrm), pksm);
       const sharedSecret = await this._generateSharedSecret(dh, kemContext);
       return {
-        enc: enc7,
+        enc: enc8,
         sharedSecret
       };
     } catch (e) {
@@ -50100,8 +50268,8 @@ var Dhkem = class {
     }
   }
   async decap(params) {
-    const enc7 = toArrayBuffer(params.enc);
-    const pke = await this._prim.deserializePublicKey(enc7);
+    const enc8 = toArrayBuffer(params.enc);
+    const pke = await this._prim.deserializePublicKey(enc8);
     const skr = isCryptoKeyPair(params.recipientKey) ? params.recipientKey.privateKey : params.recipientKey;
     const pkr = isCryptoKeyPair(params.recipientKey) ? params.recipientKey.publicKey : await this._prim.derivePublicKey(params.recipientKey);
     const pkrm = await this._prim.serializePublicKey(pkr);
@@ -50119,7 +50287,7 @@ var Dhkem = class {
         dh2.fill(0);
         pksm = new Uint8Array(await this._prim.serializePublicKey(params.senderPublicKey));
       }
-      const kemContext = concat(new Uint8Array(enc7), new Uint8Array(pkrm), pksm);
+      const kemContext = concat(new Uint8Array(enc8), new Uint8Array(pkrm), pksm);
       return await this._generateSharedSecret(dh, kemContext);
     } catch (e) {
       throw new DecapError(e);
@@ -50908,7 +51076,7 @@ var ExporterContextImpl = class {
 var RecipientExporterContextImpl = class extends ExporterContextImpl {
 };
 var SenderExporterContextImpl = class extends ExporterContextImpl {
-  constructor(kdf, exporterSecret, enc7) {
+  constructor(kdf, exporterSecret, enc8) {
     super(kdf, exporterSecret);
     Object.defineProperty(this, "enc", {
       enumerable: true,
@@ -50916,7 +51084,7 @@ var SenderExporterContextImpl = class extends ExporterContextImpl {
       writable: true,
       value: void 0
     });
-    this.enc = enc7;
+    this.enc = enc8;
   }
 };
 
@@ -51028,7 +51196,7 @@ var __classPrivateFieldSet3 = function(receiver, state, value2, kind, f) {
 };
 var _SenderContextImpl_mutex;
 var SenderContextImpl = class extends EncryptionContextImpl {
-  constructor(kdf, params, enc7) {
+  constructor(kdf, params, enc8) {
     super(kdf, params);
     Object.defineProperty(this, "enc", {
       enumerable: true,
@@ -51037,7 +51205,7 @@ var SenderContextImpl = class extends EncryptionContextImpl {
       value: void 0
     });
     _SenderContextImpl_mutex.set(this, void 0);
-    this.enc = enc7;
+    this.enc = enc8;
   }
   async seal(data, aad = EMPTY2.buffer) {
     __classPrivateFieldSet3(this, _SenderContextImpl_mutex, __classPrivateFieldGet3(this, _SenderContextImpl_mutex, "f") ?? new Mutex(), "f");
@@ -51298,12 +51466,12 @@ var CipherSuiteNative = class extends NativeAlgorithm {
       seq: 0
     };
   }
-  async _keyScheduleS(mode, sharedSecret, enc7, params) {
+  async _keyScheduleS(mode, sharedSecret, enc8, params) {
     const res = await this._keySchedule(mode, sharedSecret, params);
     if (res.key === void 0) {
-      return new SenderExporterContextImpl(this._kdf, res.exporterSecret, enc7);
+      return new SenderExporterContextImpl(this._kdf, res.exporterSecret, enc8);
     }
-    return new SenderContextImpl(this._kdf, res, enc7);
+    return new SenderContextImpl(this._kdf, res, enc8);
   }
   async _keyScheduleR(mode, sharedSecret, params) {
     const res = await this._keySchedule(mode, sharedSecret, params);
@@ -52054,7 +52222,7 @@ var SUITE = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519";
 var MAX_PACKAGES = 256;
 var MIN_REMAINING = 2 * 86400;
 var MAX_LIFETIME = 40 * 86400;
-var enc3 = new TextEncoder();
+var enc4 = new TextEncoder();
 var dec3 = new TextDecoder("utf-8", { fatal: true });
 var WIRE = { keyPackage: "ckp1.", welcome: "cwl1.", commit: "ccm1.", packet: "cpk1.", signature: "csg1." };
 var MlsFailure = class extends Error {
@@ -52137,7 +52305,7 @@ async function context() {
   return { cipherSuite: await suite, authService };
 }
 function credentialFor(id) {
-  return { credentialType: defaultCredentialTypes.basic, identity: enc3.encode(id) };
+  return { credentialType: defaultCredentialTypes.basic, identity: enc4.encode(id) };
 }
 async function freshPackage(id, seed, pub) {
   const ctx2 = await context();
@@ -52162,12 +52330,15 @@ async function device(count, from3) {
   const secret = { v: 1, kind: "device", id, seed: b64(seed), packages: stored };
   return { id, secret: JSON.stringify(secret), packages: stored.map((p) => p.pub) };
 }
-var SIGN_LABEL = enc3.encode("xyz.tinycloud.courier/sign/v1\n");
+var SIGN_LABEL = enc4.encode("xyz.tinycloud.courier/sign/v1\n");
 
 // ../courier/dist/mls/v2/workspace.js
 init_capability();
 
 // ../courier/dist/mls/v2/cutover.js
+init_ed255192();
+init_base2();
+init_capability();
 var OLD_VAULT_MESSAGE = "This Courier profile is from an older Courier version. Run `courier connect --profile <name> --reset` to set it up again.";
 function legacyVaultMessage(raw, profile = "<name>") {
   if (!raw || typeof raw !== "object")
@@ -52177,15 +52348,65 @@ function legacyVaultMessage(raw, profile = "<name>") {
     return OLD_VAULT_MESSAGE.replace("<name>", profile);
   return void 0;
 }
+var saveInvite = (l) => ({ ...l, inviteKey: base64urlnopad.encode(l.inviteKey), metaKey: base64urlnopad.encode(l.metaKey) });
+var loadInvite = (l) => ({ ...l, inviteKey: base64urlnopad.decode(l.inviteKey), metaKey: base64urlnopad.decode(l.metaKey) });
+var isObj4 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+async function ticketCidOf(ticket, inviteId) {
+  const t = ticket;
+  if (!isObj4(ticket) || typeof t.root !== "string" || !Array.isArray(t.hops) || !t.hops.length)
+    throw new Error("no ticket");
+  const last = await lastLink(t);
+  if (inviteIdFor(last.audience) !== inviteId)
+    throw new Error("another invite");
+  return last.cid;
+}
+async function readOldLink(url) {
+  try {
+    const q = new URLSearchParams(new URL(url).hash.slice(1)), get = (k2) => q.get(k2) ?? "";
+    const inviteKey = base64urlnopad.decode(get("inviteKey")), metaKey = base64urlnopad.decode(get("metaKey")), account = canonicalAccount(get("account")), room = get("room");
+    if (q.get("v") !== "3" || inviteKey.length !== 32 || metaKey.length !== 32 || !account || !validRoomId(room) || !get("spaceId"))
+      return void 0;
+    const inviteTicket = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(base64urlnopad.decode(get("inviteTicket"))));
+    const inviteId = inviteIdFor(didKeyOf(ed255192.getPublicKey(inviteKey)));
+    return { inviteId, ticketCid: await ticketCidOf(inviteTicket, inviteId), link: { v: 4, account, room, spaceId: get("spaceId"), host: new URL(get("host")).origin, inviteKey, inviteTicket, metaKey } };
+  } catch {
+    return void 0;
+  }
+}
+async function upgradeVault(old) {
+  const links = {}, rooms = {}, unread = /* @__PURE__ */ new Set();
+  for (const [id, url] of Object.entries(isObj4(old.links) ? old.links : {})) {
+    const read3 = await readOldLink(url);
+    if (read3?.inviteId === id)
+      links[id] = { url, ticketCid: read3.ticketCid };
+    else
+      unread.add(id);
+  }
+  for (const [id, room] of Object.entries(old.rooms)) {
+    const { url, holding, ...rest } = room;
+    const held = {};
+    for (const [inviteId, h] of Object.entries(isObj4(holding) ? holding : {})) {
+      const { ticket, guests } = isObj4(h) ? h : {};
+      try {
+        held[inviteId] = { cid: await ticketCidOf(ticket, inviteId), guests: [...guests] };
+      } catch {
+        unread.add(inviteId);
+      }
+    }
+    const joined = room.via === "invite" ? await readOldLink(url) : void 0;
+    rooms[id] = { ...rest, ...Object.keys(held).length ? { holding: held } : {}, ...joined?.link.room === id ? { invite: saveInvite(joined.link) } : {} };
+  }
+  return { ...old, v: 6, links, rooms, ...unread.size ? { unread: [...unread] } : {} };
+}
 
 // ../courier/dist/mls/v2/meta.js
 init_ed255192();
 init_base2();
 init_canonical_json();
 init_capability();
-var enc4 = new TextEncoder();
+var enc5 = new TextEncoder();
 var dec4 = new TextDecoder("utf-8", { fatal: true });
-var META_LABEL = enc4.encode("xyz.tinycloud.courier/mls/v2/room-meta\n");
+var META_LABEL = enc5.encode("xyz.tinycloud.courier/mls/v2/room-meta\n");
 var roomPrefix = (room) => `xyz.tinycloud.courier/rooms/${room}/`;
 var metaKeyPath = (room) => `${roomPrefix(room)}meta.json`;
 var metaEncKeyPath = (room) => `${roomPrefix(room)}meta-enc.json`;
@@ -52202,7 +52423,7 @@ function newMetaKey() {
   return crypto.getRandomValues(new Uint8Array(32));
 }
 var metaBytes = (m) => {
-  const b = enc4.encode(canonicalJson(m));
+  const b = enc5.encode(canonicalJson(m));
   const o = new Uint8Array(META_LABEL.length + b.length);
   o.set(META_LABEL);
   o.set(b, META_LABEL.length);
@@ -52229,28 +52450,26 @@ async function verifyRoomMeta(raw, account, room) {
   await verifyCapabilityProof(m.proof, { account: m.account, room, ability: "room.create", holder: m.createdBy, at: m.at });
   return m;
 }
+var metaAad = (room) => enc5.encode(`xyz.tinycloud.courier/mls/v2/meta-enc
+${room}`);
 async function aesKey(metaKey) {
   if (metaKey.length !== 32)
     fail8("metaKey must be 32 bytes");
   return crypto.subtle.importKey("raw", metaKey, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 async function sealDetails(metaKey, d) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc4.encode(`xyz.tinycloud.courier/mls/v2/meta-enc
-${d.room}`) }, await aesKey(metaKey), enc4.encode(JSON.stringify(d))));
-  return { v: 2, room: d.room, iv: base64urlnopad.encode(iv), ct: base64urlnopad.encode(ct) };
+  return { v: 2, room: d.room, ...await gcmSeal(await aesKey(metaKey), enc5.encode(JSON.stringify(d)), metaAad(d.room)) };
 }
 async function openDetails(metaKey, s, room) {
   if (!s || s.v !== 2 || s.room !== room)
     fail8("malformed sealed room details");
   let pt;
   try {
-    pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64urlnopad.decode(s.iv), additionalData: enc4.encode(`xyz.tinycloud.courier/mls/v2/meta-enc
-${room}`) }, await aesKey(metaKey), base64urlnopad.decode(s.ct));
+    pt = await gcmOpen(await aesKey(metaKey), s, metaAad(room));
   } catch {
     return fail8("room details do not open with this key");
   }
-  const d = JSON.parse(dec4.decode(new Uint8Array(pt)));
+  const d = JSON.parse(dec4.decode(pt));
   if (d?.v !== 2 || d.room !== room || typeof d.name !== "string" || !Array.isArray(d.roster))
     fail8("malformed room details");
   return d;
@@ -52261,8 +52480,8 @@ init_ed255192();
 init_base2();
 init_canonical_json();
 init_capability();
-var enc5 = new TextEncoder();
-var LABEL2 = enc5.encode("xyz.tinycloud.courier/mls/v2/revocation\n");
+var enc6 = new TextEncoder();
+var LABEL3 = enc6.encode("xyz.tinycloud.courier/mls/v2/revocation\n");
 var REVOCATIONS = "xyz.tinycloud.courier/revocations/";
 var revocationKey = (cid) => `${REVOCATIONS}${cid}.json`;
 var CID3 = /^b[a-z2-7]{20,120}$/;
@@ -52276,10 +52495,10 @@ var fail9 = (message) => {
   throw new RevocationFailure(message);
 };
 var bytes = (t) => {
-  const b = enc5.encode(canonicalJson(t));
-  const o = new Uint8Array(LABEL2.length + b.length);
-  o.set(LABEL2);
-  o.set(b, LABEL2.length);
+  const b = enc6.encode(canonicalJson(t));
+  const o = new Uint8Array(LABEL3.length + b.length);
+  o.set(LABEL3);
+  o.set(b, LABEL3.length);
   return o;
 };
 function signTombstone(seed, f) {
@@ -52373,7 +52592,7 @@ var MAX_ROOM_MEMBERS = 64;
 var MAX_OFF_INVITES = 1e3;
 var MAX_SEND_SKIP = 150;
 var WIRE2 = { groupInfo: "cgi2.", commit: "ccm2.", welcome: "cwl2.", packet: "cpk2." };
-var enc6 = new TextEncoder();
+var enc7 = new TextEncoder();
 var dec5 = new TextDecoder("utf-8", { fatal: true });
 var RoomFailure = class extends Error {
   constructor(message) {
@@ -52458,7 +52677,7 @@ async function context2() {
   return { cipherSuite: await suite2, authService: authService2 };
 }
 function groupIdFor(account, room) {
-  return sha256(enc6.encode(JSON.stringify([GROUP_LABEL, account, room])));
+  return sha256(enc7.encode(JSON.stringify([GROUP_LABEL, account, room])));
 }
 function deviceKey(me3) {
   let s;
@@ -52478,7 +52697,7 @@ function deviceKey(me3) {
     fail10("device id does not match its key");
   return { id, seed, pub, packages: Array.isArray(s.packages) ? s.packages : [], secret: s };
 }
-var credentialFor2 = (id) => ({ credentialType: defaultCredentialTypes.basic, identity: enc6.encode(id) });
+var credentialFor2 = (id) => ({ credentialType: defaultCredentialTypes.basic, identity: enc7.encode(id) });
 async function freshPackage2(id, seed, pub) {
   const ctx2 = await context2();
   return generateKeyPackageWithKey({ credential: credentialFor2(id), signatureKeyPair: { signKey: seed.slice(), publicKey: pub }, cipherSuite: ctx2.cipherSuite });
@@ -52515,7 +52734,7 @@ function bounded2(set) {
 }
 var epochKey = (w, state) => `${b642(state.groupContext.groupId)}|${state.groupContext.epoch}|${w.me}`;
 var floorKey = (w, state) => `${b642(state.groupContext.groupId)}|${w.me}`;
-var stateDigest = (w) => b642(sha256(enc6.encode(JSON.stringify([w.account, w.room, w.me, w.client, w.at, w.spent, w.used, w.off ?? []]))));
+var stateDigest = (w) => b642(sha256(enc7.encode(JSON.stringify([w.account, w.room, w.me, w.client, w.at, w.spent, w.used, w.off ?? []]))));
 function parseSecret(g) {
   if (!g || typeof g.state !== "string")
     fail10("malformed room state");
@@ -52594,7 +52813,7 @@ function groupInfoSignedBy(bytes2, pub) {
   if (n < 4 + 66 || bytes2[n - 66] !== 64 || bytes2[n - 65] !== 64)
     return false;
   const tbs = bytes2.subarray(4, n - 66), sig = bytes2.subarray(n - 64);
-  const label3 = enc6.encode("MLS 1.0 GroupInfoTBS");
+  const label3 = enc7.encode("MLS 1.0 GroupInfoTBS");
   try {
     return ed255192.verify(sig, concat3(mlsVarint(label3.length), label3, mlsVarint(tbs.length), tbs), pub);
   } catch {
@@ -52972,7 +53191,7 @@ async function seal2(g, body, opts = {}) {
     }
   }
   const envelope = { v: 2, b: body, ...opts.as ? { as: opts.as } : {} };
-  const r = await createApplicationMessage({ context: ctx2, state, message: enc6.encode(JSON.stringify(envelope)) });
+  const r = await createApplicationMessage({ context: ctx2, state, message: enc7.encode(JSON.stringify(envelope)) });
   wipe(r.consumed);
   sendHigh.set(key, Math.max(high ?? 0, sendGeneration(r.newState)));
   bounded2(sendHigh);
@@ -53274,6 +53493,8 @@ async function joinExternal(node, device2, a) {
   return fail11("The room is busy. Try again in a moment.");
 }
 async function invite(node, c, device2, args) {
+  if (!node.activate)
+    return fail11("This connection can't create invites.");
   const issued2 = await issueInvite({
     seed: deviceSeed(device2),
     proof: c.proof,
@@ -53288,30 +53509,63 @@ async function invite(node, c, device2, args) {
     ...args.expiresAt ? { expiresAt: args.expiresAt } : {},
     ...args.at ? { at: args.at } : {}
   });
-  if (await node.create(invitePolicyKey(issued2.policy.inviteId), JSON.stringify(issued2.policy), c.proof) === "exists")
-    fail11("Invite id collision. Try again.");
-  await node.activate?.(issued2.ticket);
-  return { url: buildInviteLink(issued2.link, args.origin), link: issued2.link, inviteId: issued2.policy.inviteId };
+  const { link, policy } = issued2, id = policy.inviteId;
+  const url = buildInviteLink(link, args.origin), sealed = await sealInviteBundle(stubOf(link), bundleOf(link));
+  let taken = false;
+  try {
+    taken = await node.create(invitePolicyKey(id), JSON.stringify(policy), c.proof) === "exists";
+    if (taken)
+      fail11("Invite id collision. Try again.");
+    if (await node.create(inviteBundleKey(id), sealed, c.proof) === "exists")
+      fail11("Invite id collision. Try again.");
+    await node.activate(issued2.ticket);
+  } catch (e) {
+    if (!taken)
+      await abandonInvite(node, c, id);
+    throw e;
+  }
+  await sweepInvites(node, c);
+  return { url, link, inviteId: id, expiresAt: policy.expiresAt };
+}
+async function abandonInvite(node, c, inviteId) {
+  await writeOff(node, c, inviteId).catch(() => {
+  });
+  await node.del(inviteBundleKey(inviteId), c.proof).catch(() => {
+  });
+}
+var writeOff = (node, c, inviteId) => node.put(inviteStatusKey(inviteId), JSON.stringify({ v: 1, status: "off", at: Date.now() }), c.proof);
+async function sweepInvites(node, c, now = Date.now()) {
+  const suffix = "/bundle.json";
+  const keys2 = await node.list(INVITES).catch(() => []);
+  for (const key of keys2) {
+    if (!key.endsWith(suffix))
+      continue;
+    try {
+      const id = key.slice(INVITES.length, -suffix.length);
+      const policy = await verifyInvitePolicy(JSON.parse(await node.get(invitePolicyKey(id)) ?? "null"), { account: c.account, room: c.room });
+      if (policy.inviteId === id && (now > policy.expiresAt + CLOCK_SKEW_MS2 || await inviteIsOff(node, id)))
+        await node.del(key, c.proof);
+    } catch {
+    }
+  }
 }
 async function policyOf2(node, link, revoked) {
   const id = inviteIdOfLink(link);
   const raw = await node.get(invitePolicyKey(id));
   if (!raw)
-    return fail11("This invitation is no longer available. Ask the person who invited you for a new link.");
+    throw new InviteLinkProblem("inactive");
   if (await inviteIsOff(node, id))
-    return fail11("This invitation was turned off. Ask the person who invited you for a new link.");
-  return verifyInvitePolicy(JSON.parse(raw), { account: link.account, room: link.room, revoked });
-}
-async function inviteIsOff(node, inviteId) {
-  const raw = await node.get(inviteStatusKey(inviteId));
-  if (!raw)
-    return false;
+    throw new InviteLinkProblem("inactive", INVITE_OFF_MESSAGE);
+  let policy;
   try {
-    return JSON.parse(raw).status === "off";
+    policy = JSON.parse(raw);
   } catch {
-    return false;
   }
+  if (policy?.room !== link.room || policy.spaceId !== link.spaceId || policy.proof?.root !== link.inviteTicket.root)
+    throw new InviteLinkProblem("damaged");
+  return verifyInvitePolicy(policy, { account: link.account, room: link.room, revoked });
 }
+var inviteIsOff = async (node, inviteId) => isOffStatus(await node.get(inviteStatusKey(inviteId)));
 async function listInvites(node, c) {
   const out = [];
   for (const key of await node.list(INVITES)) {
@@ -53330,19 +53584,22 @@ async function listInvites(node, c) {
   }
   return out.sort((a, b) => a.policy.at - b.policy.at);
 }
-async function inviteOff(node, c, inviteId, ticket, opts = {}) {
+async function inviteOff(node, c, inviteId, ticketCid, opts = {}) {
   await sync(node, c, opts);
   if (!c.state.off.includes(inviteId))
     await commitWithRetry(node, c, () => commitMembership(c.state, { off: [inviteId], proof: c.proof }), opts);
-  await node.put(inviteStatusKey(inviteId), JSON.stringify({ v: 1, status: "off", at: Date.now() }), c.proof);
-  if (ticket)
-    await revokeTicket(node, c, ticket);
+  await writeOff(node, c, inviteId);
+  const failed = await node.del(inviteBundleKey(inviteId), c.proof).then(() => void 0, (error) => ({ error }));
+  if (ticketCid)
+    await revokeTicket(node, c, ticketCid);
+  await sweepInvites(node, c);
+  if (failed)
+    throw failed.error;
 }
-async function revokeTicket(node, c, ticket) {
-  await node.revokeDelegation((await lastLink(ticket)).cid, c.proof);
+async function revokeTicket(node, c, ticketCid) {
+  await node.revokeDelegation(ticketCid, c.proof);
 }
-async function joinByLink(node, device2, url, args = {}) {
-  const link = parseInviteLink(url);
+async function joinByLink(node, device2, link, args = {}) {
   const revoked = await loadRevocations(node, link.account, link.room);
   const policy = await policyOf2(node, link, revoked);
   const ticket = await ticketForGuest(link, device2.id);
@@ -53384,10 +53641,10 @@ async function details(node, c) {
   if (!metaRaw)
     return fail11(`Room ${c.room} was not found on this node.`);
   await verifyRoomMeta(JSON.parse(metaRaw), c.account, c.room);
-  const enc7 = await node.get(metaEncKeyPath(c.room));
-  if (!enc7)
+  const enc8 = await node.get(metaEncKeyPath(c.room));
+  if (!enc8)
     return fail11(`Room ${c.room} has no details yet.`);
-  return openDetails(c.metaKey, JSON.parse(enc7), c.room);
+  return openDetails(c.metaKey, JSON.parse(enc8), c.room);
 }
 async function saveDetails(node, c, d) {
   const metaKey = c.metaKey ?? fail11("This device does not have the room name yet.");
@@ -53421,7 +53678,7 @@ function defaultA2A(owner, sender, role, room, id, at, text, replyTo, task) {
 var ID2 = /^[A-Za-z0-9_-]{8,64}$/;
 var TASK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 var NAMELESS = "Room";
-var isObj3 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
+var isObj5 = (x) => typeof x === "object" && x !== null && !Array.isArray(x);
 var b643 = (b) => base64urlnopad.encode(b);
 function rid(prefix) {
   return prefix + Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) => x.toString(16).padStart(2, "0")).join("");
@@ -53436,7 +53693,7 @@ function label2(x, what) {
   return v;
 }
 var cleanFrom = (x) => {
-  if (!isObj3(x) || x.role !== "human" && x.role !== "agent")
+  if (!isObj5(x) || x.role !== "human" && x.role !== "agent")
     return void 0;
   try {
     return { name: label2(x.name, "name"), role: x.role };
@@ -53447,14 +53704,14 @@ var cleanFrom = (x) => {
 function cleanTask(x) {
   if (x === void 0)
     return void 0;
-  if (!isObj3(x) || typeof x.id !== "string" || !TASK_ID.test(x.id) || typeof x.contextId !== "string" || !TASK_ID.test(x.contextId) || !TASK_STATES2.includes(x.state))
+  if (!isObj5(x) || typeof x.id !== "string" || !TASK_ID.test(x.id) || typeof x.contextId !== "string" || !TASK_ID.test(x.contextId) || !TASK_STATES2.includes(x.state))
     return bad2("That task is malformed.");
-  if (x.artifacts !== void 0 && (!Array.isArray(x.artifacts) || x.artifacts.length > 32 || x.artifacts.some((a) => !isObj3(a) || typeof a.name !== "string" || typeof a.text !== "string")))
+  if (x.artifacts !== void 0 && (!Array.isArray(x.artifacts) || x.artifacts.length > 32 || x.artifacts.some((a) => !isObj5(a) || typeof a.name !== "string" || typeof a.text !== "string")))
     return bad2("Those task artifacts are malformed.");
   return x;
 }
 function cleanPost(x, room, sender) {
-  if (!isObj3(x) || typeof x.id !== "string" || !ID2.test(x.id) || typeof x.text !== "string" || x.text.length > MAX_TEXT || !Number.isSafeInteger(x.at))
+  if (!isObj5(x) || typeof x.id !== "string" || !ID2.test(x.id) || typeof x.text !== "string" || x.text.length > MAX_TEXT || !Number.isSafeInteger(x.at))
     return void 0;
   if (!Array.isArray(x.mentions) || x.mentions.length > MAX_MENTIONS || x.mentions.some((m) => typeof m !== "string"))
     return void 0;
@@ -53471,9 +53728,16 @@ var shortId = (id) => id.startsWith("did:key:") ? `${id.slice(8, 14)}\u2026${id.
 var freeze = ({ metaKey, revoked, ...c }) => ({ ...c, ...metaKey ? { metaKey: b643(metaKey) } : {}, revoked: [...revoked] });
 var thaw = ({ metaKey, revoked, ...c }) => ({ ...c, ...metaKey ? { metaKey: base64urlnopad.decode(metaKey) } : {}, revoked: new Map(revoked) });
 async function loadState2(vault, seed) {
-  const raw = await vault.load();
+  let raw;
+  try {
+    raw = await vault.load();
+  } catch (e) {
+    if (typeof e?.code === "string" && ["AgentError", "CourierError"].includes(e.name))
+      throw e;
+    throw new CourierError("vault-unavailable", "Couldn't open the saved rooms. Try again in a moment.", { cause: e });
+  }
   if (raw === void 0)
-    return { v: 5, device: await device(0, seed), rooms: {}, links: {}, messages: [], wakes: [], woken: [] };
+    return { v: 6, device: await device(0, seed), rooms: {}, links: {}, messages: [], wakes: [], woken: [] };
   let s;
   try {
     s = JSON.parse(raw);
@@ -53483,14 +53747,23 @@ async function loadState2(vault, seed) {
   const old = legacyVaultMessage(s);
   if (old)
     throw new CourierError("old-vault", old);
-  if (s?.v !== 5 || !isObj3(s.device) || !isObj3(s.rooms))
+  const upgrade = s?.v === 5;
+  if (s?.v !== 6 && !upgrade || !isObj5(s.device) || !isObj5(s.rooms))
     throw new CourierError("vault-unreadable", "The saved rooms could not be read.");
   if (seed) {
     const mine = await device(0, seed);
     if (mine.id !== s.device.id)
       throw new CourierError("wrong-key", "The saved rooms belong to a different key.");
   }
-  return s;
+  if (!upgrade)
+    return s;
+  try {
+    const next = await upgradeVault(s);
+    await vault.save(JSON.stringify(next));
+    return next;
+  } catch (e) {
+    throw new CourierError("vault-upgrade", "Couldn't finish updating your invites. Try again in a moment.", { cause: e });
+  }
 }
 async function openRooms(o) {
   const now = o.now ?? Date.now;
@@ -53641,7 +53914,7 @@ async function openRooms(o) {
       } catch {
         continue;
       }
-      const f = isObj3(body) ? cleanFrom(body.from) : void 0;
+      const f = isObj5(body) ? cleanFrom(body.from) : void 0;
       if (!f)
         continue;
       learn(r, m.device, f, m.sender);
@@ -53655,7 +53928,7 @@ async function openRooms(o) {
         answer = false;
         if (!r.client.metaKey)
           await useKey(r, body.metaKey);
-      } else if (body.t === "tickets" && isObj3(body.tickets))
+      } else if (body.t === "tickets" && isObj5(body.tickets))
         await useTicket(r, body.tickets[me3], body.own === true);
       else if (body.t === "ticket-ok" && r.via === "account" && r.client.invited && Object.values(r.client.invited).some((l) => l.includes(m.device))) {
         const l = r.upgraded ??= [];
@@ -53704,9 +53977,12 @@ async function openRooms(o) {
     } });
     await receive(r, got);
   }
+  const lost = () => {
+    throw new CourierError("no-invite", "This device lost its place in the room. Ask the person who invited you for a new link.");
+  };
   async function rejoin(r) {
     const c = r.client, node = await nodeOf(r);
-    const next = r.via === "account" ? await joinAsDevice(node, s.device, { account: r.account, room: c.room, ...c.metaKey ? { metaKey: c.metaKey } : {}, proof: c.proof, ...c.postAs ? { postAs: c.postAs } : {}, ...recipients, resync: true }) : await joinByLink(node, s.device, r.url, { ...recipients, resync: true });
+    const next = r.via === "account" ? await joinAsDevice(node, s.device, { account: r.account, room: c.room, ...c.metaKey ? { metaKey: c.metaKey } : {}, proof: c.proof, ...c.postAs ? { postAs: c.postAs } : {}, ...recipients, resync: true }) : await joinByLink(node, s.device, r.invite ? loadInvite(r.invite) : lost(), { ...recipients, resync: true });
     if (r.via === "invite")
       next.proof = c.proof;
     r.client = next;
@@ -53756,7 +54032,7 @@ async function openRooms(o) {
       if (late3.length)
         await remove(node, r.client, late3, recipients);
       if (h.guests.every((d) => !r.client.state.members.includes(d) || done.has(d))) {
-        await revokeTicket(node, r.client, h.ticket);
+        await revokeTicket(node, r.client, h.cid);
         delete r.holding[inviteId];
       }
     }
@@ -53801,7 +54077,7 @@ async function openRooms(o) {
         throw e2;
       });
     }
-    const e = { account: r.account, spaceId: r.spaceId, host: r.host, via: r.via, ...r.url ? { url: r.url } : {}, name: r.name ?? NAMELESS, roster: [], client: c, ...r.via === "account" && root2 ? { ticketRoot: root2 } : {} };
+    const e = { account: r.account, spaceId: r.spaceId, host: r.host, via: r.via, ...r.invite ? { invite: r.invite } : {}, name: r.name ?? NAMELESS, roster: [], client: c, ...r.via === "account" && root2 ? { ticketRoot: root2 } : {} };
     rooms.set(id, e);
     await save2();
     if (c.metaKey)
@@ -53822,6 +54098,34 @@ async function openRooms(o) {
     const a = session;
     const node = (await connection({ ...a, account, via: "account" }, a.proof, id)).node;
     return enter(id, { account, spaceId: a.spaceId, host: a.host, via: "account" }, (resync) => joinAsDevice(node, s.device, { account, room: id, ...metaKey ? { metaKey } : {}, proof: a.proof, ...a.postAs ? { postAs: a.postAs } : {}, ...recipients, ...resync ? { resync: true } : {} }));
+  }
+  async function settleUnread() {
+    const wait = [];
+    for (const id of s.unread) {
+      let found, all = true;
+      for (const r of rooms.values()) {
+        if (r.removed || r.via !== "account" || found)
+          continue;
+        try {
+          const node = await nodeOf(r);
+          const i = (await listInvites(node, r.client)).find((x) => x.policy.inviteId === id);
+          if (!i)
+            continue;
+          await inviteOff(node, r.client, id, void 0, recipients);
+          found = `An invite for ${i.policy.recipient?.value ?? "anyone with the link"} in "${r.name}" could not be carried over from an older Courier, so it was turned off. Create a new one if it is still needed.`;
+        } catch {
+          all = false;
+        }
+      }
+      if (found || all)
+        (s.notices ??= []).push(found ?? `The invite ${id} could not be carried over from an older Courier and is in none of your rooms. Create a new one if it is still needed.`);
+      else
+        wait.push(id);
+    }
+    if (wait.length)
+      s.unread = wait;
+    else
+      delete s.unread;
   }
   async function discover() {
     const node = (await connection({ ...session, account, via: "account" }, session.proof, "")).node;
@@ -53877,6 +54181,10 @@ async function openRooms(o) {
           connected = false;
           problems[""] = trouble(e);
         }
+      if (s.unread?.length) {
+        await settleUnread();
+        changed = true;
+      }
       if (changed)
         await save2();
       if (changed || was !== connected)
@@ -53894,8 +54202,7 @@ async function openRooms(o) {
       emit3();
       return id;
     }),
-    join: (url, opts = {}) => run3(async () => {
-      const link = parseInviteLink(url);
+    join: (link, opts = {}) => run3(async () => {
       const known = rooms.get(link.room);
       if (known && !known.removed) {
         if (!known.client.metaKey) {
@@ -53912,7 +54219,7 @@ async function openRooms(o) {
         const scope = { account: link.account, spaceId: link.spaceId, host: link.host, via: "invite" };
         connections.delete(link.room);
         const node = (await connection(scope, await ticketForGuest(link, me3), link.room)).node;
-        e = await enter(link.room, { ...scope, url }, (resync) => joinByLink(node, s.device, url, { ...opts, ...recipients, ...resync ? { resync: true } : {} }));
+        e = await enter(link.room, { ...scope, invite: saveInvite(link) }, (resync) => joinByLink(node, s.device, link, { ...opts, ...recipients, ...resync ? { resync: true } : {} }));
       }
       delete problems[link.room];
       emit3();
@@ -53924,11 +54231,17 @@ async function openRooms(o) {
         throw new CourierError("not-allowed", "Only the people who manage this room can invite to it.");
       const recipient = opts.recipient !== void 0 ? parseRecipient(opts.recipient) : void 0;
       const mode = opts.mode ?? (recipient ? "person" : "anyone");
-      const made = await invite(await nodeOf(r), r.client, s.device, { spaceId: r.spaceId, host: r.host, mode, ...recipient ? { recipient } : {}, ...opts.role ? { role: opts.role } : {}, ...opts.baseUrl ? { origin: opts.baseUrl } : {} });
-      s.links[made.inviteId] = made.url;
-      await save2();
-      const entryOf = (await listInvites(await nodeOf(r), r.client)).find((i) => i.policy.inviteId === made.inviteId);
-      return { inviteId: made.inviteId, url: made.url, mode, ...recipient ? { recipient: recipient.value } : {}, ...entryOf ? { expiresAt: new Date(entryOf.policy.expiresAt).toISOString() } : {} };
+      const node = await nodeOf(r);
+      const made = await invite(node, r.client, s.device, { spaceId: r.spaceId, host: r.host, mode, ...recipient ? { recipient } : {}, ...opts.role ? { role: opts.role } : {}, ...opts.baseUrl ? { origin: opts.baseUrl } : {} });
+      s.links[made.inviteId] = { url: made.url, ticketCid: (await lastLink(made.link.inviteTicket)).cid };
+      try {
+        await save2();
+      } catch (e) {
+        delete s.links[made.inviteId];
+        await abandonInvite(node, r.client, made.inviteId);
+        throw e;
+      }
+      return { inviteId: made.inviteId, url: made.url, mode, ...recipient ? { recipient: recipient.value } : {}, expiresAt: new Date(made.expiresAt).toISOString() };
     }),
     invites: (room) => run3(async () => {
       const out = [];
@@ -53957,16 +54270,22 @@ async function openRooms(o) {
         if (!(await listInvites(node, r.client)).some((i) => i.policy.inviteId === id))
           continue;
         await read3(r);
-        const link = s.links[id];
-        const ticket = link ? parseInviteLink(link).inviteTicket : void 0;
+        const cid = s.links[id]?.ticketCid;
         const guests = (r.client.invited[id] ?? []).filter((d) => d !== me3 && r.client.state.members.includes(d));
         const waiting = guests.filter((d) => !(r.upgraded ?? []).includes(d));
-        if (ticket && waiting.length) {
-          await inviteOff(node, r.client, id, void 0, recipients);
-          (r.holding ??= {})[id] = { ticket, guests };
-          await settleGuests(r);
-        } else
-          await inviteOff(node, r.client, id, ticket, recipients);
+        try {
+          if (cid && waiting.length) {
+            ;
+            (r.holding ??= {})[id] = { cid, guests };
+            await inviteOff(node, r.client, id, void 0, recipients);
+            await settleGuests(r);
+          } else
+            await inviteOff(node, r.client, id, cid, recipients);
+        } catch (e) {
+          await save2().catch(() => {
+          });
+          throw e;
+        }
         delete s.links[id];
         await save2();
         return;
@@ -53993,26 +54312,29 @@ async function openRooms(o) {
       }
       r.upgraded = (r.upgraded ?? []).filter((d) => !devices.includes(d));
       const left2 = new Set(r.client.state.members);
+      let failed;
       for (const [inviteId, ids] of Object.entries(r.client.invited)) {
         if (!ids.some((d) => devices.includes(d)))
           continue;
         const stays = ids.filter((d) => left2.has(d) && d !== me3);
-        const link = s.links[inviteId];
-        if (!link)
-          continue;
-        const ticket = parseInviteLink(link).inviteTicket;
-        await inviteOff(node, r.client, inviteId, void 0, recipients);
-        if (stays.some((d) => !(r.upgraded ?? []).includes(d)))
-          (r.holding ??= {})[inviteId] = { ticket, guests: stays };
-        else
-          await revokeTicket(node, r.client, ticket);
-        delete s.links[inviteId];
+        const cid = s.links[inviteId]?.ticketCid;
+        const wait = stays.some((d) => !(r.upgraded ?? []).includes(d));
+        if (cid && wait)
+          (r.holding ??= {})[inviteId] = { cid, guests: stays };
+        try {
+          await inviteOff(node, r.client, inviteId, wait ? void 0 : cid, recipients);
+          delete s.links[inviteId];
+        } catch (error) {
+          failed ??= { error };
+        }
       }
       await settleGuests(r);
       if (management(r))
         await saveNames(r);
       await save2();
       emit3();
+      if (failed)
+        throw failed.error;
     }),
     send: (room, text, mentions = [], replyTo, task, a2a) => run3(async () => {
       const r = entry(room);
@@ -54040,6 +54362,14 @@ async function openRooms(o) {
       const out = s.wakes;
       if (out.length) {
         s.wakes = [];
+        await save2();
+      }
+      return out;
+    }),
+    takeNotices: () => run3(async () => {
+      const out = s.notices ?? [];
+      if (out.length) {
+        delete s.notices;
         await save2();
       }
       return out;
@@ -54126,7 +54456,7 @@ Options:
   --openkey-host <origin> OpenKey (connect; default ${DEFAULT_OPENKEY_HOST2})
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
-  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
+  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most ${MAX_GRANT_EXPIRY})
   --grant <code|->        Install an OpenKey approval: a short code, or - to read the grant JSON from stdin (connect)
   --reset                 Set up a profile from an older Courier again (connect)
   --mention <id|name>     Mention a room member (send, reply; repeatable)
@@ -54284,26 +54614,44 @@ function oldProfile(prog, name2) {
   return new AgentError("old-profile", `This Courier profile is from an older Courier version. Run \`${prog} connect --profile ${name2} --reset\` to set it up again.`);
 }
 function staleRequestError(prog, name2) {
-  return new AgentError("stale-request", `This connect request was started by an older Courier and can't be finished. Run \`${prog} connect --profile ${name2} --reset\` to start a new one.`);
+  return new AgentError("stale-request", `This connect request was started by an older Courier and can't be finished. Run \`${restartCommand(prog, name2)}\` to start a new one.`);
 }
 function isOldProfile(dir, raw) {
   if (raw && raw.v !== 2)
     return true;
   return !existsSync(join5(dir, VAULT)) && ["vault.json", "owner-vault.json"].some((f) => existsSync(join5(dir, f)));
 }
+var restartCommand = (prog, name2) => `${prog} connect --profile ${name2} --reset`;
 function requestedPermissions(url) {
   try {
-    const raw = new URL(url).searchParams.get("permissions");
-    return raw === null ? void 0 : JSON.parse(Buffer.from(raw, "base64url").toString("utf8")).permissions;
+    const query = new URL(url).searchParams;
+    const preset = query.get("preset");
+    if (preset !== null)
+      return { preset };
+    const raw = query.get("permissions");
+    return raw === null ? {} : { permissions: JSON.parse(Buffer.from(raw, "base64url").toString("utf8")).permissions };
   } catch {
-    return void 0;
+    return {};
   }
 }
 function staleRequest(dir, profile) {
   if (!profile.request || readPrivate(join5(dir, "grant.json")) !== void 0)
     return false;
   const asked = requestedPermissions(profile.request.url);
-  return asked !== void 0 && JSON.stringify(asked) !== JSON.stringify(managerPermissions());
+  if (asked.preset !== void 0)
+    return asked.preset !== MANAGER_PRESET;
+  return asked.permissions !== void 0 && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
+}
+function savedExpiry(profile) {
+  const expiry = profile?.request?.expiry;
+  if (expiry === void 0)
+    return void 0;
+  try {
+    durationMs2(expiry);
+    return expiry;
+  } catch {
+    return void 0;
+  }
 }
 function setAside(dir, now, files) {
   for (const file of files) {
@@ -54417,9 +54765,16 @@ async function defaultConnectRoom(scope, manager, key) {
     throw new NodeError("refused", "Only the account can revoke.");
   } }), ...access.hooks ? { hooks: access.hooks } : {} };
 }
+var defaultInviteAccess = async (session, delegation, host) => {
+  const { DelegatedAccess: DelegatedAccess4 } = await import("@tinycloud/node-sdk");
+  const w = await bindings();
+  return new DelegatedAccess4(session, delegation, host, w.invoke, w.invokeAny);
+};
 function roomsFailure(error, prog, name2) {
   if (error instanceof CourierError && error.code === "old-vault")
     return oldProfile(prog, name2);
+  if (error instanceof InviteLinkProblem)
+    return new AgentError(error.problem, error.message);
   if (error instanceof InviteFailure)
     return new AgentError("invite", error.message.replace(/^invite: /, ""));
   if (error instanceof NodeError)
@@ -54436,7 +54791,7 @@ async function openSession(dir, profile, key, deps, prog, lock) {
       throw new AgentError("grant-expired", `The Courier approval for profile ${profile.name} has ended. Run \`${prog} connect --profile ${profile.name}\` to ask for a new one.`);
     if (!grant)
       throw new AgentError("awaiting-grant", `Profile ${profile.name} is waiting for the owner's approval. Run \`${prog} connect --profile ${profile.name}\` to see the link.`);
-    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now())).node;
+    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now(), restartCommand(prog, profile.name))).node;
   }
   const connect2 = (scope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key);
   const rooms = await (deps.openRooms ?? openRooms)({
@@ -54478,8 +54833,11 @@ async function withRooms(name2, deps, run3, prog = "courier", opts = {}) {
   let session;
   try {
     session = await openSession(dir, profile, key, deps, prog, lock);
-    if (opts.refresh !== false)
+    if (opts.refresh !== false) {
       await session.rooms.refresh();
+      for (const line of await session.rooms.takeNotices())
+        deps.stderr(safeText2(line));
+    }
     session.sseTargets = await session.rooms.listen();
     return await run3(session);
   } catch (error) {
@@ -54513,7 +54871,7 @@ async function connect(name2, flags, deps, prog) {
     const pinned = flags.host !== void 0 || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST2;
     const openkeyHost = checkOrigin(flags["openkey-host"] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST2, "The OpenKey host");
-    const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
+    const expiry = flags.expiry ?? savedExpiry(existing) ?? DEFAULT_GRANT_EXPIRY;
     durationMs2(expiry);
     const label3 = flags.name ?? existing?.label;
     if (label3 !== void 0 && (!label3.trim() || label3.length > 80))
@@ -54521,7 +54879,7 @@ async function connect(name2, flags, deps, prog) {
     const key = ensureKey(dir);
     if (existing && existing.sessionDid !== key.did)
       throw new AgentError("bad-profile", `Profile ${name2} changed key; use a new --profile.`);
-    const installed = existing ? loadGrant2(dir, existing) : void 0;
+    let installed = existing ? loadGrant2(dir, existing) : void 0;
     if (installed && host !== existing.host)
       throw new AgentError("usage", "This profile uses another node; use a new --profile for a different host.");
     const saved = readPrivate(join5(dir, VAULT));
@@ -54547,12 +54905,19 @@ async function connect(name2, flags, deps, prog) {
       const before = existing?.account ?? installed?.ownerDid;
       if (before && before.toLowerCase() !== account)
         throw new AgentError("bad-grant", "This approval is from a different account than the one this profile serves; use a new --profile.");
-      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now());
+      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name2));
       node = opened.node;
       active = { ...opened.installed, agentId: key.did };
       writePrivate(join5(dir, "grant.json"), JSON.stringify(active));
     } else if (active) {
-      node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now())).node;
+      try {
+        node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name2))).node;
+      } catch (error) {
+        if (!(error instanceof AgentError && ["grant-scope", "bad-grant"].includes(error.code)) || !flags.reset)
+          throw error;
+        setAside(dir, deps.now(), ["grant.json"]);
+        active = installed = void 0;
+      }
     }
     if (active && node) {
       const account = canonicalAccount(`did:pkh:eip155:${active.chainId}:${active.address}`);
@@ -54570,6 +54935,8 @@ async function connect(name2, flags, deps, prog) {
         now: deps.now
       });
       await rooms.refresh();
+      for (const line of await rooms.takeNotices())
+        deps.stderr(safeText2(line));
       emit2(deps, {
         state: "active",
         profile: name2,
@@ -54736,9 +55103,9 @@ async function joinCmd(name2, raw, flags, deps, prog) {
     throw new AgentError("link-version", problem);
   if (!flags.consent)
     throw new AgentError("usage", "Joining needs your person's go-ahead: ask them, then run this again with --consent.");
-  let link;
+  let stub;
   try {
-    link = parseInviteLink(raw);
+    stub = parseInviteStub(raw);
   } catch (error) {
     throw roomsFailure(error, prog, name2);
   }
@@ -54751,12 +55118,18 @@ async function joinCmd(name2, raw, flags, deps, prog) {
   if (profile && profile.sessionDid !== key.did)
     throw new AgentError("bad-profile", `Profile ${name2} changed key; use a new --profile.`);
   if (!profile) {
-    profile = { v: 2, name: name2, host: link.host, openkeyHost: DEFAULT_OPENKEY_HOST2, sessionDid: key.did, agentId: key.did, kind: "guest" };
+    profile = { v: 2, name: name2, host: stub.host, openkeyHost: DEFAULT_OPENKEY_HOST2, sessionDid: key.did, agentId: key.did, kind: "guest" };
   }
   if (label3)
     profile.label = label3;
   if (profile.kind === "manager" && profile.request && !readPrivate(join5(dir, "grant.json"))) {
     throw new AgentError("awaiting-grant", `Profile ${name2} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name2}\` first, or join with another --profile.`);
+  }
+  let link;
+  try {
+    link = await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() });
+  } catch (error) {
+    throw roomsFailure(error, prog, name2);
   }
   writePrivate(join5(dir, "profile.json"), JSON.stringify(profile));
   return withRooms(name2, deps, async (session) => {
@@ -54797,7 +55170,7 @@ async function joinCmd(name2, raw, flags, deps, prog) {
       }
       recipient = { kind: "wallet", identifier: wallet, sig: flags["wallet-sig"] };
     }
-    const joined = await session.rooms.join(raw, recipient ? { recipient } : {});
+    const joined = await session.rooms.join(link, recipient ? { recipient } : {});
     emit2(deps, { joined: true, room: safeId(joined.room), name: safeText2(joined.name).slice(0, 256), already: joined.already, profile: name2 });
     return 0;
   }, prog, { refresh: false });
