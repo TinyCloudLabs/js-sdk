@@ -52,37 +52,31 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
     await client.connect(transport);
     const listed = await client.listTools();
     // Tuple order: name, readOnlyHint, destructiveHint, idempotentHint, openWorldHint.
-    // Local/stdio has 21 tools; the 24-tool hosted surface also exposes personal apps.
+    // Local/stdio exposes 16 consolidated verb_noun tools; hosted /mcp adds personal apps.
     expect(listed.tools.map(({ name, annotations }) => [
       name, annotations?.readOnlyHint, annotations?.destructiveHint,
       annotations?.idempotentHint, annotations?.openWorldHint,
     ])).toEqual([
-      ["tinycloud_status", true, false, true, false],
-      ["tinycloud_auth_status", true, false, true, false],
-      ["tinycloud_auth_capabilities", true, false, true, false],
-      ["tinycloud_auth_request", false, false, true, false],
+      ["get_auth_status", true, false, true, false],
       // TC-2469 F5: preserve today's read-only hint despite saving a pending request.
-      ["tinycloud_auth_read_scope", true, false, true, false],
-      ["tinycloud_auth_import", false, false, true, false],
-      ["tinycloud_account_spaces_list", true, false, true, true],
-      ["tinycloud_account_applications_list", true, false, true, true],
-      ["tinycloud_kv_list", true, false, true, true],
-      ["tinycloud_kv_get", true, false, true, true],
-      ["tinycloud_read", true, false, true, true],
-      ["tinycloud_kv_head", true, false, true, true],
-      ["tinycloud_kv_put", false, true, true, true],
-      ["tinycloud_kv_delete", false, true, true, true],
-      ["tinycloud_knowledge_list", true, false, true, true],
-      ["tinycloud_knowledge_read", true, false, true, true],
-      ["tinycloud_sql_schema_inspect", true, false, true, true],
-      ["tinycloud_sql_query", true, false, true, true],
-      ["tinycloud_sql_execute", false, true, false, true],
-      ["tinycloud_secrets_get", false, false, true, true],
-      ["tinycloud_secrets_status", true, false, true, true],
-      ["tinycloud_share_email", false, false, false, true],
+      ["request_read_scope", true, false, true, false],
+      ["import_auth_grant", false, false, true, false],
+      ["list_account", true, false, true, true],
+      ["list_kv", true, false, true, true],
+      ["get_kv", true, false, true, true],
+      ["put_kv", false, true, true, true],
+      ["delete_kv", false, true, true, true],
+      ["read_page", true, false, true, true],
+      ["list_knowledge", true, false, true, true],
+      ["read_knowledge", true, false, true, true],
+      ["query_sql", true, false, true, true],
+      ["execute_sql", false, true, false, true],
+      ["get_secret", false, false, true, true],
+      ["check_secrets_status", true, false, true, true],
+      ["share_email", false, false, false, true],
     ]);
 
-    const status = await client.callTool({ name: "tinycloud_status", arguments: {} });
+    const status = await client.callTool({ name: "get_auth_status", arguments: { include: ["profile"] } });
     expect(status.structuredContent).toMatchObject({
       status: "ok",
       operation: { operationId: "tinycloud.status.get", operationVersion: 1 },
@@ -90,26 +84,25 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
     });
 
     const expectedToolResults = [
-      ["tinycloud_auth_status", {}, { status: "ok", operation: { operationId: "tinycloud.auth.status", operationVersion: 1 } }],
-      ["tinycloud_auth_capabilities", {}, { status: "error", operation: { operationId: "tinycloud.auth.capabilities", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_auth_request", { requestId: "missing-request" }, { status: "error", operation: { operationId: "tinycloud.auth.request", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_auth_read_scope", { space: "applications", kvPrefixes: ["notes/"] }, { status: "error", error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_auth_import", validImportProbe(), { status: "error", operation: { operationId: "tinycloud.auth.import", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_account_spaces_list", {}, { status: "error", operation: { operationId: "tinycloud.account.spaces.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_account_applications_list", {}, { status: "error", operation: { operationId: "tinycloud.account.applications.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_kv_list", { space: "applications" }, { status: "error", operation: { operationId: "tinycloud.kv.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_kv_get", { space: "applications", key: "agents/example" }, { status: "error", operation: { operationId: "tinycloud.kv.get", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_read", { resource: { kind: "kv", space: "applications", key: "notes/example" } }, { status: "error", error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_kv_head", { space: "applications", key: "agents/example" }, { status: "error", operation: { operationId: "tinycloud.kv.head", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_kv_put", { space: "applications", key: "agents/example", mode: "create", content: { encoding: "utf8", value: "hello" } }, { status: "error", operation: { operationId: "tinycloud.kv.put", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_kv_delete", { space: "applications", key: "agents/example" }, { status: "error", operation: { operationId: "tinycloud.kv.delete", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_knowledge_list", {}, { status: "error", operation: { operationId: "tinycloud.knowledge.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_knowledge_read", { app_id: "xyz.example.app" }, { status: "error", operation: { operationId: "tinycloud.knowledge.read", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_sql_schema_inspect", { space: "applications", database: "notes" }, { status: "error", operation: { operationId: "tinycloud.sql.schema.inspect", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_sql_query", { space: "applications", database: "notes", sql: "SELECT 1" }, { status: "error", operation: { operationId: "tinycloud.sql.query", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_sql_execute", { space: "applications", database: "notes", sql: "DELETE FROM notes WHERE id = ?", params: [1], acknowledgeDatabaseWideAuthority: true }, { status: "error", operation: { operationId: "tinycloud.sql.execute", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_secrets_get", { name: "MCP_TEST_SECRET" }, { status: "error", operation: { operationId: "tinycloud.secrets.get", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
-      ["tinycloud_secrets_status", { names: ["MCP_TEST_SECRET"] }, { status: "error", operation: { operationId: "tinycloud.secrets.status", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["get_auth_status", { include: ["session"] }, { status: "ok", operation: { operationId: "tinycloud.auth.status", operationVersion: 1 } }],
+      ["get_auth_status", { include: ["capabilities"] }, { status: "error", operation: { operationId: "tinycloud.auth.capabilities", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["request_read_scope", { space: "applications", kvPrefixes: ["notes/"] }, { status: "error", error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["import_auth_grant", validImportProbe(), { status: "error", operation: { operationId: "tinycloud.auth.import", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["list_account", { kind: "spaces" }, { status: "error", operation: { operationId: "tinycloud.account.spaces.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["list_account", { kind: "applications" }, { status: "error", operation: { operationId: "tinycloud.account.applications.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["list_kv", { space: "applications" }, { status: "error", operation: { operationId: "tinycloud.kv.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["get_kv", { space: "applications", key: "agents/example" }, { status: "error", operation: { operationId: "tinycloud.kv.get", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["read_page", { kind: "kv", space: "applications", key: "notes/example" }, { status: "error", error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["get_kv", { space: "applications", key: "agents/example", metadataOnly: true }, { status: "error", operation: { operationId: "tinycloud.kv.head", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["put_kv", { space: "applications", key: "agents/example", mode: "create", encoding: "utf8", value: "hello" }, { status: "error", operation: { operationId: "tinycloud.kv.put", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["delete_kv", { space: "applications", key: "agents/example" }, { status: "error", operation: { operationId: "tinycloud.kv.delete", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["list_knowledge", {}, { status: "error", operation: { operationId: "tinycloud.knowledge.list", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["read_knowledge", { app_id: "xyz.example.app" }, { status: "error", operation: { operationId: "tinycloud.knowledge.read", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["query_sql", { space: "applications", database: "notes", inspectSchema: true }, { status: "error", operation: { operationId: "tinycloud.sql.schema.inspect", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["query_sql", { space: "applications", database: "notes", sql: "SELECT 1" }, { status: "error", operation: { operationId: "tinycloud.sql.query", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["execute_sql", { space: "applications", database: "notes", sql: "DELETE FROM notes WHERE id = ?", params: [1], acknowledgeDatabaseWideAuthority: true }, { status: "error", operation: { operationId: "tinycloud.sql.execute", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["get_secret", { name: "MCP_TEST_SECRET" }, { status: "error", operation: { operationId: "tinycloud.secrets.get", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
+      ["check_secrets_status", { names: ["MCP_TEST_SECRET"] }, { status: "error", operation: { operationId: "tinycloud.secrets.status", operationVersion: 1 }, error: { code: "PROFILE_OWNER_OPT_IN_REQUIRED" } }],
     ] as const;
     for (const [name, arguments_, expected] of expectedToolResults) {
       const result = await client.callTool({ name, arguments: arguments_ });
@@ -117,20 +110,14 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
     }
 
     const unknownField = await client.callTool({
-      name: "tinycloud_status",
+      name: "get_auth_status",
       arguments: { unexpected: "fixture-secret-canary" },
     });
     expect(unknownField.isError).toBe(true);
     expect(JSON.stringify(unknownField)).not.toContain("fixture-secret-canary");
 
-    const freeFormPermission = await client.callTool({
-      name: "tinycloud_auth_request",
-      arguments: { permissions: [{ service: "wildcard", path: "*", actions: ["*" ] }] },
-    });
-    expect(freeFormPermission.isError).toBe(true);
-
     await writeFile(join(home, ".tinycloud/config.json"), JSON.stringify({ defaultProfile: "missing-after-startup" }));
-    const stillPinned = await client.callTool({ name: "tinycloud_status", arguments: {} });
+    const stillPinned = await client.callTool({ name: "get_auth_status", arguments: { include: ["profile"] } });
     expect(stillPinned.structuredContent).toMatchObject({
       status: "ok",
       context: { profile: "default" },
@@ -145,10 +132,10 @@ test("owner data requires opt-in and explicit opt-in passes the gate for both ow
   const defaultHome = await fixtureHome();
   const defaultClient = await connectClient(defaultHome, []);
   try {
-    const status = await defaultClient.client.callTool({ name: "tinycloud_auth_status", arguments: {} });
+    const status = await defaultClient.client.callTool({ name: "get_auth_status", arguments: { include: ["session"] } });
     expect(status.structuredContent).toMatchObject({ status: "ok" });
     const secret = await defaultClient.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: "MCP_TEST_SECRET" },
     });
     expect(secret.structuredContent).toMatchObject({
@@ -170,7 +157,7 @@ test("owner data requires opt-in and explicit opt-in passes the gate for both ow
     const connected = await connectClient(home, ["--profile", posture, "--allow-owner-profile"]);
     try {
       const result = await connected.client.callTool({
-        name: "tinycloud_secrets_get",
+        name: "get_secret",
         arguments: { name: "MCP_TEST_SECRET" },
       });
       const envelope = contentOf(result);
@@ -196,7 +183,7 @@ test("an explicitly pinned missing profile never falls back to config.defaultPro
   const client = new Client({ name: "tinycloud-mcp-pinned-profile-test", version: "0.0.0" });
   try {
     await client.connect(transport);
-    const status = await client.callTool({ name: "tinycloud_status", arguments: {} });
+    const status = await client.callTool({ name: "get_auth_status", arguments: { include: ["profile"] } });
     expect(status.structuredContent).toMatchObject({
       status: "error",
       error: { code: "PROFILE_NOT_FOUND" },
@@ -232,14 +219,14 @@ test("three real MCP processes request, import, restart, and retry the original 
   try {
     client = await connectClient(home, ["--profile", fixture.profile]);
     const invalid = await client.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: 42 },
     });
     expect(invalid.isError).toBe(true);
     expect(await stateSupport.readAuthRequests(fixture.profile)).toEqual([]);
 
     const authority = await client.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: "HERMETIC_DELEGATION_CANARY" },
     });
     expect(contentOf(authority)).toMatchObject({
@@ -257,7 +244,7 @@ test("three real MCP processes request, import, restart, and retry the original 
     const delegation = await fixture.hermetic.mintDelegation();
     importedClient = await connectClient(home, ["--profile", fixture.profile]);
     const imported = await importedClient.client.callTool({
-      name: "tinycloud_auth_import",
+      name: "import_auth_grant",
       arguments: {
         kind: "tinycloud.auth.delegation",
         version: 1,
@@ -279,7 +266,7 @@ test("three real MCP processes request, import, restart, and retry the original 
 
     retryClient = await connectClient(home, ["--profile", fixture.profile]);
     const afterRestart = await retryClient.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: "HERMETIC_DELEGATION_CANARY" },
     });
     expect(contentOf(afterRestart)).toMatchObject({
@@ -306,7 +293,7 @@ test("three real MCP processes request, import, restart, and retry the original 
     const rotatedClient = await connectClient(home, ["--profile", fixture.profile]);
     const beforeRotatedImport = JSON.stringify(await stateSupport.readAdditionalDelegations(fixture.profile));
     const rotated = await rotatedClient.client.callTool({
-      name: "tinycloud_auth_import",
+      name: "import_auth_grant",
       arguments: {
         kind: "tinycloud.auth.delegation",
         version: 1,
@@ -412,15 +399,15 @@ test("a fresh delegate bootstraps through the real CLI, then explores through MC
     stage = "retry account spaces";
     retry = await connectClient(home, ["--profile", freshProfile], fixture.hermetic.host);
     expect(contentOf(await timedTool(retry.client, {
-      name: "tinycloud_account_spaces_list",
-      arguments: {},
+      name: "list_account",
+      arguments: { kind: "spaces" },
     }))).toMatchObject({
       status: "ok",
       output: { spaces: [{ spaceId: fixture.hermetic.applicationsSpaceId, name: "applications" }] },
     });
     stage = "request KV get";
     const kvFirst = contentOf(await timedTool(retry.client, {
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { space: "applications", key: "agents/demo/profile", representation: "json" },
     }));
     expect(kvFirst).toMatchObject({ status: "authority_required" });
@@ -448,7 +435,7 @@ test("a fresh delegate bootstraps through the real CLI, then explores through MC
     stage = "import KV get grant";
     importer = await connectClient(home, ["--profile", freshProfile], fixture.hermetic.host);
     expect(contentOf(await timedTool(importer.client, {
-      name: "tinycloud_auth_import",
+      name: "import_auth_grant",
       arguments: kvGrant,
     }))).toMatchObject({ status: "ok", output: { activated: true } });
     await importer.client.close();
@@ -457,7 +444,7 @@ test("a fresh delegate bootstraps through the real CLI, then explores through MC
     stage = "retry KV get";
     retry = await connectClient(home, ["--profile", freshProfile], fixture.hermetic.host);
     expect(contentOf(await timedTool(retry.client, {
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { space: "applications", key: "agents/demo/profile", representation: "json" },
     }))).toMatchObject({
       status: "ok",
@@ -465,7 +452,7 @@ test("a fresh delegate bootstraps through the real CLI, then explores through MC
     });
     stage = "deny sibling KV get";
     expect(contentOf(await timedTool(retry.client, {
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { space: "applications", key: "agents/demo/settings", representation: "json" },
     }))).toMatchObject({ status: "authority_required" });
     stage = "assert loopback resources";
@@ -503,7 +490,7 @@ test("an authorized missing secret returns only the value-free setup action", as
   try {
     requestClient = await connectClient(home, ["--profile", fixture.profile]);
     const authority = await requestClient.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: "HERMETIC_DELEGATION_CANARY" },
     });
     expect(contentOf(authority)?.status).toBe("authority_required");
@@ -514,7 +501,7 @@ test("an authorized missing secret returns only the value-free setup action", as
 
     importClient = await connectClient(home, ["--profile", fixture.profile]);
     const imported = await importClient.client.callTool({
-      name: "tinycloud_auth_import",
+      name: "import_auth_grant",
       arguments: {
         kind: "tinycloud.auth.delegation",
         version: 1,
@@ -525,7 +512,7 @@ test("an authorized missing secret returns only the value-free setup action", as
     });
     expect(contentOf(imported)).toMatchObject({ status: "ok", output: { cid: delegation.cid } });
     const absent = await importClient.client.callTool({
-      name: "tinycloud_secrets_get",
+      name: "get_secret",
       arguments: { name: "HERMETIC_DELEGATION_CANARY" },
     });
     expect(contentOf(absent)).toMatchObject({
@@ -572,7 +559,7 @@ test("secrets status on an unreadable name is ok consent_required and saves no r
     const requestsBefore = await readFile(requestsPath, "utf8").catch(() => undefined);
     client = await connectClient(home, ["--profile", fixture.profile]);
     const result = await timedTool(client.client, {
-      name: "tinycloud_secrets_status",
+      name: "check_secrets_status",
       arguments: { names: ["HERMETIC_DELEGATION_CANARY"] },
     });
     expect(contentOf(result)).toMatchObject({
@@ -605,7 +592,7 @@ test("secrets status never signs in a local owner without a stored session", asy
     const requestStart = fixture.hermetic.requests().length;
     client = await connectClient(home, ["--profile", fixture.ownerProfile, "--allow-owner-profile"]);
     const result = await timedTool(client.client, {
-      name: "tinycloud_secrets_status",
+      name: "check_secrets_status",
       arguments: { names: ["HERMETIC_DELEGATION_CANARY"] },
     });
     expect(contentOf(result)).toMatchObject({
@@ -642,7 +629,7 @@ test("secrets status on an unmigrated profile names tinycloud_auth_capabilities,
       JSON.stringify([{ delegation, permissions: [] }]),
     );
     client = await connectClient(home, ["--profile", fixture.profile]);
-    const statusCall = { name: "tinycloud_secrets_status", arguments: { names: ["HERMETIC_DELEGATION_CANARY"] } };
+    const statusCall = { name: "check_secrets_status", arguments: { names: ["HERMETIC_DELEGATION_CANARY"] } };
     const blocked = contentOf(await timedTool(client.client, statusCall));
     expect(blocked).toMatchObject({ status: "error", error: { code: "PROFILE_MIGRATION_REQUIRED" } });
     expect(blocked!.error.details).toEqual({
@@ -650,7 +637,7 @@ test("secrets status on an unmigrated profile names tinycloud_auth_capabilities,
         action: "complete_migration",
         command: "tc --profile delegate auth caps",
         operationId: "tinycloud.auth.capabilities",
-        tool: "tinycloud_auth_capabilities",
+        tool: "get_auth_status",
       },
     });
 
@@ -680,7 +667,7 @@ test("an unbound `tc auth import` keeps serving `tc secrets get` and MCP across 
   const delegationsPath = join(home, ".tinycloud/profiles", fixture.profile, "additional-delegations.json");
   const readRecords = async () => JSON.parse(await readFile(delegationsPath, "utf8")) as Array<Record<string, any>>;
   const secretGet = ["--profile", fixture.profile, "secrets", "get", "HERMETIC_DELEGATION_CANARY"];
-  const mcpSecretGet = { name: "tinycloud_secrets_get", arguments: { name: "HERMETIC_DELEGATION_CANARY" } };
+  const mcpSecretGet = { name: "get_secret", arguments: { name: "HERMETIC_DELEGATION_CANARY" } };
   let client: ConnectedClient | undefined;
   let stage = "configure delegate profile";
   try {
@@ -712,7 +699,7 @@ test("an unbound `tc auth import` keeps serving `tc secrets get` and MCP across 
     expect(await runTinyCloudCli(home, secretGet)).toEqual({ name: "HERMETIC_DELEGATION_CANARY", value: canary });
     client = await connectClient(home, ["--profile", fixture.profile]);
     expect(contentOf(await timedTool(client.client, mcpSecretGet))).toMatchObject({ status: "ok", output: { value: canary } });
-    expect(contentOf(await timedTool(client.client, { name: "tinycloud_auth_capabilities", arguments: {} })))
+    expect(contentOf(await timedTool(client.client, { name: "get_auth_status", arguments: { include: ["capabilities"] } })))
       .toMatchObject({
         status: "ok",
         output: { capabilities: expect.arrayContaining([expect.objectContaining({ actions: ["tinycloud.kv/get"] })]) },

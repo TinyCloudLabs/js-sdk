@@ -74,34 +74,24 @@ loaded.registerTinyCloudTools(
 process.stdout.write(JSON.stringify(tools));
 `);
 
-  const catalog = (await Bun.file(
-    new URL("../../operations/generated/operations.json", import.meta.url),
-  ).json() as { operations: Array<{ id: string; title: string }> }).operations;
-  const titlesByOperation = new Map(catalog.map((operation) => [operation.id, operation.title]));
-  const operationByTool: Record<string, string> = {
-    tinycloud_status: "tinycloud.status.get",
-    tinycloud_auth_status: "tinycloud.auth.status",
-    tinycloud_auth_capabilities: "tinycloud.auth.capabilities",
-    tinycloud_auth_request: "tinycloud.auth.request",
-    tinycloud_auth_read_scope: "tinycloud.auth.read_scope",
-    tinycloud_auth_import: "tinycloud.auth.import",
-    tinycloud_account_spaces_list: "tinycloud.account.spaces.list",
-    tinycloud_account_applications_list: "tinycloud.account.applications.list",
-    tinycloud_kv_list: "tinycloud.kv.list",
-    tinycloud_kv_get: "tinycloud.kv.get",
-    tinycloud_read: "tinycloud.read",
-    tinycloud_kv_head: "tinycloud.kv.head",
-    tinycloud_kv_put: "tinycloud.kv.put",
-    tinycloud_kv_delete: "tinycloud.kv.delete",
-    tinycloud_knowledge_list: "tinycloud.knowledge.list",
-    tinycloud_knowledge_read: "tinycloud.knowledge.read",
-    tinycloud_sql_schema_inspect: "tinycloud.sql.schema.inspect",
-    tinycloud_sql_query: "tinycloud.sql.query",
-    tinycloud_sql_execute: "tinycloud.sql.execute",
-    tinycloud_secrets_get: "tinycloud.secrets.get",
-    tinycloud_secrets_status: "tinycloud.secrets.status",
-    tinycloud_share_email: "tinycloud.share.publish_email",
-  };
+  const expectedTools = [
+    { name: "get_auth_status", title: "Get Auth Status" },
+    { name: "request_read_scope", title: "Request Read Scope" },
+    { name: "import_auth_grant", title: "Import Auth Grant" },
+    { name: "list_account", title: "List Account" },
+    { name: "list_kv", title: "List KV Keys" },
+    { name: "get_kv", title: "Get KV Value" },
+    { name: "put_kv", title: "Put KV Value" },
+    { name: "delete_kv", title: "Delete KV Key" },
+    { name: "read_page", title: "Read Paged Resource" },
+    { name: "list_knowledge", title: "List App Knowledge" },
+    { name: "read_knowledge", title: "Read App Knowledge" },
+    { name: "query_sql", title: "Query SQL Database" },
+    { name: "execute_sql", title: "Execute SQL Statement" },
+    { name: "get_secret", title: "Get Secret" },
+    { name: "check_secrets_status", title: "Check Secrets Status" },
+    { name: "share_email", title: "Share via Email" },
+  ];
   for (const format of ["esm", "cjs"] as const) {
     const result = Bun.spawnSync([
       nodeBinary, probe, format, join(mcpDirectory, `dist/tools.${format === "esm" ? "js" : "cjs"}`),
@@ -109,8 +99,6 @@ process.stdout.write(JSON.stringify(tools));
     expect(new TextDecoder().decode(result.stderr)).toBe("");
     expect(result.exitCode).toBe(0);
     const tools = JSON.parse(new TextDecoder().decode(result.stdout));
-    expect(tools).toEqual(Object.entries(operationByTool).map(([name, operationId]) => ({
-      name, title: titlesByOperation.get(operationId),
-    })));
+    expect(tools).toEqual(expectedTools);
   }
 }, 30_000);

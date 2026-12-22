@@ -159,7 +159,7 @@ async function storedOAuthSession(allowPrivateNodeHosts: boolean) {
 
   // Approve and store the session while the owner has no record, so it is used on this server's node.
   const first = await start();
-  const connect = await first.client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await first.client.callTool({ name: "connect_account", arguments: {} });
   expect(connect.structuredContent).toMatchObject({ connected: false });
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const approvalUrl = String(asRecord(connect.structuredContent).approvalUrl);
@@ -173,7 +173,7 @@ async function storedOAuthSession(allowPrivateNodeHosts: boolean) {
   await activateOnNode(hermetic.host, bootstrap);
   const { id } = await openkey.approve(await openKeyRedirect(first.app, approvalUrl), bootstrap);
   expect(await openkey.delivery(id)).toEqual({ status: "stored" });
-  expect((await first.client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await first.client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: true });
 
   const owner = new PrivateKeySigner(OWNER_KEY);
@@ -202,8 +202,8 @@ test("a stored OAuth session is not checked or used on a recorded node that is n
     await listPersonalNode();
     const { client } = await restart();
     // Connect checks the stored session; a tool call checks it again and then routes the operation.
-    await client.callTool({ name: "tinycloud_connect", arguments: {} });
-    const spaces = await client.callTool({ name: "tinycloud_account_spaces_list", arguments: {} });
+    await client.callTool({ name: "connect_account", arguments: {} });
+    const spaces = await client.callTool({ name: "list_account", arguments: { kind: "spaces" } });
     if (allowPrivateNodeHosts) {
       // A server that allows private node hosts uses the record's loopback node, so the session reaches it.
       expect(spaces.structuredContent).toMatchObject({ status: "ok" });

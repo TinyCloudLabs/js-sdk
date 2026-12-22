@@ -126,7 +126,7 @@ test("the landing page registers a read-only WebMCP tool that returns this serve
   expect(await metadata.json()).toMatchObject({
     resource: connection.endpoint,
     authorization_servers: [connection.authorization.authorizationServer],
-    scopes_supported: [connection.authorization.scope],
+    scopes_supported: expect.arrayContaining([connection.authorization.scope]),
   });
 });
 

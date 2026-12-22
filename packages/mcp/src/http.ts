@@ -49,7 +49,8 @@ import {
   serviceCredentialMatches,
 } from "./native-auth.js";
 import { MCP_SERVER_NAME } from "./server.js";
-import { createJsonSchemaValidator, registerTinyCloudTools } from "./tools.js";
+import { createJsonSchemaValidator, registerTinyCloudTools, selectToolBindings, type McpSurface } from "./tools.js";
+import { buildMcpInstructions, parseReadOnlyParam, parseToolsets, type McpToolset } from "./toolsets.js";
 import { ERASE_PATH, createEraseHandler, type EraseSurface } from "./erase-account.js";
 import { TenantFencedError, tenantFence } from "./tenant-fence.js";
 import type { McpOperationInvocation } from "./tools.js";
@@ -259,27 +260,24 @@ function createHostedSurface(
     const stateRoot = nativeOwner === undefined
       ? await store.initializeTenant(subject)
       : store.nativeTenantStateRoot(nativeOwner);
+    const readOnly = authInfo?.extra?.mcpReadOnly === true;
+    const toolsets = Array.isArray(authInfo?.extra?.mcpToolsets)
+      ? (authInfo.extra.mcpToolsets as readonly McpToolset[])
+      : undefined;
+    const includeConnect = nativeOwner === undefined && authInfo?.extra?.mcpIncludeConnect !== false;
+    const effectiveSurface: McpSurface = nativeOwner === undefined ? surface : "native";
     const validator = createJsonSchemaValidator();
-    const server = new McpServer(
-      { name: MCP_SERVER_NAME, version: MCP_VERSION },
-      {
-        jsonSchemaValidator: validator,
-        instructions: nativeOwner === undefined
-          ? surface === "public"
-            ? "Use TinyCloud only for the user's requested task. Call tinycloud_connect first. If an operation returns authority_required, present approval.url and wait for the user's approval before retrying. If approval is declined, stop that operation. For any personal record, call tinycloud_apps_context first and follow its discovery rules. Reuse matching records or create the requested new kind; use SQL only for an existing installed app after checking its notes and schema. Explain the scope before sharing data with this assistant. Never request, retrieve or store passwords, API keys, authentication codes, government identifiers, payment-card data, or protected health information."
-            : "Call tinycloud_connect first. If an operation returns authority_required, present approval.url and wait for approval before retrying unchanged. For personal records such as weight, workouts, goals or todos, call tinycloud_apps_context first. Other app data can be discovered with account-space listing, KV cursors and SQL schema/query tools without a knowledge bundle. If the user wants reusable read access, explicitly select prefixes/databases with tinycloud_auth_read_scope; never silently broaden a key read. Use tinycloud_read for complete bounded KV/SQL delivery and replay its continuation with the original resource."
-          : "Use only the user's requested connector-transcript data. The signed TinyCloud grant authorizes read-only SQL and transcript KV reads. Use tinycloud_read for large values, retaining the original resource and returned digest-bound continuation.",
-      },
-    );
-    registerTinyCloudTools(server, {
-      surface,
+    const selection = {
+      surface: effectiveSurface,
       profile: "agent",
       explicitProfile: true,
       allowOwnerProfile: false,
       stateRoot,
       annotationTitles,
-      registryVerdictCache,
-      logSurface: nativeOwner === undefined ? oauthLogSurface : "native",
+      ...(nativeOwner === undefined ? { registryVerdictCache } : {}),
+      readOnly,
+      ...(toolsets === undefined ? {} : { toolsets }),
+      logSurface: nativeOwner === undefined ? oauthLogSurface : "native" as const,
       ...(store.nodeDestinationCheck === undefined ? {} : { nodeDestinationCheck: store.nodeDestinationCheck }),
       ...(nativeOwner === undefined ? {} : {
         allowedTools: ["tinycloud_sql_query", "tinycloud_kv_get", "tinycloud_read"] as const,
@@ -298,8 +296,26 @@ function createHostedSurface(
         transformOperationResult: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) =>
           store.decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation),
       } : {}),
-    }, validator);
-    if (nativeOwner === undefined) registerConnectTool(server, validator, store, identity, surface, oauthLogSurface, annotationTitles, limits);
+    };
+    const activeBindings = selectToolBindings(selection);
+    const connectName = surface === "hosted" ? "connect_account" : "tinycloud_connect";
+    const activeNames = new Set<string>(activeBindings.map((binding) => binding.name));
+    if (includeConnect) activeNames.add(connectName);
+    const server = new McpServer(
+      { name: MCP_SERVER_NAME, version: MCP_VERSION },
+      {
+        jsonSchemaValidator: validator,
+        instructions: buildMcpInstructions({
+          surface,
+          native: nativeOwner !== undefined,
+          toolNames: activeNames,
+        }),
+      },
+    );
+    registerTinyCloudTools(server, selection, validator);
+    if (includeConnect) {
+      registerConnectTool(server, validator, store, identity, surface, oauthLogSurface, annotationTitles, limits);
+    }
     return server;
   }, {
     legacy: "stateless",
@@ -656,6 +672,14 @@ function createHostedSurface(
       }
       if (url.pathname !== resourceUrl.pathname) return json({ error: "Not found" }, 404);
       if (request.method === "OPTIONS") return mcpCors(new Response(null, { status: 204 }), request);
+      let readOnly = false;
+      let toolsets: readonly McpToolset[] | undefined;
+      try {
+        readOnly = parseReadOnlyParam(url.searchParams.get("read_only"));
+        toolsets = parseToolsets(url.searchParams.get("toolsets"));
+      } catch (error) {
+        return mcpCors(json({ error: error instanceof Error ? error.message : "Invalid query parameters." }, 400), request);
+      }
       // Bearer tokens the server must reject cost an OpenKey lookup, so they spend the address's budget. The call is
       // charged BEFORE the lookup and given back for a token that proves valid: a check-then-charge would let any
       // number of concurrent bad tokens through before the first one is counted. A request with no token is a cheap
@@ -676,12 +700,29 @@ function createHostedSurface(
         if (blocked !== undefined) return mcpCors(blocked, request);
       }
       const subject = auth instanceof Response ? undefined : auth.extra?.subject;
-      const response = auth instanceof Response
-        ? auth
-        : await withTenantLease(
+      let response: Response;
+      if (auth instanceof Response) {
+        response = auth;
+      } else {
+        const connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
+        const connectAllowedByFilter = !readOnly && (toolsets === undefined || toolsets.includes("auth"));
+        const callingConnect = connected && connectAllowedByFilter && request.method === "POST"
+          ? await isConnectToolCall(request)
+          : false;
+        const enrichedAuth: AuthInfo = {
+          ...auth,
+          extra: {
+            ...auth.extra,
+            mcpReadOnly: readOnly,
+            ...(toolsets === undefined ? {} : { mcpToolsets: toolsets }),
+            mcpIncludeConnect: connectAllowedByFilter && (!connected || callingConnect),
+          },
+        };
+        response = await withTenantLease(
           typeof subject === "string" ? store.tenantStateRoot(subject) : undefined,
-          () => handler.fetch(request, { authInfo: auth }),
+          () => handler.fetch(request, { authInfo: enrichedAuth }),
         );
+      }
       return mcpCors(response, request);
     },
     close: async () => {
@@ -701,27 +742,15 @@ function registerConnectTool(
   annotationTitles: boolean,
   limits: RateLimits | undefined,
 ): void {
+  const toolName = surface === "hosted" ? "connect_account" : "tinycloud_connect";
   const title = "Connect TinyCloud";
   const inputSchema = fromJsonSchema({ type: "object", properties: {}, additionalProperties: false }, validator);
-  const outputSchema = fromJsonSchema({
-    type: "object",
-    properties: {
-      connected: { type: "boolean" },
-      ...(surface === "hosted" ? { sessionDid: { type: "string" } } : {}),
-      approvalUrl: { type: "string", format: "uri" },
-      expiresAt: { type: "string", format: "date-time" },
-      finishing: { type: "boolean" },
-    },
-    required: surface === "hosted" ? ["connected", "sessionDid"] : ["connected"],
-    additionalProperties: false,
-  }, validator);
   server.registerTool(
-    "tinycloud_connect",
+    toolName,
     {
       title,
-      description: "Check the hosted delegate connection and return a one-time OpenKey approval URL when setup is required.",
+      description: "Check the hosted TinyCloud connection and return a one-time OpenKey approval URL if setup is needed.",
       inputSchema,
-      outputSchema,
       annotations: {
         ...(annotationTitles ? { title } : {}),
         readOnlyHint: false,
@@ -735,7 +764,7 @@ function registerConnectTool(
       let code = "INTERNAL_ERROR";
       let text: string;
       try {
-        const refused = limits === undefined ? undefined : refuseTool(limits, identity.subject, "tinycloud_connect", false);
+        const refused = limits === undefined ? undefined : refuseTool(limits, identity.subject, toolName, false);
         if (refused !== undefined) {
           code = "rate_limited";
           return rateLimitedToolResult(refused) as never;
@@ -748,7 +777,7 @@ function registerConnectTool(
           code = "approval_finishing";
           text = status.approvalReceived === true
             ? "TinyCloud has your approval and is still finishing setup with the node. Call this tool again in a few seconds; do not open another link."
-            : "TinyCloud is still confirming the session. Call tinycloud_connect again in a few seconds; do not open another link.";
+            : `TinyCloud is still confirming the session. Call ${toolName} again in a few seconds; do not open another link.`;
         } else if (status.approvalUrl === undefined) {
           code = "unavailable";
           text = "TinyCloud is unavailable. Call this tool again shortly.";
@@ -768,10 +797,26 @@ function registerConnectTool(
           structuredContent: visibleStatus,
         };
       } finally {
-        logToolCall("tinycloud_connect", code, startedAt, 0, logSurface);
+        logToolCall(toolName, code, startedAt, 0, logSurface);
       }
     },
   );
+}
+
+/** Detect an incoming JSON-RPC tools/call naming the connect tool so cached pre-approval callers succeed. */
+async function isConnectToolCall(request: Request): Promise<boolean> {
+  try {
+    const body = await request.clone().json() as unknown;
+    const messages = Array.isArray(body) ? body : [body];
+    return messages.some((item) => {
+      if (typeof item !== "object" || item === null) return false;
+      const rpc = item as { method?: unknown; params?: { name?: unknown } };
+      return rpc.method === "tools/call" &&
+        (rpc.params?.name === "connect_account" || rpc.params?.name === "tinycloud_connect");
+    });
+  } catch {
+    return false;
+  }
 }
 
 interface OAuthIdentity {

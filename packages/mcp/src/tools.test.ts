@@ -24,11 +24,15 @@ test("registers exact SQL read and mutation annotations", () => {
     });
 });
 
-test("only record writes are annotated destructive: context saves a timezone and a query refreshes a rebuildable derived copy, and neither deletes a record", () => {
+test("only record writes are annotated destructive: hosted get_apps_context is pure read while public context saves timezone and query refreshes a rebuildable derived copy", () => {
   const annotations = Object.fromEntries(toolBindingsForTest()
-    .filter((candidate) => candidate.name.startsWith("tinycloud_apps_"))
+    .filter((candidate) => candidate.name.startsWith("tinycloud_apps_") || candidate.toolsets.includes("apps"))
     .map((candidate) => [candidate.name, [candidate.readOnlyHint, candidate.destructiveHint]]));
   expect(annotations).toMatchObject({
+    get_apps_context: [true, false],
+    read_app_records: [true, false],
+    write_app_records: [false, true],
+    query_app_records: [false, false],
     tinycloud_apps_context: [false, false],
     tinycloud_apps_read: [true, false],
     tinycloud_apps_write: [false, true],

@@ -255,7 +255,7 @@ test("complete_migration recovery names the bound tool from the binding table", 
         action: "complete_migration",
         command: "tc --profile agent auth caps",
         operationId: "tinycloud.auth.capabilities",
-        tool: "tinycloud_auth_capabilities",
+        tool: "get_auth_status",
       },
     },
   });

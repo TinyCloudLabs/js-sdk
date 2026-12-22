@@ -3,11 +3,14 @@ import { basename } from "node:path";
 import { resolveInvocationProfileName } from "@tinycloud/operations/profile";
 
 import { serveTinyCloudMcp, MCP_VERSION } from "./server.js";
+import { MCP_TOOLSETS, parseToolsets, type McpToolset } from "./toolsets.js";
 
 export interface ParsedCliOptions {
   readonly profile?: string;
   readonly explicitProfile: boolean;
   readonly allowOwnerProfile: boolean;
+  readonly readOnly: boolean;
+  readonly toolsets?: readonly McpToolset[];
   readonly help: boolean;
   readonly version: boolean;
 }
@@ -19,6 +22,8 @@ Usage: tinycloud-mcp [options]
 Options:
   --profile <name>       Pin the TinyCloud profile for this process
   --allow-owner-profile  Allow data execution for an explicitly selected owner profile
+  --read-only            Expose only read-only tools
+  --toolsets <list>      Comma-separated toolsets (${MCP_TOOLSETS.join(",")})
   --help                 Show this help
   --version              Show the package version
 `;
@@ -27,6 +32,8 @@ export function parseCliOptions(arguments_: readonly string[]): ParsedCliOptions
   let profile: string | undefined;
   let explicitProfile = false;
   let allowOwnerProfile = false;
+  let readOnly = false;
+  let toolsets: readonly McpToolset[] | undefined;
   let help = false;
   let version = false;
 
@@ -42,6 +49,23 @@ export function parseCliOptions(arguments_: readonly string[]): ParsedCliOptions
     }
     if (argument === "--allow-owner-profile") {
       allowOwnerProfile = true;
+      continue;
+    }
+    if (argument === "--read-only") {
+      readOnly = true;
+      continue;
+    }
+    if (argument === "--toolsets") {
+      const value = arguments_[index + 1];
+      if (value === undefined || value.startsWith("-") || value.trim().length === 0) {
+        throw new Error("--toolsets requires a comma-separated list of toolsets.");
+      }
+      toolsets = parseToolsets(value);
+      index += 1;
+      continue;
+    }
+    if (argument?.startsWith("--toolsets=")) {
+      toolsets = parseToolsets(argument.slice("--toolsets=".length));
       continue;
     }
     if (argument === "--profile") {
@@ -64,14 +88,22 @@ export function parseCliOptions(arguments_: readonly string[]): ParsedCliOptions
     throw new Error(`Unknown option: ${argument}`);
   }
 
-  return { profile, explicitProfile, allowOwnerProfile, help, version };
+  return {
+    profile,
+    explicitProfile,
+    allowOwnerProfile,
+    readOnly,
+    ...(toolsets === undefined ? {} : { toolsets }),
+    help,
+    version,
+  };
 }
 
 export async function main(arguments_: readonly string[] = process.argv.slice(2)): Promise<number> {
   let options: ParsedCliOptions;
   try {
     options = parseCliOptions(arguments_);
-  } catch (error) {
+  } catch {
     process.stderr.write("[tinycloud-mcp] Invalid command line.\n");
     return 2;
   }
@@ -99,6 +131,8 @@ export async function main(arguments_: readonly string[] = process.argv.slice(2)
     profile,
     explicitProfile: options.explicitProfile,
     allowOwnerProfile: options.allowOwnerProfile,
+    readOnly: options.readOnly,
+    ...(options.toolsets === undefined ? {} : { toolsets: options.toolsets }),
   });
   return 0;
 }

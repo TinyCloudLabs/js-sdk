@@ -213,7 +213,7 @@ function surfaceStore(stateDir: string, store: RemoteTenantStore, path: string, 
 async function connectEverywhere(w: World, subject: string, did: string): Promise<void> {
   for (const path of PATHS) {
     const client = await w.client(subject, [did], path);
-    const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+    const result = await client.callTool({ name: path === "/mcp" ? "connect_account" : "tinycloud_connect", arguments: {} });
     expect(result.isError).toBeUndefined();
   }
 }
@@ -351,7 +351,7 @@ test("signed preview and execute erase one person on five surfaces and native, a
   // Person A approves on /mcp: key, profile and session exist there.
   const rootA = w.roots(SUBJECT_A, didA)[0]!;
   const clientA = await w.client(SUBJECT_A, [didA], "/mcp");
-  const connect = await clientA.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await clientA.callTool({ name: "connect_account", arguments: {} });
   const approvalUrl = String((connect.structuredContent as Record<string, unknown>).approvalUrl);
   const redirect = await redirectOf(w, approvalUrl);
   const { request } = await w.fake.requestFor(redirect);
@@ -414,7 +414,7 @@ test("signed preview and execute erase one person on five surfaces and native, a
   expect(await readFile(serviceKey, "utf8")).toBe(keyBefore);
 
   // Nothing was blocked: A's still-valid token starts a new, empty tenant with a new link.
-  const again = await clientA.callTool({ name: "tinycloud_connect", arguments: {} });
+  const again = await clientA.callTool({ name: "connect_account", arguments: {} });
   expect((again.structuredContent as Record<string, unknown>).approvalUrl).toEqual(expect.stringContaining("/connect?state="));
   expect(await present(join(rootsA[0]!, ".tinycloud/profiles/agent/session.json"))).toBe(false);
 }, 240_000);
@@ -584,7 +584,7 @@ test("an approval collection that started before an erase cannot write after it"
   const did = hermetic.ownerDid.toLowerCase();
   const client = await w.client(SUBJECT_A, [did], "/mcp");
   const root = w.roots(SUBJECT_A, did)[0]!;
-  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await client.callTool({ name: "connect_account", arguments: {} });
   const redirect = await redirectOf(w, String((connect.structuredContent as Record<string, unknown>).approvalUrl));
   const { request } = await w.fake.requestFor(redirect);
   const body = await openKeyApprovalDelegation({ request, tenantStateRoot: root, privateKey: hermetic.ownerPrivateKey });
@@ -620,7 +620,7 @@ test("a request in flight finishes before the erase deletes, and one that arrive
   // Held inside the request, after it started: the request stays in flight.
   const gate = holdCalls(RemoteTenantStore.prototype, "decorateAuthorityResult");
   resources.push(async () => gate.restore());
-  const inFlight = client.callTool({ name: "tinycloud_kv_get", arguments: { space: "applications", key: "x", representation: "json" } })
+  const inFlight = client.callTool({ name: "get_kv", arguments: { space: "applications", key: "x", representation: "json" } })
     .catch(() => undefined);
   await until(() => gate.held > 0, "the request to be in flight");
   const preview = await call(w, caseFor("preview", { ownerDids: [did] }));
@@ -691,7 +691,7 @@ async function redirectOf(w: World, approvalUrl: string): Promise<URL> {
 async function approveBootstrap(w: World, subject: string, did: string): Promise<string> {
   const root = w.roots(subject, did)[0]!;
   const client = await w.client(subject, [did], "/mcp");
-  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await client.callTool({ name: "connect_account", arguments: {} });
   const redirect = await redirectOf(w, String((connect.structuredContent as Record<string, unknown>).approvalUrl));
   const { request } = await w.fake.requestFor(redirect);
   const body = await openKeyApprovalDelegation({ request, tenantStateRoot: root, privateKey: w.hermetic!.ownerPrivateKey });
@@ -815,7 +815,7 @@ test("an approval collection still running after its request ended does not bloc
   const did = hermetic.ownerDid.toLowerCase();
   const client = await w.client(SUBJECT_A, [did], "/mcp");
   const root = w.roots(SUBJECT_A, did)[0]!;
-  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await client.callTool({ name: "connect_account", arguments: {} });
   const redirect = await redirectOf(w, String((connect.structuredContent as Record<string, unknown>).approvalUrl));
   const { request } = await w.fake.requestFor(redirect);
   const body = await openKeyApprovalDelegation({ request, tenantStateRoot: root, privateKey: hermetic.ownerPrivateKey });
@@ -826,7 +826,7 @@ test("an approval collection still running after its request ended does not bloc
   const { id } = await w.fake.approve(redirect, body);
   await until(() => gate.held > 0, "a collection in flight");
   // This request gives up waiting for the collection after its budget and returns; the collection goes on.
-  await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  await client.callTool({ name: "connect_account", arguments: {} });
   gate.release();
   const session = join(root, ".tinycloud/profiles/agent/session.json");
   await until(() => w.fake.acknowledged(id), "the old collection to finish");

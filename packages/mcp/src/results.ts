@@ -13,6 +13,11 @@ export interface McpToolResult extends CallToolResult {
 export interface RecoveryToolBinding {
   readonly name: string;
   readonly operationId: string;
+  readonly operationIds?: readonly string[];
+}
+
+function bindingMatchesOperation(binding: RecoveryToolBinding, operationId: string): boolean {
+  return binding.operationId === operationId || (binding.operationIds?.includes(operationId) ?? false);
 }
 
 export interface McpToolResultOptions {
@@ -58,7 +63,7 @@ export function toMcpToolResult(
       const sql = options.operationId?.startsWith("tinycloud.sql.") ||
         options.operationId === "tinycloud.apps.query";
       const readTool = (options.operationId === "tinycloud.kv.get" || options.operationId === "tinycloud.sql.query")
-        ? bindings.find((binding) => binding.operationId === "tinycloud.read")
+        ? bindings.find((binding) => bindingMatchesOperation(binding, "tinycloud.read"))
         : undefined;
       canonical = {
         status: "error",
@@ -167,7 +172,7 @@ function withRecoveryTool(
     | undefined;
   const recovery = error?.details?.recovery;
   if (recovery?.action !== "complete_migration") return result;
-  const binding = bindings.find((candidate) => candidate.operationId === recovery.operationId);
+  const binding = bindings.find((candidate) => bindingMatchesOperation(candidate, String(recovery.operationId)));
   if (binding === undefined) return result;
   return {
     ...result,

@@ -69,7 +69,7 @@ test("a foreign Origin with a valid token reaches the MCP server", async () => {
   await client.connect(transport);
   resources.push(() => client.close());
   const tools = await client.listTools();
-  expect(tools.tools.map((tool) => tool.name)).toContain("tinycloud_connect");
+  expect(tools.tools.map((tool) => tool.name)).toContain("connect_account");
 });
 
 test("a preflight from any Origin is answered without a token, allows a fixed header list and no credentials", async () => {

@@ -199,7 +199,7 @@ describe.skipIf(!NODE_BIN)("MCP reads a secret on its own key against a real nod
     let stderr = "";
     for (let round = 0; round < 4 && read === undefined; round += 1) {
       const asking = await connect("agent");
-      const result = await asking.client.callTool({ name: "tinycloud_secrets_get", arguments: { name: "MCP_V2" } });
+      const result = await asking.client.callTool({ name: "get_secret", arguments: { name: "MCP_V2" } });
       await asking.client.close();
       const body = contentOf(result)!;
       stderr += asking.stderr();
@@ -214,7 +214,7 @@ describe.skipIf(!NODE_BIN)("MCP reads a secret on its own key against a real nod
       const grant = JSON.parse(await ok(["--profile", "owner", "auth", "grant", "--stdin", "--yes"], request));
       expect(grant).toMatchObject({ kind: "tinycloud.auth.delegation", requestId: request.requestId });
       const importing = await connect("agent");
-      const imported = await importing.client.callTool({ name: "tinycloud_auth_import", arguments: grant });
+      const imported = await importing.client.callTool({ name: "import_auth_grant", arguments: grant });
       await importing.client.close();
       stderr += importing.stderr();
       expect(contentOf(imported)).toMatchObject({ status: "ok", output: { activated: true } });
