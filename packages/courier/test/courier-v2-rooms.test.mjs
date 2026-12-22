@@ -4,11 +4,11 @@ import { proofCids, delegate } from '../dist/mls/v2/capability.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import { groupIdFor, commitMembership, advance, externalJoin, restoreUnpublished, CLOCK_SKEW_MS } from '../dist/mls/v2/room-mls.js';
 import { signTombstone, revocationKey } from '../dist/mls/v2/revocation.js';
-import { parseInviteLink, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder, ticketForGuest, invitePolicyKey } from '../dist/mls/v2/index.js';
+import { parseInviteStub, OLD_LINK_MESSAGE, walletProofMessage, inviteIdOfLink, bindHolder, ticketForGuest, invitePolicyKey } from '../dist/mls/v2/index.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { didKeyOf } from '../dist/mls/v2/capability.js';
 import * as client from '../dist/mls/v2/room.js';
-import { wallet, memoryNode, newDevice, MANAGER, emailIssuer } from './support-v2.mjs';
+import { wallet, memoryNode, newDevice, MANAGER, emailIssuer, openLink, joinUrl } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
 const sorted = (xs) => [...xs].sort();
@@ -124,7 +124,7 @@ test('async guest join from an anyone link with nobody online, past garbage slot
   node.raw(slotKey('team', owner.state.epoch + 1, 0), 'not json');
   node.raw(slotKey('team', owner.state.epoch + 1, 1), JSON.stringify({ v: 2, room: 'team', epoch: owner.state.epoch + 1 }));
   const guest = await newDevice();
-  const g = await client.joinByLink(node, guest, inv.url);
+  const g = await joinUrl(node, guest, inv.url);
   assert.ok(g.state.members.includes(guest.id));
   assert.ok(await node.get(slotKey('team', owner.state.epoch + 1, 2)), 'the join landed in the first free slot');
   await client.send(node, g, 'hi from the guest');
@@ -140,17 +140,17 @@ test('person email link: the guest agent joins with a stored email credential an
   const issuer = emailIssuer();
   const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'guest@example.com' } });
   const guest = await newDevice();
-  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipients: { email: issuer.verifier } }), /needs an email proof/);
+  await assert.rejects(joinUrl(node, guest, inv.url, { recipients: { email: issuer.verifier } }), /needs an email proof/);
   const wrong = issuer.issue('other@example.com', guest.id);
-  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'other@example.com', credential: wrong }, recipients: { email: issuer.verifier } }), /different address/);
+  await assert.rejects(joinUrl(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'other@example.com', credential: wrong }, recipients: { email: issuer.verifier } }), /different address/);
   const cred = issuer.issue('guest@example.com', guest.id);
-  const g = await client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'guest@example.com', credential: cred }, recipients: { email: issuer.verifier } });
+  const g = await joinUrl(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'guest@example.com', credential: cred }, recipients: { email: issuer.verifier } });
   await client.sync(node, owner, { recipients: { email: issuer.verifier } });
   assert.deepEqual(sorted(owner.state.members), sorted(g.state.members));
   // A person invite is spent once.
   const other = await newDevice();
   const cred2 = issuer.issue('guest@example.com', other.id);
-  await assert.rejects(client.joinByLink(node, other, inv.url, { recipient: { kind: 'email', identifier: 'guest@example.com', credential: cred2 }, recipients: { email: issuer.verifier } }), /already used/);
+  await assert.rejects(joinUrl(node, other, inv.url, { recipient: { kind: 'email', identifier: 'guest@example.com', credential: cred2 }, recipients: { email: issuer.verifier } }), /already used/);
 });
 
 test('person wallet link: the guest proves the wallet with one signature', async () => {
@@ -158,12 +158,12 @@ test('person wallet link: the guest proves the wallet with one signature', async
   const guestWallet = wallet();
   const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'wallet', value: guestWallet.account } });
   const guest = await newDevice();
-  const inviteId = inviteIdOfLink(parseInviteLink(inv.url));
+  const inviteId = parseInviteStub(inv.url).inviteId;
   const sig = await guestWallet.key.signMessage({ message: walletProofMessage({ inviteId, room: 'team', guest: guest.id, wallet: guestWallet.account }) });
   const impostor = wallet();
   const bad = await impostor.key.signMessage({ message: walletProofMessage({ inviteId, room: 'team', guest: guest.id, wallet: guestWallet.account }) });
-  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipient: { kind: 'wallet', identifier: guestWallet.account, sig: bad } }), /does not verify/);
-  const g = await client.joinByLink(node, guest, inv.url, { recipient: { kind: 'wallet', identifier: guestWallet.account, sig } });
+  await assert.rejects(joinUrl(node, guest, inv.url, { recipient: { kind: 'wallet', identifier: guestWallet.account, sig: bad } }), /does not verify/);
+  const g = await joinUrl(node, guest, inv.url, { recipient: { kind: 'wallet', identifier: guestWallet.account, sig } });
   await client.sync(node, owner);
   assert.deepEqual(sorted(owner.state.members), sorted(g.state.members));
 });
@@ -172,21 +172,21 @@ test('online admit fallback with ticket upgrade', async () => {
   const { node, w, dev, owner } = await ownerRoom();
   const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'email', value: 'late@example.com' } });
   const guest = await newDevice();
-  const { inviteId } = await client.requestAdmission(node, guest, inv.url);
+  const { inviteId } = await client.requestAdmission(node, guest, await openLink(node, inv.url));
   const [req] = await client.pendingAdmissions(node, inviteId);
   assert.equal(req.device, guest.id);
   const { upgradedUrl } = await client.admitRequest(node, owner, dev, req, { spaceId: w.space, host: HOST });
-  const g = await client.joinFromWelcome(node, guest, inv.url);
+  const g = await client.joinFromWelcome(node, guest, await openLink(node, inv.url));
   assert.ok(g.state.members.includes(guest.id));
-  const up = parseInviteLink(upgradedUrl);
+  const up = await openLink(node, upgradedUrl);
   assert.equal(up.room, 'team');
   // The upgraded did-bound link lets the same device resync with an External Commit, no manager online.
-  const again = await client.joinByLink(node, guest, upgradedUrl, { resync: true });
+  const again = await joinUrl(node, guest, upgradedUrl, { resync: true });
   assert.equal(again.state.members.filter((m) => m === guest.id).length, 1);
   await client.sync(node, owner);
   assert.deepEqual(sorted(owner.state.members), sorted(again.state.members));
   // The upgraded link is bound to that device only.
-  await assert.rejects(client.joinByLink(node, await newDevice(), upgradedUrl), /different device|already used/);
+  await assert.rejects(joinUrl(node, await newDevice(), upgradedUrl), /different device|already used/);
 });
 
 test('least privilege in a room: an inviter cannot remove members', async () => {
@@ -197,12 +197,12 @@ test('least privilege in a room: an inviter cannot remove members', async () => 
   const r = await client.joinAdded(node, inviter, added, { account: w.account, room: 'team', metaKey: owner.metaKey, proof: inviterProof });
   await assert.rejects(client.remove(node, r, [owner.state.members.find((m) => m !== inviter.id)]), /does not grant room.remove/);
   const inv = await client.invite(node, r, inviter, { spaceId: w.space, host: HOST, mode: 'anyone' });
-  assert.match(inv.url, /\/join\?format=3&courier=0\.15\.0&cli=1\.28\.0#v=3&/);
+  assert.match(inv.url, /\/join\?format=4&courier=0\.16\.0&cli=1\.29\.0#k=[\w-]{43}&t=[\w-]{43}&a=1\.[\w-]{27}(&h=|$)/);
 });
 
 test('earlier link versions get a one-line recovery message', () => {
-  assert.throws(() => parseInviteLink('https://courier.tinycloud.xyz/join#v=2&owner=x&claimKey=y'), (e) => e.message.endsWith(OLD_LINK_MESSAGE));
-  assert.throws(() => parseInviteLink('https://courier.tinycloud.xyz/join#claimKey=y'), (e) => e.message.endsWith(OLD_LINK_MESSAGE));
+  assert.throws(() => parseInviteStub('https://courier.tinycloud.xyz/join#v=2&owner=x&claimKey=y'), (e) => e.message.endsWith(OLD_LINK_MESSAGE));
+  assert.throws(() => parseInviteStub('https://courier.tinycloud.xyz/join#claimKey=y'), (e) => e.message.endsWith(OLD_LINK_MESSAGE));
 });
 
 test('a manager hop can be revoked without touching the owner', async () => {
@@ -216,7 +216,7 @@ test('a manager hop can be revoked without touching the owner', async () => {
   const out = await client.revoke(node, owner, dev, cids[1]);
   assert.deepEqual(out.removed, [mgr.id]);
   // The manager's invite dies with the manager's delegation.
-  await assert.rejects(client.joinByLink(node, await newDevice(), inv.url), /revoked/);
+  await assert.rejects(joinUrl(node, await newDevice(), inv.url), /revoked/);
   await client.send(node, owner, 'owner unaffected');
 });
 
@@ -229,11 +229,11 @@ test('an email credential held by the agent session key is handed to the joining
   const verifier = async ({ record, email, sessionDid: s }) => issuer.verifier({ record, email, holderDid: s });
   const cred = issuer.issue('ops@example.com', sessionDid);
   const guest = await newDevice();
-  const inviteId = inviteIdOfLink(parseInviteLink(inv.url));
+  const inviteId = parseInviteStub(inv.url).inviteId;
   const mismatched = bindHolder(ed25519.utils.randomSecretKey(), { inviteId, room: 'team', guest: guest.id });
-  await assert.rejects(client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, holder: sessionDid, binding: mismatched.binding }, recipients: { email: verifier } }), /binding does not verify/);
+  await assert.rejects(joinUrl(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, holder: sessionDid, binding: mismatched.binding }, recipients: { email: verifier } }), /binding does not verify/);
   const ok = bindHolder(session, { inviteId, room: 'team', guest: guest.id });
-  const g = await client.joinByLink(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, ...ok }, recipients: { email: verifier } });
+  const g = await joinUrl(node, guest, inv.url, { recipient: { kind: 'email', identifier: 'ops@example.com', credential: cred, ...ok }, recipients: { email: verifier } });
   assert.ok(g.state.members.includes(guest.id));
 });
 
@@ -249,7 +249,7 @@ async function twoMembers() {
 test('a join recorded after an invite was turned off is refused by every member; the same join is valid before it', async () => {
   const { node, w, dev, proof, owner, second } = await twoMembers();
   const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'anyone' });
-  const link = parseInviteLink(inv.url);
+  const link = await openLink(node, inv.url);
   const policy = JSON.parse(await node.get(invitePolicyKey(inv.inviteId)));
   const before = owner.state;
   // A sibling history (an admit) that does not turn the invite off, and a join built on it.
@@ -274,7 +274,7 @@ test('a join recorded after an invite was turned off is refused by every member;
   const latest = await client.latestRecord(node, w.account, 'team');
   assert.deepEqual(latest.auth.off, [inv.inviteId]);
   await assert.rejects(externalJoin(guest, { account: w.account, room: 'team', from: latest, proof: await ticketForGuest(link, guest.id), invite: { policy } }), /turned off/);
-  await assert.rejects(client.joinByLink(node, await newDevice(), inv.url), /turned off/);
+  await assert.rejects(joinUrl(node, await newDevice(), inv.url), /turned off/);
   // A join record already written past it is skipped by both members, which stay on the same epoch.
   const epoch = owner.state.epoch;
   node.raw(slotKey('team', epoch + 1, 0), JSON.stringify(join));
@@ -291,7 +291,7 @@ test('a guest who joined before the invite was turned off stays, and existing me
   const { node, w, dev, owner, second } = await twoMembers();
   const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'anyone' });
   const guestDev = await newDevice();
-  const g = await client.joinByLink(node, guestDev, inv.url);
+  const g = await joinUrl(node, guestDev, inv.url);
   await client.sync(node, owner); await client.sync(node, second);
   await client.inviteOff(node, owner, inv.inviteId);
   await client.sync(node, g); await client.sync(node, second);

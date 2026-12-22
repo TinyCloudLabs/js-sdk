@@ -15,7 +15,9 @@ export const AGENTS_SPACE = 'agents';
 export const DEFAULT_HOST = 'https://node.tinycloud.xyz';
 export const DEFAULT_OPENKEY_HOST = 'https://openkey.so';
 export const DEFAULT_GRANT_EXPIRY = '30d';
-const MAX_GRANT_MS = 90 * 86_400_000;
+/** The longest approval OpenKey gives for a connect link. */
+export const MAX_GRANT_EXPIRY = '30d';
+const MAX_GRANT_MS = 30 * 86_400_000;
 /** A grant this close to its end is treated as expired, so no command starts work it cannot finish. */
 export const EXPIRY_MARGIN_MS = 60_000;
 const DEVICE = /^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/;
@@ -91,7 +93,7 @@ export function durationMs(value: string): number {
   const match = /^(\d{1,4})(m|h|d)$/.exec(value);
   if (!match) throw new AgentError('usage', `Invalid --expiry ${value}; use a duration such as 12h or 30d.`);
   const ms = Number(match[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as 'm' | 'h' | 'd'];
-  if (ms <= 0 || ms > MAX_GRANT_MS) throw new AgentError('usage', '--expiry must be between 1m and 90d.');
+  if (ms <= 0 || ms > MAX_GRANT_MS) throw new AgentError('usage', '--expiry must be between 1m and 30d.');
   return ms;
 }
 
@@ -103,22 +105,6 @@ export function checkOrigin(value: string, label: string): string {
     throw new AgentError('usage', `${label} must be an HTTPS origin (or a loopback HTTP origin).`);
   }
   return url.origin;
-}
-
-
-function buildApprovalUrl(options: {
-  openkeyHost: string;
-  host: string;
-  key: SessionKey;
-  expiry: string;
-  reason: string;
-  permissions: Permission[];
-}): string {
-  durationMs(options.expiry);
-  const params = new URLSearchParams({ did: options.key.did, host: options.host, reason: options.reason, expiry: options.expiry, protocolVersion: '1' });
-  params.set('jwk', Buffer.from(JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: options.key.jwk.x })).toString('base64url'));
-  params.set('permissions', Buffer.from(JSON.stringify({ permissions: options.permissions, reason: options.reason })).toString('base64url'));
-  return `${options.openkeyHost}/delegate?${params}`;
 }
 
 export function isShortCode(input: string): boolean {
@@ -255,7 +241,7 @@ async function verifyAndOpenSession(
   const expiresAt = siweExpiry(grant.siwe);
   if (!expiresAt) throw new AgentError('bad-grant', 'The grant has no signed expiry.');
   if (expiresAt.getTime() - EXPIRY_MARGIN_MS <= now) throw new AgentError('grant-expired', `The Courier grant has expired; ${connectHint}`);
-  if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS) throw new AgentError('bad-grant', 'The grant lasts longer than 90 days.');
+  if (expiresAt.getTime() - now > MAX_GRANT_MS + EXPIRY_MARGIN_MS) throw new AgentError('bad-grant', 'The approval lasts longer than 30 days.');
   const node = await factory(host);
   await node.restoreSession({ ...grant, jwk: key.jwk, expiresAt: expiresAt.toISOString(), tinycloudHosts: [host] });
   if (node.credentialHolderDid.split('#')[0] !== key.did) throw new AgentError('bad-grant', 'The granted session is held by a different key.');
@@ -295,16 +281,29 @@ export function managerPermissions(): Permission[] {
   }));
 }
 
-/** The OpenKey delegate URL the owner opens to approve this profile as their Room Manager. Contains only public values. */
+/** The OpenKey preset that stands for exactly `managerPermissions()`, `MANAGER_GRANT_REASON` and the default lifetime. */
+export const MANAGER_PRESET = 'courier-manager.1';
+
+/**
+ * The OpenKey link the owner opens to approve this profile as their Room Manager. It names the preset and this
+ * profile's public key; the node and the lifetime appear only when they differ from the defaults.
+ */
 export function managerApprovalUrl(options: { openkeyHost: string; host: string; key: SessionKey; expiry: string }): string {
-  return buildApprovalUrl({ ...options, reason: MANAGER_GRANT_REASON, permissions: managerPermissions() });
+  durationMs(options.expiry);
+  const params = new URLSearchParams({ preset: MANAGER_PRESET, did: options.key.did });
+  if (options.host !== DEFAULT_HOST) params.set('host', options.host);
+  if (options.expiry !== DEFAULT_GRANT_EXPIRY) params.set('expiry', options.expiry);
+  return `${options.openkeyHost}/delegate?${params}`;
 }
 
-/** Restore and verify an OpenKey-approved Room Manager grant: held by this key, exactly the Room Manager permissions. */
-export async function openManagerSession(grant: GrantPayload, key: SessionKey, host: string, factory: NodeFactory, now: number): Promise<{ node: NodeLike; installed: InstalledGrant }> {
+/**
+ * Restore and verify an OpenKey-approved Room Manager grant: held by this key, exactly the Room Manager permissions.
+ * `restart` is the command that gets a fresh link when the approval covers something else.
+ */
+export async function openManagerSession(grant: GrantPayload, key: SessionKey, host: string, factory: NodeFactory, now: number, restart = 'courier connect --profile <name> --reset'): Promise<{ node: NodeLike; installed: InstalledGrant }> {
   return verifyAndOpenSession(
     grant, key, key.did, host, factory, now, managerPermissions(),
-    'Approve the Courier Room Manager permissions in your agents space.',
+    `The approval didn't match what Courier asked for, so nothing was saved. Run \`${restart}\` for a fresh link.`,
     'run `connect` to request a new approval.',
   );
 }

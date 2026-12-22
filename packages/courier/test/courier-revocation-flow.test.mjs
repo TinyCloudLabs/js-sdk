@@ -6,13 +6,12 @@ import { device } from '../dist/mls/mls.js';
 import { openRooms } from '../dist/mls/v2/workspace.js';
 import { kvRoomNode, NodeError } from '../dist/mls/v2/node.js';
 import { revokeAtNode } from '../dist/mls/v2/cli.js';
-import { lastLink } from '../dist/mls/v2/capability.js';
-import { parseInviteLink } from '../dist/mls/v2/invite.js';
+import { parseInviteStub } from '../dist/mls/v2/bundle.js';
 import { signTombstone, revocationKey } from '../dist/mls/v2/revocation.js';
 import { commitMembership } from '../dist/mls/v2/room-mls.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import * as client from '../dist/mls/v2/room.js';
-import { wallet, memoryNode, newDevice, MANAGER } from './support-v2.mjs';
+import { wallet, memoryNode, newDevice, MANAGER, joinRooms } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
 const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -24,7 +23,7 @@ async function member(node, o) {
   const rooms = await openRooms({ vault: memoryVault(), name: o.name, role: 'agent', seed: k.seed, ...(session ? { session } : {}), connect: async () => ({ node }) });
   return { rooms, key: k };
 }
-const ticketCid = async (url) => (await lastLink(parseInviteLink(url).inviteTicket)).cid;
+const ticketCid = (url) => parseInviteStub(url).ticketCid;
 /** Everyone reads twice: tickets go out, guests take them, and the manager hears back. */
 async function settle(...ms) { for (let i = 0; i < 3; i++) for (const m of ms) await m.rooms.refresh(); }
 
@@ -56,10 +55,10 @@ test('turning an invite off after people joined ends its ticket once each guest 
   const room = await a.rooms.createRoom('Launch');
   const link = await a.rooms.invite(room);
   const b = await member(node, { name: 'Bea agent' });
-  await b.rooms.join(link.url);
+  await joinRooms(node, b.rooms, link.url);
   await settle(a, b);
   await a.rooms.inviteOff(link.inviteId);
-  assert.ok(node.revoked.has(await ticketCid(link.url)), 'the node stopped accepting the invite ticket');
+  assert.ok(node.revoked.has(ticketCid(link.url)), 'the node stopped accepting the invite ticket');
   // The guest keeps working on the ticket of its own.
   await b.rooms.send(room, 'still here');
   await a.rooms.refresh();
@@ -75,11 +74,11 @@ test('an invite turned off before a guest holds its own ticket ends at the node 
   const room = await a.rooms.createRoom('Launch');
   const link = await a.rooms.invite(room);
   const b = await member(node, { name: 'Bea agent' });
-  await b.rooms.join(link.url);
+  await joinRooms(node, b.rooms, link.url);
   await a.rooms.inviteOff(link.inviteId);
-  const cid = await ticketCid(link.url);
+  const cid = ticketCid(link.url);
   assert.ok(!node.revoked.has(cid), 'the guest still reaches the room through it');
-  await assert.rejects(member(node, { name: 'Cy agent' }).then((c) => c.rooms.join(link.url)), /turned off/);
+  await assert.rejects(member(node, { name: 'Cy agent' }).then((c) => joinRooms(node, c.rooms, link.url)), /turned off/);
   await settle(a, b);
   assert.ok(node.revoked.has(cid));
   await b.rooms.send(room, 'after');
@@ -93,13 +92,13 @@ test('removing a member ends their access at the node and their invite', async (
   const room = await a.rooms.createRoom('Launch');
   const link = await a.rooms.invite(room);
   const b = await member(node, { name: 'Bea agent' });
-  await b.rooms.join(link.url);
+  await joinRooms(node, b.rooms, link.url);
   await settle(a, b);
   const bea = a.rooms.snapshot().members.find((m) => m.name === 'Bea agent');
   const before = new Set(node.revoked);
   await a.rooms.removeMember(room, bea.id);
   assert.ok(node.revoked.size >= before.size + 2, 'the guest ticket and the invite ticket');
-  assert.ok(node.revoked.has(await ticketCid(link.url)));
+  assert.ok(node.revoked.has(ticketCid(link.url)));
   assert.ok(![...node.store.keys()].every((k) => !k.includes('revocations/')), 'a tombstone records the revoked ticket');
   await assert.rejects(b.rooms.send(room, 'let me in'), /no longer in the room|revoked|refused/i);
   assert.ok(!a.rooms.snapshot().rooms[0].members.includes(bea.id));

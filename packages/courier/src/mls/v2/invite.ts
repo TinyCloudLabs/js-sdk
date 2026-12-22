@@ -1,7 +1,7 @@
-// Courier invites: v3 InvitePolicy signed under an invite.issue capability, and v3 invite links that
-// let a guest join with an MLS External Commit while nobody else is online.
+// Courier invites: v3 InvitePolicy signed under an invite.issue capability, and the ticket that lets a guest join
+// with an MLS External Commit while nobody else is online. See bundle.ts for the link itself.
 //
-// A link carries everything a guest needs, in the URL fragment so it never reaches a web server:
+// What a guest needs to join:
 //   account, room, spaceId, host  the room and the TinyCloud node that stores it
 //   inviteKey                     Ed25519 seed of the invite did:key the ticket is delegated to
 //   inviteTicket                  capability proof: account -> manager -> invite did:key, room.join on one room
@@ -14,7 +14,6 @@ import {sha256} from '@noble/hashes/sha2.js'
 import {keccak_256} from '@noble/hashes/sha3.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
-import {linkMarker, linkMarkerQuery, linkProblem} from './compat.js'
 import {
   canonicalAccount, delegate, didKeyOf, ed25519KeyOfDid, proofAudiences, validRoomId, verifyCapabilityProof,
   type CapabilityProof, type RevokedSet,
@@ -23,7 +22,6 @@ import {
 export const DEFAULT_APP_ORIGIN='https://courier.tinycloud.xyz'
 export const INVITE_LIFETIME_MS=30*86_400_000
 const enc=new TextEncoder()
-const dec=new TextDecoder('utf-8',{fatal:true})
 const POLICY_LABEL=enc.encode('xyz.tinycloud.courier/mls/v2/invite-policy\n')
 
 export type InviteMode='anyone'|'person'
@@ -84,6 +82,11 @@ export function inviteIdFor(inviteDid:string){return 'iv'+base64urlnopad.encode(
 export const INVITES='xyz.tinycloud.courier/invites/'
 export const invitePolicyKey=(inviteId:string)=>`${INVITES}${inviteId}/policy.json`
 export const inviteStatusKey=(inviteId:string)=>`${INVITES}${inviteId}/status`
+/** True for the status an invite has once it is turned off. */
+export function isOffStatus(raw:string|undefined):boolean{
+  if(!raw)return false
+  try{return (JSON.parse(raw) as {status?:unknown}).status==='off'}catch{return false}
+}
 
 export function parseRecipient(raw:string):Recipient{
   const t=raw.trim()
@@ -241,16 +244,17 @@ export async function issueInvite(args:{
     ...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),inviteDid,expiresAt,issuer,proof:args.proof,at}
   const policy:InvitePolicyV3={...body,sig:base64urlnopad.encode(ed25519.sign(policyBytes(body),args.seed))}
   await verifyInvitePolicy(policy,{account,room:args.room})
-  return {policy,ticket,inviteSeed,link:{v:3,account,room:args.room,spaceId:args.spaceId,host:args.host,inviteKey:inviteSeed,inviteTicket:ticket,metaKey:args.metaKey}}
+  return {policy,ticket,inviteSeed,link:{v:4,account,room:args.room,spaceId:args.spaceId,host:args.host,inviteKey:inviteSeed,inviteTicket:ticket,metaKey:args.metaKey}}
 }
 /** The guest's final hop: the invite did:key delegates room.join on the room to the guest device. */
 export async function ticketForGuest(link:InviteLink,guest:string):Promise<CapabilityProof>{
   return delegate(link.inviteTicket,{seed:link.inviteKey,audience:guest,account:link.account,grants:[{path:`rooms/${link.room}`,abilities:['room.join']}],extra:inviteAccess(link.spaceId,link.room,inviteIdOfLink(link),guest),expiresAt:Number.POSITIVE_INFINITY})
 }
 
-// ---------- links ----------
+// ---------- the invite a link stands for ----------
+/** Everything a guest needs to join: what the link says plus what its sealed bundle holds. */
 export interface InviteLink{
-  v:3
+  v:4
   account:string
   room:string
   spaceId:string
@@ -260,37 +264,3 @@ export interface InviteLink{
   metaKey:Uint8Array
 }
 export const inviteIdOfLink=(link:InviteLink)=>inviteIdFor(didKeyOf(ed25519.getPublicKey(link.inviteKey)))
-export function buildInviteLink(link:InviteLink,origin=DEFAULT_APP_ORIGIN){
-  const q=new URLSearchParams({
-    v:'3',account:link.account,room:link.room,spaceId:link.spaceId,host:link.host,
-    inviteKey:base64urlnopad.encode(link.inviteKey),
-    inviteTicket:base64urlnopad.encode(enc.encode(JSON.stringify(link.inviteTicket))),
-    metaKey:base64urlnopad.encode(link.metaKey),
-  })
-  return `${origin.replace(/\/+$/,'')}/join?${linkMarkerQuery()}#${q.toString()}`
-}
-/** A link that this Courier cannot use: older, or made for a newer release. */
-export class LinkVersionError extends InviteFailure {constructor(message:string){super('');this.message=message;this.name='LinkVersionError'}}
-export function parseInviteLink(raw:string):InviteLink{
-  let url:URL
-  try{url=new URL(raw.trim())}catch{return fail('not an invitation link')}
-  const q=new URLSearchParams(url.hash.replace(/^#/,''))
-  if(!url.hash&&!linkMarker(raw))fail('not an invitation link')
-  const problem=linkProblem(raw)
-  if(problem)throw new LinkVersionError(problem)
-  if(q.get('v')!=='3')fail('not an invitation link')
-  const get=(k:string)=>q.get(k)??fail(`invitation link is missing ${k}`)
-  const b=(k:string)=>{try{return base64urlnopad.decode(get(k))}catch{return fail(`invitation link has a malformed ${k}`)}}
-  const account=canonicalAccount(get('account'))??fail('invitation link has a malformed account')
-  const room=get('room')
-  if(!validRoomId(room))fail('invitation link has a malformed room')
-  let host:URL
-  try{host=new URL(get('host'))}catch{return fail('invitation link has a malformed host')}
-  if(host.protocol!=='https:'&&!(host.protocol==='http:'&&/^(localhost|127\.0\.0\.1)$/.test(host.hostname)))fail('invitation link host must use https')
-  const inviteKey=b('inviteKey'), metaKey=b('metaKey')
-  if(inviteKey.length!==32||metaKey.length!==32)fail('invitation link keys are malformed')
-  let ticket:CapabilityProof
-  try{ticket=JSON.parse(dec.decode(b('inviteTicket'))) as CapabilityProof}catch{return fail('invitation link has a malformed ticket')}
-  if(!isObj(ticket)||typeof ticket.root!=='string'||(ticket.hops!==undefined&&!Array.isArray(ticket.hops)))fail('invitation link has a malformed ticket')
-  return {v:3,account,room,spaceId:get('spaceId'),host:host.origin,inviteKey,inviteTicket:ticket,metaKey}
-}

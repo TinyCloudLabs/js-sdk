@@ -14,6 +14,7 @@ function fakeKv({ dropAck = false } = {}) {
       if (dropAck) throw new Error('timeout');
       return { ok: true, data: {} };
     },
+    async delete(key) { return m.delete(key) ? { ok: true, data: {} } : { ok: false, error: { code: 'KV_NOT_FOUND' } }; },
     async list(o) {
       const keys = [...m.keys()].filter((k) => k.startsWith(o.prefix)).sort();
       const start = o.cursor ? Number(o.cursor) : 0;

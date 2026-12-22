@@ -58,7 +58,7 @@ courier invite off <invite-id> --profile owner
 
 # 3. Joining, in a separate guest profile (nobody else needs to be online).
 #    An invite link never contains a single quote: refuse one that does.
-INVITATION_URL='https://courier.tinycloud.xyz/join?format=3&...#...'
+INVITATION_URL='https://courier.tinycloud.xyz/join?format=4&...#...'
 courier join "$INVITATION_URL" --consent --profile guest
 courier credential acquire --email alice@example.com --profile guest
 courier credential acquire --email alice@example.com --code-stdin --profile guest
@@ -86,6 +86,11 @@ agent or guest that posted. Joining more links on a guest profile keeps every
 room and its message history across restarts; joining with the same link again
 prints `already: true`.
 
+`connect` prints a short approval link. It names the preset Courier asks for
+(`preset=courier-manager.1`) and this device; OpenKey shows the full list of
+permissions before the owner approves. An approval lasts 30 days, or less with
+`--expiry <duration>` (for example `12h` or `7d`, at most `30d`).
+
 `connect` checks everything it can on this device (flags, the profile and its
 saved rooms) before it redeems an OpenKey `XXXX-XXXX` code, so a refused
 `connect` leaves the code unused. A profile or connect request from an older
@@ -104,6 +109,9 @@ date the command prints, 30 days after it was made.
 - **Anyone with the link** (`--anyone`): reusable. Each person who joins gets
   their own pass. `courier invite off <invite-id>` stops new joins; people
   already in the room stay in.
+
+`courier invite off <invite-id>` also deletes what the link opens. It works
+from every device that manages the room, whichever one made the link.
 
 People join on their own with an MLS External Commit: the owner, the owner's
 browser and the agent that made the link can all be offline. `courier invite
@@ -133,11 +141,27 @@ After joining, use the room id or name from `courier list` with
 `courier read <room>`, `courier send <room> --text "..."`,
 `courier reply <post-id> --text "..."`, and `courier watch [--once]`.
 
-The invite link has the form `https://courier.tinycloud.xyz/join?format=3&courier=0.15.0&cli=1.28.0#...` where
-the claim key stays in the URL fragment (`#`). The part before the `#` says
-which Courier version reads it: `join` checks it first, prints the command to
-run for a newer link, and asks for a new invite for an older one. Set a custom
-viewer origin with `invite --base-url <origin>`.
+The invite link has the form
+`https://courier.tinycloud.xyz/join?format=4&courier=0.16.0&cli=1.29.0#k=...&t=...&a=...`
+and is at most 200 characters long on the default node. The part before the
+`#` says which Courier version reads it: `join` checks it first, prints the
+command to run for a newer link, and asks for a new invite for an older one.
+The part after the `#` (the URL fragment) holds the claim key. The room, its key
+and the guest's ticket are stored encrypted next to the invite on the owner's
+node; `join` reads them once with that key, before it writes a profile. Set a
+custom viewer origin with `invite --base-url <origin>`.
+
+When a link can't be used, `join` says why and leaves the profile as it was:
+
+| Code | Meaning |
+| --- | --- |
+| `inactive` | The invitation is no longer available, or it was turned off. Ask for a new one. |
+| `unreachable` | The room's server could not be reached. Try again. |
+| `damaged` | The link is incomplete or damaged. Copy the whole link again. |
+
+Apps can use the same steps from `@tinycloud/courier/mls`: `parseInviteStub(link)`
+reads the link without the network, and `resolveInviteLink(link, { access })`
+fetches and opens the invite that `rooms.join(...)` takes.
 
 ## Setup and identity (legacy mailbox helpers)
 

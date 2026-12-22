@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expandPermissionEntry } from '@tinycloud/sdk-core';
 import { roomManagerPermissions, webAppPermissions } from '../dist/mls/v2/preset.js';
-import { parseInviteLink, setEmailVerifier } from '../dist/mls/v2/invite.js';
+import { setEmailVerifier } from '../dist/mls/v2/invite.js';
 import * as client from '../dist/mls/v2/room.js';
-import { wallet, memoryNode, newDevice, emailIssuer } from './support-v2.mjs';
+import { wallet, memoryNode, newDevice, emailIssuer, openLink } from './support-v2.mjs';
 
 const courierGrants = (perms) => perms.filter((p) => p.service === 'tinycloud.courier').map((p) => ({ path: p.path, abilities: p.actions }));
 
@@ -46,18 +46,18 @@ test('acceptance: one signature, invite, offline join with an email code, web po
 
   // 2. It asks "a specific person or anyone?" and returns a link for one email address.
   const inv = await client.invite(node, roomA, agentA, { spaceId: owner.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'email', value: 'bea@example.com' } });
-  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=3&courier=0\.15\.0&cli=1\.28\.0#v=3&/);
+  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=4&courier=0\.16\.0&cli=1\.29\.0#k=[\w-]{43}&t=[\w-]{43}&a=1\.[\w-]{27}&h=/);
 
   // 4. From here the first agent and the owner's browser are offline: only the guest writes.
   const writesBefore = node.writes.length;
 
   // 3. The second person's agent redeems the link; for a person-only link it asks for the email code.
   const agentB = await newDevice();
-  const link = parseInviteLink(inv.url);
+  const link = await openLink(node, inv.url);
   assert.equal(link.room, 'launch');
   const code = '123456'; // the person reads the code from their inbox and gives it to their agent
   const credential = code && issuer.issue('bea@example.com', agentB.id);
-  const roomB = await client.joinByLink(node, agentB, inv.url, { recipient: { kind: 'email', identifier: 'bea@example.com', credential }, recipients: { email: issuer.verifier } });
+  const roomB = await client.joinByLink(node, agentB, link, { recipient: { kind: 'email', identifier: 'bea@example.com', credential }, recipients: { email: issuer.verifier } });
   const guestWrites = node.writes.slice(writesBefore);
   assert.ok(guestWrites.length >= 1 && guestWrites.every((k) => k.includes('/commits/')), 'the join is one External Commit by the guest');
 

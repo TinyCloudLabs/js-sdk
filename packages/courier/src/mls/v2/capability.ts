@@ -109,13 +109,17 @@ interface Link{
   expiresAt:number
   terminal:boolean
 }
-/** CIDv1, raw codec, blake3-256 multihash, base32 multibase: the TinyCloud delegation CID of a JWT. */
-export function ucanCid(jwt:string){
-  const digest=blake3(enc.encode(jwt))
+/** The blake3-256 digest inside a JWT's delegation CID. */
+export const ucanDigest=(jwt:string)=>blake3(enc.encode(jwt))
+/** CIDv1, raw codec, blake3-256 multihash, base32 multibase: the TinyCloud delegation CID with this digest. */
+export function cidOfDigest(digest:Uint8Array){
+  if(digest.length!==32)fail('bad delegation digest')
   const bytes=new Uint8Array(4+digest.length)
   bytes.set([0x01,0x55,0x1e,0x20]);bytes.set(digest,4)
   return 'b'+base32.encode(bytes).toLowerCase().replace(/=+$/,'')
 }
+/** The TinyCloud delegation CID of a JWT. */
+export const ucanCid=(jwt:string)=>cidOfDigest(ucanDigest(jwt))
 const isObj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x)
 function isTerminalFact(fct:unknown){
   const facts=Array.isArray(fct)?fct:[fct]

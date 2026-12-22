@@ -14,7 +14,7 @@ import type { HooksLike } from '../ports.js';
 import { acquireProfile, AgentError, assertProfileName, fileVault, profileDir, readPrivate, writePrivate } from '../agent-vault.js';
 import {
   checkOrigin, defaultNodeFactory, DEFAULT_GRANT_EXPIRY, DEFAULT_HOST, DEFAULT_OPENKEY_HOST, durationMs, grantState, isShortCode,
-  managerApprovalUrl, managerPermissions, newSessionKey, openKeyApiHost, openManagerSession, parseGrant, parseSessionKey, redeemShortCode,
+  managerApprovalUrl, managerPermissions, MANAGER_PRESET, MAX_GRANT_EXPIRY, newSessionKey, openKeyApiHost, openManagerSession, parseGrant, parseSessionKey, redeemShortCode,
   type InstalledGrant, type NodeFactory, type NodeLike, type SessionKey,
 } from '../agent-grant.js';
 import { grantNode } from '../owner-node.js';
@@ -31,7 +31,8 @@ import { checkMlsApproval, createMlsRequest, readMlsOrders } from '../private-me
 import { canonicalAccount } from './capability.js';
 import { linkProblem } from './compat.js';
 import { createEmailProofVerifier } from './email.js';
-import { InviteFailure, inviteIdOfLink, invitePolicyKey, parseInviteLink, ticketForGuest, walletProofMessage, type RecipientProof } from './invite.js';
+import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
+import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
 import { openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
 
@@ -46,6 +47,8 @@ export interface AgentDeps {
   nodeFactory: NodeFactory;
   /** How a room reaches its node: the Room Manager session for the account's rooms, the ticket for invited ones. */
   connectRoom?: (scope: RoomScope, manager: NodeLike | undefined, key: SessionKey) => Promise<RoomConnection>;
+  /** How `join` reads the invite a link points to; defaults to the SDK's direct read. */
+  inviteAccess?: InviteAccess;
   credentialDeps?: Partial<CredentialDeps>;
   /** Opens the rooms of a profile; embedders and tests can supply their own. */
   openRooms?: typeof openRooms;
@@ -123,7 +126,7 @@ Options:
   --openkey-host <origin> OpenKey (connect; default ${DEFAULT_OPENKEY_HOST})
   --openkey-api-host <origin>
                           Where OpenKey short codes are redeemed (connect)
-  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most 90d)
+  --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most ${MAX_GRANT_EXPIRY})
   --grant <code|->        Install an OpenKey approval: a short code, or - to read the grant JSON from stdin (connect)
   --reset                 Set up a profile from an older Courier again (connect)
   --mention <id|name>     Mention a room member (send, reply; repeatable)
@@ -232,24 +235,36 @@ function oldProfile(prog: string, name: string): AgentError {
   return new AgentError('old-profile', `This Courier profile is from an older Courier version. Run \`${prog} connect --profile ${name} --reset\` to set it up again.`);
 }
 function staleRequestError(prog: string, name: string): AgentError {
-  return new AgentError('stale-request', `This connect request was started by an older Courier and can't be finished. Run \`${prog} connect --profile ${name} --reset\` to start a new one.`);
+  return new AgentError('stale-request', `This connect request was started by an older Courier and can't be finished. Run \`${restartCommand(prog, name)}\` to start a new one.`);
 }
 /** A profile an older Courier wrote: an earlier profile.json, or the room files it kept. */
 function isOldProfile(dir: string, raw: Record<string, unknown> | undefined): boolean {
   if (raw && raw.v !== 2) return true;
   return !existsSync(join(dir, VAULT)) && ['vault.json', 'owner-vault.json'].some((f) => existsSync(join(dir, f)));
 }
-/** The permissions a saved approval URL asks for, or undefined when they cannot be read. */
-function requestedPermissions(url: string): unknown {
+const restartCommand = (prog: string, name: string) => `${prog} connect --profile ${name} --reset`;
+/** What a saved approval URL asks for: the preset it names, or the permissions an earlier Courier wrote into it. */
+function requestedPermissions(url: string): { preset?: string; permissions?: unknown } {
   try {
-    const raw = new URL(url).searchParams.get('permissions');
-    return raw === null ? undefined : (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions;
-  } catch { return undefined; }
+    const query = new URL(url).searchParams;
+    const preset = query.get('preset');
+    if (preset !== null) return { preset };
+    const raw = query.get('permissions');
+    return raw === null ? {} : { permissions: (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions };
+  } catch { return {}; }
 }
+/** A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. */
 function staleRequest(dir: string, profile: Profile): boolean {
   if (!profile.request || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
   const asked = requestedPermissions(profile.request.url);
-  return asked !== undefined && JSON.stringify(asked) !== JSON.stringify(managerPermissions());
+  if (asked.preset !== undefined) return asked.preset !== MANAGER_PRESET;
+  return asked.permissions !== undefined && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
+}
+/** The lifetime of a saved request, when `--expiry` still takes it. */
+function savedExpiry(profile: Profile | undefined): string | undefined {
+  const expiry = profile?.request?.expiry;
+  if (expiry === undefined) return undefined;
+  try { durationMs(expiry); return expiry; } catch { return undefined; }
 }
 /** `connect --reset`: the older files are kept beside the profile, renamed; the session key stays. */
 function setAside(dir: string, now: number, files: string[]): void {
@@ -359,6 +374,13 @@ export async function defaultConnectRoom(scope: RoomScope, manager: NodeLike | u
   return { node: kvRoomNode(access.kv, { revokeDelegation: async () => { throw new NodeError('refused', 'Only the account can revoke.'); } }), ...(access.hooks ? { hooks: access.hooks } : {}) };
 }
 
+/** Read an invite's own records with the link's key: one signed request each, nothing activated first. */
+export const defaultInviteAccess: InviteAccess = async (session, delegation, host) => {
+  const { DelegatedAccess } = await import('@tinycloud/node-sdk');
+  const w = await bindings();
+  return new (DelegatedAccess as unknown as new (...a: unknown[]) => { kv: SdkKv })(session, delegation, host, w.invoke, w.invokeAny);
+};
+
 // ---------- the locked, verified session ----------
 
 interface Session extends WatchSession {
@@ -374,6 +396,7 @@ interface Session extends WatchSession {
 
 function roomsFailure(error: unknown, prog: string, name: string): unknown {
   if (error instanceof CourierError && error.code === 'old-vault') return oldProfile(prog, name);
+  if (error instanceof InviteLinkProblem) return new AgentError(error.problem, error.message);
   if (error instanceof InviteFailure) return new AgentError('invite', error.message.replace(/^invite: /, ''));
   if (error instanceof NodeError) return new AgentError(error.code === 'refused' ? 'refused' : 'unavailable', error.message);
   return error;
@@ -387,7 +410,7 @@ async function openSession(dir: string, profile: Profile, key: SessionKey, deps:
     const state = grantState(grant, !!profile.request, deps.now());
     if (state === 'expired') throw new AgentError('grant-expired', `The Courier approval for profile ${profile.name} has ended. Run \`${prog} connect --profile ${profile.name}\` to ask for a new one.`);
     if (!grant) throw new AgentError('awaiting-grant', `Profile ${profile.name} is waiting for the owner's approval. Run \`${prog} connect --profile ${profile.name}\` to see the link.`);
-    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now())).node;
+    manager = (await openManagerSession(grant, key, profile.host, deps.nodeFactory, deps.now(), restartCommand(prog, profile.name))).node;
   }
   const connect = (scope: RoomScope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key);
   const rooms = await (deps.openRooms ?? openRooms)({
@@ -415,7 +438,10 @@ async function withRooms<T>(name: string, deps: AgentDeps, run: (session: Sessio
   let session: Session | undefined;
   try {
     session = await openSession(dir, profile, key, deps, prog, lock);
-    if (opts.refresh !== false) await session.rooms.refresh();
+    if (opts.refresh !== false) {
+      await session.rooms.refresh();
+      for (const line of await session.rooms.takeNotices()) deps.stderr(safeText(line));
+    }
     session.sseTargets = await session.rooms.listen();
     return await run(session);
   } catch (error) {
@@ -451,13 +477,13 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     const pinned = flags.host !== undefined || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST;
     const openkeyHost = checkOrigin(flags['openkey-host'] ?? existing?.openkeyHost ?? DEFAULT_OPENKEY_HOST, 'The OpenKey host');
-    const expiry = flags.expiry ?? existing?.request?.expiry ?? DEFAULT_GRANT_EXPIRY;
+    const expiry = flags.expiry ?? savedExpiry(existing) ?? DEFAULT_GRANT_EXPIRY;
     durationMs(expiry);
     const label = flags.name ?? existing?.label;
     if (label !== undefined && (!label.trim() || label.length > 80)) throw new AgentError('usage', '--name must be 1-80 characters.');
     const key = ensureKey(dir);
     if (existing && existing.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
-    const installed = existing ? loadGrant(dir, existing) : undefined;
+    let installed = existing ? loadGrant(dir, existing) : undefined;
     if (installed && host !== existing!.host) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
     const saved = readPrivate(join(dir, VAULT));
     if (saved !== undefined) {
@@ -476,12 +502,19 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       const account = `did:pkh:eip155:${grant.chainId}:${grant.address}`.toLowerCase();
       const before = existing?.account ?? installed?.ownerDid;
       if (before && before.toLowerCase() !== account) throw new AgentError('bad-grant', 'This approval is from a different account than the one this profile serves; use a new --profile.');
-      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now());
+      const opened = await openManagerSession(grant, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name));
       node = opened.node;
       active = { ...opened.installed, agentId: key.did };
       writePrivate(join(dir, 'grant.json'), JSON.stringify(active));
     } else if (active) {
-      node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now())).node;
+      try {
+        node = (await openManagerSession(active, key, host, deps.nodeFactory, deps.now(), restartCommand(prog, name))).node;
+      } catch (error) {
+        // An installed approval this Courier doesn't take is set aside, and --reset goes on to a fresh link.
+        if (!(error instanceof AgentError && ['grant-scope', 'bad-grant'].includes(error.code)) || !flags.reset) throw error;
+        setAside(dir, deps.now(), ['grant.json']);
+        active = installed = undefined;
+      }
     }
 
     if (active && node) {
@@ -495,6 +528,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
         connect: (scope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key), recipients: { email: emailVerifier(deps) }, now: deps.now,
       });
       await rooms.refresh();
+      for (const line of await rooms.takeNotices()) deps.stderr(safeText(line));
       emit(deps, {
         state: 'active', profile: name, device: rooms.device, account, expiresAt: active.expiresAt,
         rooms: rooms.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText(c.name).slice(0, 256) })),
@@ -638,8 +672,8 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const problem = linkProblem(raw, undefined, deps.cliVersion);
   if (problem) throw new AgentError('link-version', problem);
   if (!flags.consent) throw new AgentError('usage', 'Joining needs your person\'s go-ahead: ask them, then run this again with --consent.');
-  let link;
-  try { link = parseInviteLink(raw); } catch (error) { throw roomsFailure(error, prog, name); }
+  let stub;
+  try { stub = parseInviteStub(raw); } catch (error) { throw roomsFailure(error, prog, name); }
   const label = flags.name;
   if (label !== undefined && (!label.trim() || label.length > 80)) throw new AgentError('usage', '--name must be 1-80 characters.');
   const dir = profileDir(homeOf(deps), name, true);
@@ -647,12 +681,14 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const key = ensureKey(dir);
   if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
   if (!profile) {
-    profile = { v: 2, name, host: link.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
+    profile = { v: 2, name, host: stub.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
   }
   if (label) profile.label = label;
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {
     throw new AgentError('awaiting-grant', `Profile ${name} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name}\` first, or join with another --profile.`);
   }
+  let link: InviteLink;
+  try { link = await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
   writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
   return withRooms(name, deps, async (session) => {
     const guest = session.rooms.device;
@@ -688,7 +724,7 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
       }
       recipient = { kind: 'wallet', identifier: wallet, sig: flags['wallet-sig'] };
     }
-    const joined = await session.rooms.join(raw, recipient ? { recipient } : {});
+    const joined = await session.rooms.join(link, recipient ? { recipient } : {});
     emit(deps, { joined: true, room: safeId(joined.room), name: safeText(joined.name).slice(0, 256), already: joined.already, profile: name });
     return 0;
   }, prog, { refresh: false });

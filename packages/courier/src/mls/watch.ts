@@ -622,7 +622,7 @@ export async function runWatch(argv: string[], deps: AgentDeps, prog: string, ho
     verify: async (payload, subject) => {
       const { profile: p, key } = subject;
       const grant = parseGrant(payload, key, p.host);
-      const { installed } = await openManagerSession(grant, key, p.host, deps.nodeFactory, deps.now());
+      const { installed } = await openManagerSession(grant, key, p.host, deps.nodeFactory, deps.now(), `${prog} connect --profile ${name} --reset`);
       if (installed.sessionDid !== key.did) throw new AgentError('bad-grant', 'The renewed grant is for a different key.');
       return { ...installed, agentId: subject.grant.agentId || p.agentId };
     },

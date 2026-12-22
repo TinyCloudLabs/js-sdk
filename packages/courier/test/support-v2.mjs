@@ -3,7 +3,9 @@
 import { SiweMessage } from 'siwe';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { device } from '../dist/mls/mls.js';
-import { fullAbility, proofCids } from '../dist/mls/v2/capability.js';
+import { resolveInviteLink } from '../dist/mls/v2/bundle.js';
+import { fullAbility, lastLink, proofCids } from '../dist/mls/v2/capability.js';
+import { joinByLink } from '../dist/mls/v2/room.js';
 
 const enc = new TextEncoder();
 
@@ -108,6 +110,9 @@ export function memoryNode() {
   const revoked = new Set();
   const listeners = new Set();
   const writes = [];
+  const deletes = [];
+  /** Delegations the node knows, by id, with when they end. */
+  const known = new Map();
   const check = async (auth) => {
     if (!auth || typeof auth.root !== 'string') throw Object.assign(new Error('401 unauthorized'), { status: 401 });
     for (const cid of await proofCids(auth, accountOf(auth), Date.now()).catch(() => [])) {
@@ -116,7 +121,7 @@ export function memoryNode() {
   };
   const emit = (key) => { for (const l of listeners) l(key); };
   const node = {
-    store, revoked, writes,
+    store, revoked, writes, deletes, known,
     async get(key) { return store.get(key); },
     async create(key, value, auth) {
       await check(auth);
@@ -125,6 +130,8 @@ export function memoryNode() {
       return 'created';
     },
     async put(key, value, auth) { await check(auth); store.set(key, value); writes.push(key); emit(key); },
+    async del(key, auth) { await check(auth); deletes.push(key); if (store.delete(key)) emit(key); },
+    async activate(proof) { await check(proof); const { cid, expiresAt } = await lastLink(proof); known.set(cid, expiresAt); },
     async list(prefix) { return [...store.keys()].filter((k) => k.startsWith(prefix)).sort(); },
     async revokeDelegation(cid, auth) { await check(auth); revoked.add(cid); },
     /** Subscribe to writes under a prefix (the node's SSE hooks). */
@@ -132,8 +139,29 @@ export function memoryNode() {
     /** Write without any node check (a misbehaving or compromised writer path). */
     raw(key, value) { store.set(key, value); emit(key); },
   };
+  /** Reads made with an invite link's own key, as [key, answer]. */
+  node.reads = [];
+  /**
+   * The SDK's direct read for `resolveInviteLink`: the node accepts the ticket named by its id when it holds it, and it
+   * has not ended or been revoked. The answers are what `KVService.get` returns for a real node's responses.
+   */
+  node.access = (session, delegation) => ({ kv: { async get(key) {
+    const answer = (r, status) => { node.reads.push([key, status]); return r; };
+    const no = (code, message, status) => answer({ ok: false, error: { code, message, service: 'kv', meta: { status } } }, status);
+    const cid = session.delegationCid;
+    if (delegation.spaceId !== session.spaceId || !session.spaceId.endsWith(':agents')) throw new Error('wrong space');
+    if (revoked.has(cid)) return no('AUTH_UNAUTHORIZED', `Failed to get key "${key}": 401 - ${JSON.stringify({ code: 'delegation_revoked', error: `delegation-revoked: ${cid}` })}`, 401);
+    if (!known.has(cid) || known.get(cid) < Date.now()) return no('AUTH_UNAUTHORIZED', `Failed to get key "${key}": 401 - Unauthorized Action: ${session.spaceId}/kv/${key} / tinycloud.kv/get`, 401);
+    if (!store.has(key)) return no('KV_NOT_FOUND', `Key not found: ${key}`, 404);
+    return answer({ ok: true, data: { data: store.get(key) } }, 200);
+  } } });
   return node;
 }
+/** Open an invite link the way a guest does, against the in-memory node. */
+export const openLink = (node, url) => resolveInviteLink(url, { access: node.access });
+/** Open a link and join with it from a `Rooms`. */
+export const joinRooms = async (node, rooms, url, opts) => rooms.join(await openLink(node, url), opts);
+export const joinUrl = async (node, device, url, opts) => joinByLink(node, device, await openLink(node, url), opts);
 const accountCache = new Map();
 function accountOf(auth) {
   // The root CACAO names the account; the node reads it from the delegation it already holds.

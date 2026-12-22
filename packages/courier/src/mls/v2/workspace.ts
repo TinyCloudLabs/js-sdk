@@ -7,8 +7,8 @@ import type {CreatedInvite, InviteInfo, Member, Post, Snapshot, Vault} from '../
 import {device as newDevice, type Device} from '../mls.js'
 import type {HooksLike} from '../ports.js'
 import {canonicalAccount, delegate, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
-import {legacyVaultMessage} from './cutover.js'
-import {inviteAccess, inviteIdOfLink, parseInviteLink, parseRecipient, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
+import {legacyVaultMessage, loadInvite, saveInvite, upgradeVault, type HeldTicket, type SavedInvite, type SavedLink} from './cutover.js'
+import {inviteAccess, parseRecipient, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
 import {openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
 import {NodeError} from './node.js'
 import {revocationKey,signTombstone} from './revocation.js'
@@ -50,8 +50,8 @@ export interface Rooms{
   /** Read every room. A room that cannot be read does not stop the others; see `problems`. */
   refresh():Promise<void>
   createRoom(name:string):Promise<string>
-  /** Join from an invite link. Nobody else needs to be online. Returns the room id. */
-  join(url:string,opts?:{recipient?:RecipientProof}):Promise<{room:string;name:string;already:boolean}>
+  /** Join from the invite a link opens (`resolveInviteLink`). Nobody else needs to be online. Returns the room id. */
+  join(invite:InviteLink,opts?:{recipient?:RecipientProof}):Promise<{room:string;name:string;already:boolean}>
   invite(room:string,opts?:{mode?:InviteMode;recipient?:string;role?:'human'|'agent';baseUrl?:string}):Promise<CreatedInvite>
   invites(room?:string):Promise<InviteInfo[]>
   inviteOff(inviteId:string):Promise<void>
@@ -59,6 +59,8 @@ export interface Rooms{
   send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<Post>
   /** Messages that ask for this agent's attention since the last call. */
   takeWakes():Promise<Post[]>
+  /** Lines to show the person about invites that needed attention, since the last call. */
+  takeNotices():Promise<string[]>
   /** Where to listen for changes. */
   listen():Promise<SseTarget[]>
   /** Room id -> why it could not be read last time. */
@@ -72,8 +74,8 @@ interface StoredRoom{
   name:string
   roster:RoomRosterEntry[]
   client:StoredClient
-  /** The link this device joined with, to join again after losing its place. */
-  url?:string
+  /** The invite this device joined with, to join again after losing its place. */
+  invite?:SavedInvite
   /** Root of the approval the guests' tickets were cut from. */
   ticketRoot?:string
   /** Guest devices that confirmed they hold a ticket of their own, cut from the approval and not from an invite. */
@@ -81,10 +83,18 @@ interface StoredRoom{
   /** The own ticket given to each guest device, to end it when that device is removed. */
   issued?:Record<string,string>
   /** Invites turned off whose ticket the node still accepts: the guests who joined before, until each holds its own. */
-  holding?:Record<string,{ticket:CapabilityProof;guests:string[]}>
+  holding?:Record<string,HeldTicket>
   removed?:true
 }
-interface State{v:5;device:Device;rooms:Record<string,StoredRoom>;links:Record<string,string>;messages:Post[];wakes:Post[];woken:string[]}
+interface State{
+  v:6;device:Device;rooms:Record<string,StoredRoom>
+  /** Invites this device made that are not turned off. */
+  links:Record<string,SavedLink>
+  messages:Post[];wakes:Post[];woken:string[]
+  /** Invites whose saved link could not be carried over from an older Courier, until each is turned off. */
+  unread?:string[]
+  notices?:string[]
+}
 interface Entry extends Omit<StoredRoom,'client'>{client:RoomClient;dirty?:boolean}
 
 /** What members send each other inside a room. Every body names its sender. */
@@ -153,18 +163,30 @@ const freeze=({metaKey,revoked,...c}:RoomClient):StoredClient=>({...c,...(metaKe
 const thaw=({metaKey,revoked,...c}:StoredClient):RoomClient=>({...c,...(metaKey?{metaKey:base64urlnopad.decode(metaKey)}:{}),revoked:new Map(revoked)})
 
 async function loadState(vault:Vault,seed:Uint8Array|undefined):Promise<State>{
-  const raw=await vault.load()
-  if(raw===undefined)return {v:5,device:await newDevice(0,seed),rooms:{},links:{},messages:[],wakes:[],woken:[]}
+  let raw:string|undefined
+  try{raw=await vault.load()}
+  catch(e){
+    if(typeof (e as {code?:unknown})?.code==='string'&&['AgentError','CourierError'].includes((e as Error).name))throw e
+    throw new CourierError('vault-unavailable',"Couldn't open the saved rooms. Try again in a moment.",{cause:e})
+  }
+  if(raw===undefined)return {v:6,device:await newDevice(0,seed),rooms:{},links:{},messages:[],wakes:[],woken:[]}
   let s:State
   try{s=JSON.parse(raw) as State}catch{throw new CourierError('vault-unreadable','The saved rooms could not be read.')}
   const old=legacyVaultMessage(s)
   if(old)throw new CourierError('old-vault',old)
-  if(s?.v!==5||!isObj(s.device)||!isObj(s.rooms))throw new CourierError('vault-unreadable','The saved rooms could not be read.')
+  const upgrade=(s as {v?:unknown}|null)?.v===5
+  if((s?.v!==6&&!upgrade)||!isObj(s.device)||!isObj(s.rooms))throw new CourierError('vault-unreadable','The saved rooms could not be read.')
   if(seed){
     const mine=await newDevice(0,seed)
     if(mine.id!==s.device.id)throw new CourierError('wrong-key','The saved rooms belong to a different key.')
   }
-  return s
+  if(!upgrade)return s
+  // Once, and all of it or nothing: the new shape is complete before it replaces the saved one in a single write.
+  try{
+    const next=await upgradeVault(s as unknown as Record<string,unknown>)
+    await vault.save(JSON.stringify(next))
+    return next as unknown as State
+  }catch(e){throw new CourierError('vault-upgrade',"Couldn't finish updating your invites. Try again in a moment.",{cause:e})}
 }
 
 export async function openRooms(o:RoomsOptions):Promise<Rooms>{
@@ -320,11 +342,12 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})
     await receive(r,got)
   }
+  const lost=():never=>{throw new CourierError('no-invite','This device lost its place in the room. Ask the person who invited you for a new link.')}
   async function rejoin(r:Entry){
     const c=r.client,node=await nodeOf(r)
     const next=r.via==='account'
       ?await client.joinAsDevice(node,s.device,{account:r.account,room:c.room,...(c.metaKey?{metaKey:c.metaKey}:{}),proof:c.proof,...(c.postAs?{postAs:c.postAs}:{}),...recipients,resync:true})
-      :await client.joinByLink(node,s.device,r.url!,{...recipients,resync:true})
+      :await client.joinByLink(node,s.device,r.invite?loadInvite(r.invite):lost(),{...recipients,resync:true})
     if(r.via==='invite')next.proof=c.proof
     r.client=next
   }
@@ -369,7 +392,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       const late=(r.client.invited[inviteId]??[]).filter(d=>d!==me&&r.client.state.members.includes(d)&&!h.guests.includes(d))
       if(late.length)await client.remove(node,r.client,late,recipients)
       if(h.guests.every(d=>!r.client.state.members.includes(d)||done.has(d))){
-        await client.revokeTicket(node,r.client,h.ticket)
+        await client.revokeTicket(node,r.client,h.cid)
         delete r.holding![inviteId]
       }
     }
@@ -399,7 +422,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       // This device may still have its place in the room from before its rooms were lost: take it over.
       c=await join(true).catch(()=>{throw e})
     }
-    const e:Entry={account:r.account,spaceId:r.spaceId,host:r.host,via:r.via,...(r.url?{url:r.url}:{}),name:r.name??NAMELESS,roster:[],client:c,...(r.via==='account'&&root?{ticketRoot:root}:{})}
+    const e:Entry={account:r.account,spaceId:r.spaceId,host:r.host,via:r.via,...(r.invite?{invite:r.invite}:{}),name:r.name??NAMELESS,roster:[],client:c,...(r.via==='account'&&root?{ticketRoot:root}:{})}
     rooms.set(id,e)
     await save()
     if(c.metaKey)try{const d=await client.details(await nodeOf(e),{account:e.account,room:id,metaKey:c.metaKey});e.name=d.name;adopt(e,d.roster)}catch{/* the key arrives with the next message */}
@@ -414,6 +437,26 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     const node=(await connection({...a,account:account!,via:'account'},a.proof,id)).node
     return enter(id,{account:account!,spaceId:a.spaceId,host:a.host,via:'account'},resync=>
       client.joinAsDevice(node,s.device,{account:account!,room:id,...(metaKey?{metaKey}:{}),proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),...recipients,...(resync?{resync:true}:{})}))
+  }
+  /** Turn off the invites whose saved link could not be carried over, and say which ones. Those out of reach wait. */
+  async function settleUnread(){
+    const wait:string[]=[]
+    for(const id of s.unread!){
+      let found:string|undefined, all=true
+      for(const r of rooms.values()){
+        if(r.removed||r.via!=='account'||found)continue
+        try{
+          const node=await nodeOf(r)
+          const i=(await client.listInvites(node,r.client)).find(x=>x.policy.inviteId===id)
+          if(!i)continue
+          await client.inviteOff(node,r.client,id,undefined,recipients)
+          found=`An invite for ${i.policy.recipient?.value??'anyone with the link'} in "${r.name}" could not be carried over from an older Courier, so it was turned off. Create a new one if it is still needed.`
+        }catch{all=false}
+      }
+      if(found||all)(s.notices??=[]).push(found??`The invite ${id} could not be carried over from an older Courier and is in none of your rooms. Create a new one if it is still needed.`)
+      else wait.push(id)
+    }
+    if(wait.length)s.unread=wait;else delete s.unread
   }
   async function discover(){
     const node=(await connection({...session!,account:account!,via:'account'},session!.proof,'')).node
@@ -442,6 +485,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false;changed=true}
       }
       if(o.allRooms&&session)try{changed=await discover()||changed}catch(e){connected=false;problems['']=trouble(e)}
+      if(s.unread?.length){await settleUnread();changed=true}
       if(changed)await save()
       if(changed||was!==connected)emit()
     }),
@@ -456,8 +500,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       await save();emit()
       return id
     }),
-    join:(url,opts={})=>run(async()=>{
-      const link:InviteLink=parseInviteLink(url)
+    join:(link,opts={})=>run(async()=>{
       const known=rooms.get(link.room)
       if(known&&!known.removed){
         if(!known.client.metaKey){await useKey(known,b64(link.metaKey));await save();emit()}
@@ -469,7 +512,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         const scope={account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const}
         connections.delete(link.room)
         const node=(await connection(scope,await ticketForGuest(link,me),link.room)).node
-        e=await enter(link.room,{...scope,url},resync=>client.joinByLink(node,s.device,url,{...opts,...recipients,...(resync?{resync:true}:{})}))
+        e=await enter(link.room,{...scope,invite:saveInvite(link)},resync=>client.joinByLink(node,s.device,link,{...opts,...recipients,...(resync?{resync:true}:{})}))
       }
       delete problems[link.room]
       emit()
@@ -480,11 +523,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       if(r.via!=='account')throw new CourierError('not-allowed','Only the people who manage this room can invite to it.')
       const recipient=opts.recipient!==undefined?parseRecipient(opts.recipient):undefined
       const mode=opts.mode??(recipient?'person':'anyone')
-      const made=await client.invite(await nodeOf(r),r.client,s.device,{spaceId:r.spaceId,host:r.host,mode,...(recipient?{recipient}:{}),...(opts.role?{role:opts.role}:{}),...(opts.baseUrl?{origin:opts.baseUrl}:{})})
-      s.links[made.inviteId]=made.url
-      await save()
-      const entryOf=(await client.listInvites(await nodeOf(r),r.client)).find(i=>i.policy.inviteId===made.inviteId)
-      return {inviteId:made.inviteId,url:made.url,mode,...(recipient?{recipient:recipient.value}:{}),...(entryOf?{expiresAt:new Date(entryOf.policy.expiresAt).toISOString()}:{})}
+      const node=await nodeOf(r)
+      const made=await client.invite(node,r.client,s.device,{spaceId:r.spaceId,host:r.host,mode,...(recipient?{recipient}:{}),...(opts.role?{role:opts.role}:{}),...(opts.baseUrl?{origin:opts.baseUrl}:{})})
+      s.links[made.inviteId]={url:made.url,ticketCid:(await lastLink(made.link.inviteTicket)).cid}
+      try{await save()}catch(e){delete s.links[made.inviteId];await client.abandonInvite(node,r.client,made.inviteId);throw e}
+      return {inviteId:made.inviteId,url:made.url,mode,...(recipient?{recipient:recipient.value}:{}),expiresAt:new Date(made.expiresAt).toISOString()}
     }),
     invites:room=>run(async()=>{
       const out:InviteInfo[]=[]
@@ -503,16 +546,17 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         const node=await nodeOf(r)
         if(!(await client.listInvites(node,r.client)).some(i=>i.policy.inviteId===id))continue
         await read(r)
-        const link=s.links[id]
-        const ticket=link?parseInviteLink(link).inviteTicket:undefined
+        const cid=s.links[id]?.ticketCid
         const guests=(r.client.invited[id]??[]).filter(d=>d!==me&&r.client.state.members.includes(d))
         const waiting=guests.filter(d=>!(r.upgraded??[]).includes(d))
-        if(ticket&&waiting.length){
-          // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
-          await client.inviteOff(node,r.client,id,undefined,recipients)
-          ;(r.holding??={})[id]={ticket,guests}
-          await settleGuests(r)
-        }else await client.inviteOff(node,r.client,id,ticket,recipients)
+        try{
+          if(cid&&waiting.length){
+            // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
+            ;(r.holding??={})[id]={cid,guests}
+            await client.inviteOff(node,r.client,id,undefined,recipients)
+            await settleGuests(r)
+          }else await client.inviteOff(node,r.client,id,cid,recipients)
+        }catch(e){await save().catch(()=>{});throw e}
         delete s.links[id]
         await save();return
       }
@@ -537,20 +581,23 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       }
       r.upgraded=(r.upgraded??[]).filter(d=>!devices.includes(d))
       const left=new Set(r.client.state.members)
+      let failed:{error:unknown}|undefined
       for(const [inviteId,ids] of Object.entries(r.client.invited)){
         if(!ids.some(d=>devices.includes(d)))continue
         const stays=ids.filter(d=>left.has(d)&&d!==me)
-        const link=s.links[inviteId]
-        if(!link)continue
-        const ticket=parseInviteLink(link).inviteTicket
-        await client.inviteOff(node,r.client,inviteId,undefined,recipients)
-        if(stays.some(d=>!(r.upgraded??[]).includes(d)))(r.holding??={})[inviteId]={ticket,guests:stays}
-        else await client.revokeTicket(node,r.client,ticket)
-        delete s.links[inviteId]
+        const cid=s.links[inviteId]?.ticketCid
+        const wait=stays.some(d=>!(r.upgraded??[]).includes(d))
+        // One invite that cannot be ended now does not keep the others open. Its link stays saved, to turn it off again.
+        if(cid&&wait)(r.holding??={})[inviteId]={cid,guests:stays}
+        try{
+          await client.inviteOff(node,r.client,inviteId,wait?undefined:cid,recipients)
+          delete s.links[inviteId]
+        }catch(error){failed??={error}}
       }
       await settleGuests(r)
       if(management(r))await saveNames(r)
       await save();emit()
+      if(failed)throw failed.error
     }),
     send:(room,text,mentions=[],replyTo,task,a2a)=>run(async()=>{
       const r=entry(room)
@@ -572,6 +619,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     takeWakes:()=>run(async()=>{
       const out=s.wakes
       if(out.length){s.wakes=[];await save()}
+      return out
+    }),
+    takeNotices:()=>run(async()=>{
+      const out=s.notices??[]
+      if(out.length){delete s.notices;await save()}
       return out
     }),
     listen:()=>run(async()=>{

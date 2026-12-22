@@ -4,6 +4,7 @@ import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
 import {canonicalAccount, didKeyOf, ed25519KeyOfDid, validRoomId, verifyCapabilityProof, type CapabilityProof} from './capability.js'
+import {gcmOpen, gcmSeal} from './seal.js'
 
 const enc=new TextEncoder()
 const dec=new TextDecoder('utf-8',{fatal:true})
@@ -37,21 +38,20 @@ export async function verifyRoomMeta(raw:unknown,account:string,room:string):Pro
   await verifyCapabilityProof(m.proof,{account:m.account,room,ability:'room.create',holder:m.createdBy,at:m.at})
   return m
 }
+const metaAad=(room:string)=>enc.encode(`xyz.tinycloud.courier/mls/v2/meta-enc\n${room}`)
 async function aesKey(metaKey:Uint8Array){
   if(metaKey.length!==32)fail('metaKey must be 32 bytes')
   return crypto.subtle.importKey('raw',metaKey as BufferSource,'AES-GCM',false,['encrypt','decrypt'])
 }
 export async function sealDetails(metaKey:Uint8Array,d:RoomDetails):Promise<SealedDetails>{
-  const iv=crypto.getRandomValues(new Uint8Array(12))
-  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(`xyz.tinycloud.courier/mls/v2/meta-enc\n${d.room}`)},await aesKey(metaKey),enc.encode(JSON.stringify(d))))
-  return {v:2,room:d.room,iv:base64urlnopad.encode(iv),ct:base64urlnopad.encode(ct)}
+  return {v:2,room:d.room,...await gcmSeal(await aesKey(metaKey),enc.encode(JSON.stringify(d)),metaAad(d.room))}
 }
 export async function openDetails(metaKey:Uint8Array,s:SealedDetails,room:string):Promise<RoomDetails>{
   if(!s||s.v!==2||s.room!==room)fail('malformed sealed room details')
-  let pt:ArrayBuffer
-  try{pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:base64urlnopad.decode(s.iv) as BufferSource,additionalData:enc.encode(`xyz.tinycloud.courier/mls/v2/meta-enc\n${room}`)},await aesKey(metaKey),base64urlnopad.decode(s.ct) as BufferSource)}
+  let pt:Uint8Array
+  try{pt=await gcmOpen(await aesKey(metaKey),s,metaAad(room))}
   catch{return fail('room details do not open with this key')}
-  const d=JSON.parse(dec.decode(new Uint8Array(pt))) as RoomDetails
+  const d=JSON.parse(dec.decode(pt)) as RoomDetails
   if(d?.v!==2||d.room!==room||typeof d.name!=='string'||!Array.isArray(d.roster))fail('malformed room details')
   return d
 }
