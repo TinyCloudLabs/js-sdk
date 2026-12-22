@@ -105,10 +105,16 @@ describe("the derived line for TinyChat's bot-history key", () => {
     for (const wording of NETWORK_WIDE_WORDING) expect(text).not.toContain(wording);
   });
 
-  test("an unasked lifetime is the secret-key default, and a longer one is capped as the node caps it", () => {
-    expect(lines(render({ additional: [botHistory] }))[0]).toEndWith("(only this key), for up to 1 hour.");
-    expect(lines(render({ additional: [botHistory], expiryMs: 30 * DAY_MS }))[0]).toEndWith("for up to 7 days.");
+  test("uses the session lifetime by default, allows longer explicit expiries, and keeps secret keys capped", () => {
+    expect(lines(render({ additional: [botHistory] }))[0]).toEndWith("(only this key), for up to 7 days.");
+    expect(lines(render({ additional: [botHistory], expiryMs: 30 * DAY_MS }))[0]).toEndWith("for up to 30 days.");
+    expect(lines(render({ additional: [botHistory], expiryMs: 90 * DAY_MS }))[0]).toEndWith("for up to 90 days.");
     expect(lines(render({ additional: [botHistory], expiryMs: 59 * 60_000 }))[0]).toEndWith("for up to 59 minutes.");
+    const realSecret: PermissionEntry = { service: "tinycloud.encryption", path: `${NETWORK}/secrets/api_key`, actions: ["decrypt"] };
+    expect(lines(render({ additional: [realSecret] }))[0]).toEndWith("(only this key), for up to 1 hour.");
+    expect(lines(render({ additional: [realSecret], expiryMs: 30 * DAY_MS }))[0]).toEndWith("for up to 7 days.");
+    const scopedSecret: PermissionEntry = { service: "tinycloud.encryption", path: `${NETWORK}/secrets/scoped/other-scope/api_key`, actions: ["decrypt"] };
+    expect(lines(render({ additional: [scopedSecret], expiryMs: 30 * DAY_MS }))[0]).toEndWith("for up to 7 days.");
   });
 
   test("the lifetimes it states are the node's", () => {
@@ -276,7 +282,19 @@ describe("the stated lifetime is the node's, and the longer one on any doubt", (
   const encryption = (path: string, actions = ["decrypt"]): PermissionEntry => ({ service: "tinycloud.encryption", path, actions });
   const cases: Array<[string, PermissionEntry[]]> = [
     ["the bot-history key", [botHistory]],
+    ["the bot-history key decrypt only", [encryption(KEY, ["decrypt"])]],
+    ["the bot-history key create only", [encryption(KEY, ["key.create"])]],
+    ["the bot-history key with qualified actions", [encryption(KEY, ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"])]],
     ["the bot-history key with a lower-case owner", [encryption(KEY.replace(OWNER, OWNER.toLowerCase()), ["decrypt", "key.create"])]],
+    ["the bot-history key with a disallowed action", [encryption(KEY, ["decrypt", "key.delete"])]],
+    ["the bot-history key with key.delete", [encryption(KEY, ["key.delete"])]],
+    ["the bot-history key with wildcard action", [encryption(KEY, ["*"])]],
+    ["the bot-history key with no actions", [encryption(KEY, [])]],
+    ["the bot-history RLO spoof", [encryption(`${NETWORK}/secrets/scoped/tinychat-bot-history/\u202Eyrotsih-tob`)]],
+    ["the bot-history prefix", [encryption(`${NETWORK}/secrets/scoped/tinychat-bot-history/`)]],
+    ["a sibling under bot-history scope", [encryption(`${NETWORK}/secrets/scoped/tinychat-bot-history/other`)]],
+    ["unscoped secrets/bot-history", [encryption(`${NETWORK}/secrets/bot-history`)]],
+    ["the bot-history key beside a real secret key", [botHistory, encryption(`${NETWORK}/secrets/api_key`)]],
     // node-sdk TinyCloudNode.runtimePermissions.test.ts:1552-1566
     ["a secret's key", [encryption(`${NETWORK}/secrets/api_key`)]],
     ["a secret's key beside a kv read", [
@@ -296,7 +314,7 @@ describe("the stated lifetime is the node's, and the longer one on any doubt", (
 
   for (const [name, entries] of cases) {
     test(`${name}: same as the node`, () => {
-      for (const expiry of [undefined, 59 * 60_000, 30 * DAY_MS]) {
+      for (const expiry of [undefined, 59 * 60_000, 30 * DAY_MS, 90 * DAY_MS]) {
         expect(grantLifetimeMs(entries, expiry)).toBe(nodeLifetime(entries, expiry));
       }
     });

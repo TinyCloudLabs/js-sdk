@@ -12,6 +12,7 @@ import { BrowserSessionStorage } from "../src/adapters/BrowserSessionStorage";
 import {
   isPanelGrant,
   rememberRuntimeGrants,
+  RESTORE_GRANT_BUDGET_MS,
   reuseRuntimeGrants,
   serializeRuntimeGrantMutation,
 } from "../src/modules/runtimeGrantPersistence";
@@ -417,6 +418,25 @@ describe("a failing storage or node never throws", () => {
         async () => undefined,
       ),
     ).resolves.toBeUndefined();
+  });
+
+  test("the restore wait budget is 12 seconds", () => {
+    expect(RESTORE_GRANT_BUDGET_MS).toBe(12_000);
+  });
+
+  test("stored grants activate concurrently instead of waiting in sequence", async () => {
+    const { backing, storage } = await signedIn();
+    await rememberRuntimeGrants(storage, ADDRESS, [grant("g1"), grant("g2")]);
+    const bothStarted = Promise.withResolvers<void>();
+    const started: string[] = [];
+
+    await reuseRuntimeGrants(reloaded(backing), ADDRESS, async (g) => {
+      started.push(g.cid);
+      if (started.length === 2) bothStarted.resolve();
+      await bothStarted.promise;
+    }, { budgetMs: 1_000 });
+
+    expect(started.sort()).toEqual(["g1", "g2"]);
   });
 
   test("the wait is bounded: a node that never answers does not hold the restore", async () => {

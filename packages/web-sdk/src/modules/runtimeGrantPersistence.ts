@@ -32,7 +32,7 @@ export function serializeRuntimeGrantMutation<T>(
 }
 
 /** Bound for the automatic post-restore grant reactivation wait. */
-export const RESTORE_GRANT_BUDGET_MS = 4_000;
+export const RESTORE_GRANT_BUDGET_MS = 12_000;
 
 interface Resource {
   readonly service: string;
@@ -157,14 +157,15 @@ export async function reuseRuntimeGrants(
   const work = (async () => {
     const grants = await serializeRuntimeGrantMutation(store, () => store.loadRuntimeGrants(address));
     const refused = new Set<string>();
-    for (const grant of grants) {
+    if (!isCurrent()) return;
+    await Promise.all(grants.map(async (grant) => {
       if (!isCurrent()) return;
       try {
         await use(grant);
       } catch (error) {
         if (refusesGrant(error)) refused.add(grant.cid);
       }
-    }
+    }));
     if (refused.size > 0 && isCurrent()) {
       await serializeRuntimeGrantMutation(store, async () => {
         const current = await store.loadRuntimeGrants(address);

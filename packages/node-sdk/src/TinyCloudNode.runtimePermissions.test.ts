@@ -1668,6 +1668,51 @@ test("a runtime grant on a secret's own key still ends with a shorter session", 
   expect(lastPrepareExpiryMs(node)).toBe(Math.floor(sessionEnd.getTime() / 1000) * 1000);
 });
 
+test("a runtime grant on the exact reserved bot-history key allows 30d and 90d while keeping non-exempt shapes capped", async () => {
+  const DAY_MS = 24 * 60 * 60_000;
+  const pkhNetwork = "urn:tinycloud:encryption:did:pkh:eip155:1:0x71C7656EC7ab88b098defB751B7401B5f6d8976F:default";
+  const botHistoryPath = `${pkhNetwork}/secrets/scoped/tinychat-bot-history/bot-history`;
+  for (const expiry of ["30d", 30 * DAY_MS, 90 * DAY_MS] as const) {
+    const expectedMs = typeof expiry === "string" ? 30 * DAY_MS : expiry;
+    const node = makeExpiryTestNode();
+    const before = Date.now();
+    const entry: PermissionEntry = {
+      service: "tinycloud.encryption",
+      path: botHistoryPath,
+      actions: ["decrypt", "key.create"],
+    };
+    let delegations: Array<{ expiry: Date }> = [];
+    await withActivatedDelegations(async () => {
+      delegations = await node.grantRuntimePermissions([entry], { expiry });
+    });
+    expectEveryExpiryNear(node, delegations, before + expectedMs);
+  }
+
+  for (const entries of [
+    (node: TinyCloudNode): PermissionEntry[] => [{
+      service: "tinycloud.encryption",
+      path: `${node.getDefaultEncryptionNetworkId()}/secrets/scoped/tinychat-bot-history/bot-history`,
+      actions: ["decrypt"],
+    }],
+    (node: TinyCloudNode): PermissionEntry[] => [
+      {
+        service: "tinycloud.encryption",
+        path: botHistoryPath,
+        actions: ["decrypt", "key.create"],
+      },
+      secretKeyEntry(node, "tinycloud.encryption/decrypt"),
+    ],
+  ]) {
+    const node = makeExpiryTestNode();
+    const before = Date.now();
+    let delegations: Array<{ expiry: Date }> = [];
+    await withActivatedDelegations(async () => {
+      delegations = await node.grantRuntimePermissions(entries(node), { expiry: "30d" });
+    });
+    expectEveryExpiryNear(node, delegations, before + SECRET_KEY_MAX_MS);
+  }
+});
+
   test("grants mixed KV and raw encryption permissions in one runtime delegation", async () => {
     const invoke = mock((session: any) => ({
       Authorization: session.delegationHeader.Authorization,
