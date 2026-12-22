@@ -888,6 +888,7 @@ export class Watcher {
     const [synced] = await Promise.all([syncPrefix(peerKv, prefix, priorSync, { trackLive: false }), listPaused ? this.syncPaused() : undefined]);
     if (synced.reset) this.prefixSync.delete(syncKey);
     if (synced.changesUnavailable) this.prefixSync.set(syncKey, { ...this.prefixSync.get(syncKey), changesUnavailable: true });
+    if (synced.more) this.dirtyPeers.add(peer.handle);
     const keys = synced.keys;
     const commitPeerCursor = () => {
       if (synced.mode === 'changes' && synced.nextCursor !== undefined && readerCurrent()) {
@@ -1147,6 +1148,7 @@ export class Watcher {
     const synced = await syncPrefix(selfKv, k.approvalsPrefix, this.prefixSync.get(syncKey), { trackLive: false });
     if (synced.reset) this.prefixSync.delete(syncKey);
     if (synced.changesUnavailable) this.prefixSync.set(syncKey, { changesUnavailable: true });
+    if (synced.more) this.approvalsDirty = true;
     const keys = synced.keys;
     const commitApprovalsCursor = () => {
       if (synced.mode === 'changes' && synced.nextCursor !== undefined) {
@@ -1655,13 +1657,6 @@ export class Watcher {
           synced = await list();
           recoveredTimeRefusal = true;
         }
-        if (synced.mode === 'changes' && synced.nextCursor !== undefined) {
-          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
-        } else if (synced.changesUnavailable) {
-          this.prefixSync.set(syncKey, { changesUnavailable: true });
-        } else if (synced.reset) {
-          this.prefixSync.delete(syncKey);
-        }
         const keys = synced.keys;
         const listed = new Set<string>();
         for (const key of keys) {
@@ -1697,6 +1692,13 @@ export class Watcher {
             this.state.paused = [...new Set([...this.state.paused.filter((key) => !resumed.includes(key)), ...added])].sort();
           });
           for (const key of resumed) this.deps.log('resumed', { thread: key, backlog: backlog[key] ?? 0 });
+        }
+        if (synced.mode === 'changes' && synced.nextCursor !== undefined) {
+          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
+        } else if (synced.changesUnavailable) {
+          this.prefixSync.set(syncKey, { changesUnavailable: true });
+        } else if (synced.reset) {
+          this.prefixSync.delete(syncKey);
         }
       } catch (error) {
         this.deps.log('sync-error', { source: 'paused', ...errInfo(error) });

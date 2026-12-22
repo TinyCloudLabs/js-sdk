@@ -249,18 +249,9 @@ function jsonResult<T>(r: ResultLike<KVResponse<unknown>>, key: string): { value
   return { value: value as T, etag };
 }
 
-/** Optional flags for `listAll`. */
-export interface ListAllOptions {
-  /** Request `x-tinycloud-list-entries: true` when supported by the SDK/node (metadata-rich listing). */
-  entries?: boolean;
-}
-
 /** Full listing under a prefix. TC-719: cursors don't advance on production — never rely on them. */
-export async function listAll(kv: KV, prefix: string, options?: ListAllOptions): Promise<string[]> {
-  const listOptions = options?.entries
-    ? ({ prefix, entries: true } as Parameters<KV['list']>[0])
-    : { prefix };
-  const r = (await readRetry(() => kv.list(listOptions))) as ResultLike<KVListResponse>;
+export async function listAll(kv: KV, prefix: string): Promise<string[]> {
+  const r = (await readRetry(() => kv.list({ prefix }))) as ResultLike<KVListResponse>;
   const data = unwrap(r, `list ${prefix}`);
   return data?.keys ?? [];
 }
@@ -293,6 +284,7 @@ export interface PrefixSyncResult {
   nextLive?: Set<string>;
   reset?: boolean;
   changesUnavailable?: boolean;
+  more?: boolean;
 }
 
 const REVOKED_SYNC_CODES = new Set(['AUTH_DELEGATION_REVOKED', 'AUTH_DELEGATION_ANCESTOR_REVOKED']);
@@ -328,7 +320,7 @@ function listFallbackResult(keys: string[], extra: { reset?: boolean; changesUna
 
 /**
  * Incrementally sync a prefix with cursor-based `kv.changes()` (`tinycloud.kv/sync`), falling back to
- * `listAll(kv, prefix, { entries: true })` when `changes()` is absent, unsupported, lacks `tinycloud.kv/sync`,
+ * `listAll(kv, prefix)` when `changes()` is absent, unsupported, lacks `tinycloud.kv/sync`,
  * or requires a reset (410). Never masks delegation revocation or invocation-time refusals.
  *
  * Callers commit `nextCursor` (and `nextLive` when `trackLive` is true) only after applying `keys`.
@@ -341,14 +333,14 @@ export async function syncPrefix(
 ): Promise<PrefixSyncResult> {
   const changesFn = (kv as KVWithChanges).changes;
   if (state?.changesUnavailable || typeof changesFn !== 'function') {
-    const keys = await listAll(kv, prefix, { entries: true });
+    const keys = await listAll(kv, prefix);
     return listFallbackResult(keys, { changesUnavailable: true });
   }
 
   let cursor = state?.cursor;
   const live = options.trackLive && cursor !== undefined && state?.live ? new Set(state.live) : options.trackLive ? new Set<string>() : undefined;
   const changed = new Set<string>();
-  const deleted = new Set<string>();
+  let more = false;
 
   for (let page = 0; page < MAX_CHANGES_PAGES; page++) {
     let r: ResultLike<KVChangesPage>;
@@ -360,11 +352,11 @@ export async function syncPrefix(
       }));
     } catch (error) {
       if (isChangesResetError(error)) {
-        const keys = await listAll(kv, prefix, { entries: true });
+        const keys = await listAll(kv, prefix);
         return listFallbackResult(keys, { reset: true });
       }
       if (isChangesUnavailableError(error)) {
-        const keys = await listAll(kv, prefix, { entries: true });
+        const keys = await listAll(kv, prefix);
         return listFallbackResult(keys, { changesUnavailable: true });
       }
       throw error;
@@ -372,11 +364,11 @@ export async function syncPrefix(
 
     if (r && typeof r === 'object' && r.ok === false) {
       if (isChangesResetError(r.error)) {
-        const keys = await listAll(kv, prefix, { entries: true });
+        const keys = await listAll(kv, prefix);
         return listFallbackResult(keys, { reset: true });
       }
       if (isChangesUnavailableError(r.error)) {
-        const keys = await listAll(kv, prefix, { entries: true });
+        const keys = await listAll(kv, prefix);
         return listFallbackResult(keys, { changesUnavailable: true });
       }
       unwrap(r, `changes ${prefix}`);
@@ -384,7 +376,7 @@ export async function syncPrefix(
 
     const data = unwrap(r, `changes ${prefix}`);
     if (!data || !Array.isArray(data.changes) || typeof data.cursor !== 'string' || typeof data.more !== 'boolean') {
-      const keys = await listAll(kv, prefix, { entries: true });
+      const keys = await listAll(kv, prefix);
       return listFallbackResult(keys, { changesUnavailable: true });
     }
 
@@ -393,17 +385,24 @@ export async function syncPrefix(
       if (change.deleted) {
         live?.delete(change.key);
         changed.delete(change.key);
-        deleted.add(change.key);
       } else {
         live?.add(change.key);
-        deleted.delete(change.key);
         changed.add(change.key);
       }
     }
 
     const previousCursor = cursor;
     cursor = data.cursor;
-    if (!data.more || (data.changes.length === 0 && cursor === previousCursor)) break;
+    more = data.more;
+    if (!data.more || (data.changes.length === 0 && cursor === previousCursor)) {
+      more = false;
+      break;
+    }
+  }
+
+  if (more && options.trackLive) {
+    const keys = await listAll(kv, prefix);
+    return listFallbackResult(keys, { reset: true });
   }
 
   return {
@@ -411,6 +410,7 @@ export async function syncPrefix(
     mode: 'changes',
     nextCursor: cursor,
     ...(live ? { nextLive: live } : {}),
+    ...(more ? { more: true } : {}),
   };
 }
 

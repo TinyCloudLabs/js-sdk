@@ -38,7 +38,7 @@ function isNotFoundError(error) {
   return fieldOf(error, "code") === "KV_NOT_FOUND" || httpStatuses(error).includes(404);
 }
 function isTransientError(error) {
-  if (httpStatuses(error).some((s) => s >= 500 && s <= 599))
+  if (httpStatuses(error).some((s) => s >= 500 && s <= 599 && s !== 501))
     return true;
   const code3 = fieldOf(error, "code");
   const causeCode = fieldOf(fieldOf(error, "cause"), "code");
@@ -72,7 +72,7 @@ function unwrap(r, what) {
   return r;
 }
 function isAuthorizationRefusal(error) {
-  return httpStatuses(error).some((status2) => status2 === 401 || status2 === 403) || ["AUTH_UNAUTHORIZED", "AUTH_FORBIDDEN", "PERMISSION_DENIED"].includes(String(fieldOf(error, "code")));
+  return httpStatuses(error).some((status2) => status2 === 401 || status2 === 403) || ["AUTH_UNAUTHORIZED", "AUTH_FORBIDDEN", "PERMISSION_DENIED", "AUTH_DELEGATION_REVOKED", "AUTH_DELEGATION_ANCESTOR_REVOKED"].includes(String(fieldOf(error, "code")));
 }
 var CourierError, EXIT_PENDING, CourierPending, TRANSIENT_CODES;
 var init_errors = __esm({
@@ -19144,9 +19144,8 @@ function jsonResult(r, key) {
   const etag = typeof headers?.etag === "string" ? headers.etag : null;
   return { value: value2, etag };
 }
-async function listAll(kv2, prefix, options) {
-  const listOptions = options?.entries ? { prefix, entries: true } : { prefix };
-  const r = await readRetry(() => kv2.list(listOptions));
+async function listAll(kv2, prefix) {
+  const r = await readRetry(() => kv2.list({ prefix }));
   const data = unwrap(r, `list ${prefix}`);
   return data?.keys ?? [];
 }
@@ -19183,13 +19182,13 @@ function listFallbackResult(keys2, extra) {
 async function syncPrefix(kv2, prefix, state, options = {}) {
   const changesFn = kv2.changes;
   if (state?.changesUnavailable || typeof changesFn !== "function") {
-    const keys2 = await listAll(kv2, prefix, { entries: true });
+    const keys2 = await listAll(kv2, prefix);
     return listFallbackResult(keys2, { changesUnavailable: true });
   }
   let cursor = state?.cursor;
   const live = options.trackLive && cursor !== void 0 && state?.live ? new Set(state.live) : options.trackLive ? /* @__PURE__ */ new Set() : void 0;
   const changed = /* @__PURE__ */ new Set();
-  const deleted = /* @__PURE__ */ new Set();
+  let more = false;
   for (let page = 0; page < MAX_CHANGES_PAGES; page++) {
     let r;
     try {
@@ -19200,29 +19199,29 @@ async function syncPrefix(kv2, prefix, state, options = {}) {
       }));
     } catch (error) {
       if (isChangesResetError(error)) {
-        const keys2 = await listAll(kv2, prefix, { entries: true });
+        const keys2 = await listAll(kv2, prefix);
         return listFallbackResult(keys2, { reset: true });
       }
       if (isChangesUnavailableError(error)) {
-        const keys2 = await listAll(kv2, prefix, { entries: true });
+        const keys2 = await listAll(kv2, prefix);
         return listFallbackResult(keys2, { changesUnavailable: true });
       }
       throw error;
     }
     if (r && typeof r === "object" && r.ok === false) {
       if (isChangesResetError(r.error)) {
-        const keys2 = await listAll(kv2, prefix, { entries: true });
+        const keys2 = await listAll(kv2, prefix);
         return listFallbackResult(keys2, { reset: true });
       }
       if (isChangesUnavailableError(r.error)) {
-        const keys2 = await listAll(kv2, prefix, { entries: true });
+        const keys2 = await listAll(kv2, prefix);
         return listFallbackResult(keys2, { changesUnavailable: true });
       }
       unwrap(r, `changes ${prefix}`);
     }
     const data = unwrap(r, `changes ${prefix}`);
     if (!data || !Array.isArray(data.changes) || typeof data.cursor !== "string" || typeof data.more !== "boolean") {
-      const keys2 = await listAll(kv2, prefix, { entries: true });
+      const keys2 = await listAll(kv2, prefix);
       return listFallbackResult(keys2, { changesUnavailable: true });
     }
     for (const change of data.changes) {
@@ -19231,23 +19230,29 @@ async function syncPrefix(kv2, prefix, state, options = {}) {
       if (change.deleted) {
         live?.delete(change.key);
         changed.delete(change.key);
-        deleted.add(change.key);
       } else {
         live?.add(change.key);
-        deleted.delete(change.key);
         changed.add(change.key);
       }
     }
     const previousCursor = cursor;
     cursor = data.cursor;
-    if (!data.more || data.changes.length === 0 && cursor === previousCursor)
+    more = data.more;
+    if (!data.more || data.changes.length === 0 && cursor === previousCursor) {
+      more = false;
       break;
+    }
+  }
+  if (more && options.trackLive) {
+    const keys2 = await listAll(kv2, prefix);
+    return listFallbackResult(keys2, { reset: true });
   }
   return {
     keys: live ? [...live] : [...changed],
     mode: "changes",
     nextCursor: cursor,
-    ...live ? { nextLive: live } : {}
+    ...live ? { nextLive: live } : {},
+    ...more ? { more: true } : {}
   };
 }
 async function del(kv2, key) {
@@ -40812,6 +40817,8 @@ var Watcher = class {
       this.prefixSync.delete(syncKey);
     if (synced.changesUnavailable)
       this.prefixSync.set(syncKey, { ...this.prefixSync.get(syncKey), changesUnavailable: true });
+    if (synced.more)
+      this.dirtyPeers.add(peer.handle);
     const keys2 = synced.keys;
     const commitPeerCursor = () => {
       if (synced.mode === "changes" && synced.nextCursor !== void 0 && readerCurrent()) {
@@ -41111,6 +41118,8 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
       this.prefixSync.delete(syncKey);
     if (synced.changesUnavailable)
       this.prefixSync.set(syncKey, { changesUnavailable: true });
+    if (synced.more)
+      this.approvalsDirty = true;
     const keys2 = synced.keys;
     const commitApprovalsCursor = () => {
       if (synced.mode === "changes" && synced.nextCursor !== void 0) {
@@ -41686,13 +41695,6 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
           synced = await list();
           recoveredTimeRefusal = true;
         }
-        if (synced.mode === "changes" && synced.nextCursor !== void 0) {
-          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
-        } else if (synced.changesUnavailable) {
-          this.prefixSync.set(syncKey, { changesUnavailable: true });
-        } else if (synced.reset) {
-          this.prefixSync.delete(syncKey);
-        }
         const keys2 = synced.keys;
         const listed = /* @__PURE__ */ new Set();
         for (const key of keys2) {
@@ -41735,6 +41737,13 @@ ${key}`, { etag: got.etag, terminal: Boolean(state && TERMINAL_TASK_STATES.has(s
           });
           for (const key of resumed)
             this.deps.log("resumed", { thread: key, backlog: backlog[key] ?? 0 });
+        }
+        if (synced.mode === "changes" && synced.nextCursor !== void 0) {
+          this.prefixSync.set(syncKey, { cursor: synced.nextCursor, live: synced.nextLive });
+        } else if (synced.changesUnavailable) {
+          this.prefixSync.set(syncKey, { changesUnavailable: true });
+        } else if (synced.reset) {
+          this.prefixSync.delete(syncKey);
         }
       } catch (error) {
         this.deps.log("sync-error", { source: "paused", ...errInfo(error) });

@@ -498,6 +498,7 @@ export {
   type KVListOptions,
   type KVDeleteOptions,
   type KVHeadOptions,
+  type KVBatchHeadOptions,
   type KVCreateSignedReadUrlOptions,
   type KVResponse,
   type KVBatchReadResponse,

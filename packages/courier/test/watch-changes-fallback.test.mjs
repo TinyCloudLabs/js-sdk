@@ -2,6 +2,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { ulid } from 'ulid';
 import { syncPrefix, listAll } from '../dist/store.js';
+import { isAuthorizationRefusal, isTransientError } from '../dist/errors.js';
 import { Watcher } from '../dist/watch.js';
 import { buildMessage } from '../dist/a2a.js';
 import { k, PREFIX } from '../dist/keys.js';
@@ -97,13 +98,13 @@ function changesMemoryKv(name, counts) {
   return kv;
 }
 
-test('listAll passes entries: true when requested', async () => {
+test('listAll passes plain prefix without entries flag', async () => {
   const counts = {};
   const kv = changesMemoryKv('self', counts);
   kv.setRow('p/a', { ok: true });
-  const keys = await listAll(kv, 'p/', { entries: true });
+  const keys = await listAll(kv, 'p/');
   assert.deepEqual(keys, ['p/a']);
-  assert.deepEqual(kv.listOptions, [{ prefix: 'p/', entries: true }]);
+  assert.deepEqual(kv.listOptions, [{ prefix: 'p/' }]);
 });
 
 test('syncPrefix uses cursor-based changes() and tracks live set across deletes', async () => {
@@ -136,27 +137,27 @@ test('syncPrefix uses cursor-based changes() and tracks live set across deletes'
   assert.deepEqual(deltaOnly.keys, ['p/c']);
 });
 
-test('syncPrefix falls back to listAll with entries: true on unavailable/missing sync grant and 410 reset', async () => {
+test('syncPrefix falls back to plain listAll on unavailable/missing sync grant and 410 reset', async () => {
   const counts = {};
   const kv = changesMemoryKv('peer', counts);
   kv.setRow('p/a', { v: 1 });
 
-  // 403 missing tinycloud.kv/sync -> falls back to list({ entries: true }) and marks unavailable
+  // 403 missing tinycloud.kv/sync -> falls back to plain list({ prefix }) and marks unavailable
   kv.changesError = { code: 'AUTH_UNAUTHORIZED', status: 403, message: 'missing tinycloud.kv/sync' };
   const unauth = await syncPrefix(kv, 'p/', undefined);
   assert.equal(unauth.mode, 'list');
   assert.equal(unauth.changesUnavailable, true);
   assert.deepEqual(unauth.keys, ['p/a']);
-  assert.deepEqual(kv.listOptions[0], { prefix: 'p/', entries: true });
+  assert.deepEqual(kv.listOptions[0], { prefix: 'p/' });
 
-  // 410 reset required -> clears cursor and performs cold list({ entries: true })
+  // 410 reset required -> clears cursor and performs cold plain list({ prefix })
   kv.changesError = { code: 'KV_SYNC_RESET_REQUIRED', status: 410, message: 'reset' };
   const reset = await syncPrefix(kv, 'p/', { cursor: 'stale-cursor' }, { trackLive: true });
   assert.equal(reset.mode, 'list');
   assert.equal(reset.reset, true);
   assert.equal(reset.changesUnavailable, undefined);
   assert.deepEqual(reset.keys, ['p/a']);
-  assert.deepEqual(kv.listOptions[1], { prefix: 'p/', entries: true });
+  assert.deepEqual(kv.listOptions[1], { prefix: 'p/' });
 
   // Revocation is never masked
   kv.changesError = { code: 'AUTH_DELEGATION_REVOKED', status: 401, message: 'delegation-revoked: cid' };
@@ -166,6 +167,133 @@ test('syncPrefix falls back to listAll with entries: true on unavailable/missing
   kv.changesError = { code: 'AUTH_UNAUTHORIZED', status: 403, message: 'missing sync' };
   kv.listError = { code: 'AUTH_UNAUTHORIZED', status: 403, message: 'revoked' };
   await assert.rejects(() => syncPrefix(kv, 'p/', undefined), /revoked/);
+
+  // 501 is not retried as a transient error
+  assert.equal(isTransientError({ status: 501 }), false);
+  assert.equal(isTransientError({ meta: { status: 501 } }), false);
+  assert.equal(isTransientError({ status: 503 }), true);
+});
+
+test('syncPrefix handles 101-page cap with reset fallback for trackLive and more flag otherwise', async () => {
+  const allKeys = Array.from({ length: 101 }, (_, i) => `p/${String(i).padStart(3, '0')}`);
+  let listCalls = 0;
+  let changeCalls = 0;
+  const kv = {
+    async list({ prefix }) {
+      listCalls++;
+      return { ok: true, data: { keys: allKeys.filter((key) => key.startsWith(prefix)) } };
+    },
+    async changes({ cursor }) {
+      changeCalls++;
+      const idx = cursor ? Number(cursor) : 0;
+      const key = allKeys[idx];
+      return {
+        ok: true,
+        data: {
+          changes: key ? [{ key, deleted: false }] : [],
+          more: idx + 1 < allKeys.length,
+          cursor: String(idx + 1),
+        },
+      };
+    },
+  };
+
+  // trackLive: true hits 100-page cap with more=true -> falls back to listAll with reset=true (no dropped keys)
+  const liveRes = await syncPrefix(kv, 'p/', undefined, { trackLive: true });
+  assert.equal(changeCalls, 100);
+  assert.equal(listCalls, 1);
+  assert.equal(liveRes.mode, 'list');
+  assert.equal(liveRes.reset, true);
+  assert.deepEqual(liveRes.keys, allKeys);
+
+  // trackLive: false hits 100-page cap with more=true -> returns more=true so caller drains page 101
+  changeCalls = 0;
+  listCalls = 0;
+  const deltaRes = await syncPrefix(kv, 'p/', undefined, { trackLive: false });
+  assert.equal(changeCalls, 100);
+  assert.equal(listCalls, 0);
+  assert.equal(deltaRes.mode, 'changes');
+  assert.equal(deltaRes.more, true);
+  assert.equal(deltaRes.nextCursor, '100');
+  assert.equal(deltaRes.keys.length, 100);
+
+  const tail = await syncPrefix(kv, 'p/', { cursor: deltaRes.nextCursor }, { trackLive: false });
+  assert.equal(tail.mode, 'changes');
+  assert.equal(tail.more, undefined);
+  assert.deepEqual(tail.keys, ['p/100']);
+});
+
+test('Watcher.sync treats both revocation codes from kv.changes() as authority refusals', async () => {
+  for (const code of ['AUTH_DELEGATION_REVOKED', 'AUTH_DELEGATION_ANCESTOR_REVOKED']) {
+    // Also prove isAuthorizationRefusal matches the code directly without HTTP status.
+    assert.equal(isAuthorizationRefusal({ code }), true);
+
+    const refusals = [];
+    const peer = {
+      handle: 'bob',
+      ownerDid: 'did:pkh:eip155:1:0x02',
+      courierDid: 'did:key:zbob',
+      spaceId: 'tinycloud:pkh:eip155:1:0x02:agents',
+      theirHandleForMe: 'alice',
+      inbound: { delegation: 'wire', cid: 'cid-bob', expiresAt: new Date(START + 30 * 86_400_000).toISOString() },
+      outbound: [],
+      status: 'paired',
+      pairedAt: new Date(START).toISOString(),
+    };
+    const peerKv = {
+      async list() { throw new Error('must not fall back to list on revocation'); },
+      async changes() {
+        return {
+          ok: false,
+          error: {
+            code,
+            message: `${code} for cid-bob`,
+            meta: { invocationProofCid: 'cid-bob' },
+          },
+        };
+      },
+    };
+    const selfKv = changesMemoryKv('self', {});
+    const watcher = new Watcher({
+      selfKv,
+      spaceId: 'tinycloud:pkh:eip155:1:0x01:agents',
+      loadPeers: () => [peer],
+      kvFor: async () => peerKv,
+      onAuthorityRefusal: async (target, cid, error) => {
+        refusals.push({ target, cid, code: error.code });
+      },
+      log() {},
+      now: () => START,
+    }, { debounceMs: 30_000, pollMs: POLL_MS, ticketSeconds: 25, wakeBudget: 12 });
+
+    await watcher.sync(peer, 'poll');
+    assert.deepEqual(refusals, [{ target: 'peer:bob', cid: 'cid-bob', code }]);
+  }
+});
+
+test('syncPaused commits prefixSync cursor only after mutate succeeds', async () => {
+  const counts = {};
+  const selfKv = changesMemoryKv('self', counts);
+  let mutateCalls = 0;
+  const watcher = new Watcher({
+    selfKv,
+    spaceId: 'tinycloud:pkh:eip155:1:0x01:agents',
+    loadPeers: () => [],
+    log() {},
+    now: () => START,
+  }, { debounceMs: 30_000, pollMs: POLL_MS, ticketSeconds: 25, wakeBudget: 12 });
+  const pauseKey = `${watcher.keys.pausedPrefix}bob/thread1.json`;
+  selfKv.setRow(pauseKey, { at: new Date(START).toISOString() });
+  watcher.mutate = async () => {
+    mutateCalls++;
+    if (mutateCalls === 1) throw new Error('disk full');
+  };
+
+  await watcher.syncPaused();
+  assert.equal(watcher.prefixSync.get(`paused:${watcher.keys.pausedPrefix}`), undefined, 'cursor not committed when mutate fails');
+  await watcher.syncPaused();
+  assert.equal(mutateCalls, 2);
+  assert.equal(watcher.prefixSync.get(`paused:${watcher.keys.pausedPrefix}`)?.cursor, '1', 'cursor committed after mutate succeeds');
 });
 
 test('Watcher polling fallback uses kv.changes() without full list sweeps, replays on failed read, and resets on 410', async () => {
@@ -254,14 +382,14 @@ test('Watcher polling fallback uses kv.changes() without full list sweeps, repla
     assert.ok(events.find((e) => e.event === 'delivered' && e.messageId === first.message.messageId), 'replayed from uncommitted cursor after failed read');
     assert.equal(counts['bob list'], undefined, 'still using changes(), not list()');
 
-    // 410 reset falls back to list({ entries: true }) and clears the stale cursor
+    // 410 reset falls back to plain list({ prefix }) and clears the stale cursor
     const second = makeMsg();
     peerKv.setRow(second.key, second.message);
     peerKv.changesError = { code: 'KV_SYNC_RESET_REQUIRED', status: 410, message: 'reset' };
     await advance(POLL_MS);
     assert.ok(events.find((e) => e.event === 'delivered' && e.messageId === second.message.messageId));
     assert.equal(counts['bob list'], 1);
-    assert.equal(peerKv.listOptions[0].entries, true);
+    assert.deepEqual(peerKv.listOptions[0], { prefix: peerKv.listOptions[0].prefix });
 
     // Pause marker added and deleted via changes() updates paused state properly
     const pauseKey = `${watcher.keys.pausedPrefix}bob/thread1.json`;

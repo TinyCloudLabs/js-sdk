@@ -6,6 +6,7 @@ import type {
   ServiceHeaders,
 } from "../types";
 import { KVService } from "./KVService";
+import { classifyInvocationRefusal, refusedInvocations } from "../invocationRefusal";
 
 function response(
   ok: boolean,
@@ -294,5 +295,81 @@ describe("KVService conditional If-None-Match (HTTP 304)", () => {
     expect(result.data.status).toBe(304);
     expect(result.data.etag).toBe('"blake3-single"');
     expect(result.data.results[0]?.key).toBe("only");
+  });
+
+  test("1-key batchGet hoists etag on 200 responses", async () => {
+    const service = new KVService({ prefix: "app" });
+    service.initialize(
+      createContext(async () =>
+        response(true, 200, { ok: true }, { etag: '"blake3-single-200"' })
+      )
+    );
+
+    const result = await service.batchGet<{ ok: boolean }>(["only"]);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.notModified).toBeUndefined();
+    expect(result.data.etag).toBe('"blake3-single-200"');
+    expect(result.data.results[0]?.result.ok).toBe(true);
+  });
+
+  test("get and batchRead reject unexpected 304 when ifNoneMatch was not sent", async () => {
+    const service = new KVService({ prefix: "app" });
+    service.initialize(
+      createContext(async () =>
+        response(false, 304, "unexpected", { etag: '"unexpected"' })
+      )
+    );
+
+    const single = await service.get("notes/a");
+    expect(single.ok).toBe(false);
+
+    const batch = await service.batchGet(["a", "b"]);
+    expect(batch.ok).toBe(false);
+  });
+
+  test("changes() preserves invocationProofCid metadata on revocation refusals", async () => {
+    const makeSigned = (cid: string) => {
+      const payload = btoa(
+        JSON.stringify({ prf: [cid], exp: Math.floor(Date.now() / 1000) + 600 })
+      )
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      return `Bearer hdr.${payload}.sig`;
+    };
+    const cases = [
+      {
+        body: "delegation-revoked: cid123",
+        code: "AUTH_DELEGATION_REVOKED",
+        cid: "cid123",
+      },
+      {
+        body: "delegation-ancestor-revoked: ancestor=anc456 invoked=cid789",
+        code: "AUTH_DELEGATION_ANCESTOR_REVOKED",
+        cid: "cid789",
+      },
+    ];
+
+    for (const tc of cases) {
+      const signed = makeSigned(tc.cid);
+      const ctx = createContext(async () => {
+        const resp = response(false, 401, tc.body);
+        const refusal = classifyInvocationRefusal(resp.status, signed);
+        if (refusal !== undefined) refusedInvocations.set(resp, refusal);
+        return resp;
+      });
+      ctx.invoke = () => ({ Authorization: signed });
+      const service = new KVService({});
+      service.initialize(ctx);
+
+      const res = await service.changes({ prefix: "xyz.tinycloud.courier/to/" });
+      expect(res.ok).toBe(false);
+      if (res.ok) continue;
+      expect(res.error.code).toBe(tc.code);
+      expect(res.error.meta?.status).toBe(401);
+      expect(res.error.meta?.invocationProofCid).toBe(tc.cid);
+    }
   });
 });

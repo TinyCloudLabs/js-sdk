@@ -576,7 +576,9 @@ export class KVService extends BaseService implements IKVService {
               status: result.data.status,
               ...(result.data.headers.etag === undefined ? {} : { etag: result.data.headers.etag }),
             }
-          : {}),
+          : action === KVAction.GET && result.ok && result.data.headers.etag !== undefined
+            ? { etag: result.data.headers.etag }
+            : {}),
       });
     }
     if (!this.context.invokeAny) {
@@ -638,7 +640,7 @@ export class KVService extends BaseService implements IKVService {
       );
 
       const batchEtag = response.headers.get("etag") ?? undefined;
-      if (response.status === 304) {
+      if (response.status === 304 && options?.ifNoneMatch !== undefined) {
         return ok({
           results: [],
           count: 0,
@@ -974,7 +976,7 @@ export class KVService extends BaseService implements IKVService {
       signal,
       Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined
     );
-    if (response.status === 304) {
+    if (response.status === 304 && options?.ifNoneMatch !== undefined) {
       return ok({
         data: undefined as T,
         notModified: true,
@@ -1704,7 +1706,12 @@ export class KVService extends BaseService implements IKVService {
     if (response.status === 401) {
       const revoked = revocationCodeOf(errorText);
       if (revoked !== undefined) {
-        return err(serviceError(revoked, `${context}: 401 - ${errorText}`, "kv", { meta }));
+        return err(serviceError(revoked, `${context}: 401 - ${errorText}`, "kv", {
+          meta: {
+            ...meta,
+            ...invocationRefusalMeta(refusedInvocations.get(response), errorText),
+          },
+        }));
       }
     }
     if (response.status === 401 || response.status === 403) {
