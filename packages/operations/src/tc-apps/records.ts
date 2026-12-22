@@ -102,8 +102,7 @@ export function recordWarnings(key: string, value: JsonObject, kind?: JsonObject
   const warnings: string[] = [];
   if (isObject(value.data)) for (const field of Object.keys(value.data)) {
     if (!/^[a-z0-9_]+$/.test(field)) warnings.push(`Field ${field} does not use lowercase letters, digits and underscores.`);
-    if (field !== "due" && field !== "done" && isObject(kind?.fields) && !Object.prototype.hasOwnProperty.call(kind.fields, field)) warnings.push(`Field ${field} is not in the kind's fields.`);
-    if ((field === "due" || field === "done") && (typeof value.data[field] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value.data[field] as string))) warnings.push(`${field} should be YYYY-MM-DD.`);
+    if (isObject(kind?.fields) && !Object.prototype.hasOwnProperty.call(kind.fields, field)) warnings.push(`Field ${field} is not in the kind's fields.`);
   }
   if (typeof value.at === "string") {
     if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value.at) || Number.isNaN(Date.parse(value.at))) warnings.push("at should be a date or a local date and time with UTC offset.");

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tinycloud",
-  "version": "0.1.0",
-  "description": "Manage your TinyCloud personal records, including todos, goals and workouts, with optional queries over a separately approved searchable copy.",
+  "version": "0.2.0",
+  "description": "Create, update and query personal records with your own fields, or work with existing records in installed TinyCloud apps.",
   "author": { "name": "TinyCloud, Inc.", "url": "https://tinycloud.xyz" },
   "homepage": "https://tinycloud.xyz",
   "repository": "https://github.com/TinyCloudLabs/js-sdk",
@@ -12,10 +12,10 @@
       "interface": {
         "displayName": "TinyCloud",
         "shortDescription": "Your personal records",
-        "longDescription": "Read and manage your own todos, goals, workouts and other personal records in TinyCloud. Sign in with OpenKey and approve personal-record access; optionally approve a separate searchable SQL copy for questions across your records. Context can save your requested timezone, and querying can refresh the derived copy. The hosted service and ChatGPT process the records needed for your requests. This plugin does not retrieve secrets, provide generic storage or database access, or grant arbitrary permissions. No CLI installation or credential pasting is required.",
+        "longDescription": "Track personal records such as guitar practice, workouts or tasks with your own fields. TinyCloud can use existing records, create new kinds and query an optional searchable copy. Context can save your timezone. For installed apps you can approve discovery of app notes, schema inspection, queries and changes to existing rows. Discovery can list key names across your applications space. Database permissions cover the whole named database, not just individual rows. Sign in with OpenKey and approve access yourself. TinyCloud and ChatGPT process data needed for your requests. Do not use this plugin for credentials, protected health information, government identifiers or payment card data.",
         "developerName": "TinyCloud, Inc.",
         "category": "Productivity",
-        "capabilities": ["Read personal records", "Create, update and delete personal records", "Query an optional derived copy"],
+        "capabilities": ["Create, read, update and delete custom records", "Query an optional searchable copy", "Discover installed apps and work with their records"],
         "websiteURL": "https://tinycloud.xyz",
         "supportURL": "https://tinycloud.xyz/support",
         "privacyPolicyURL": "https://tinycloud.xyz/privacy",
@@ -80,7 +80,7 @@
         "commerce_description": "This plugin does not sell products or process payments."
       },
       "publication": {
-        "release_notes": "0.1.0: first release. Read, create, update and delete your own TinyCloud personal records such as todos, goals and workouts, and run optional queries over a separately approved searchable copy. Sign in with OpenKey and approve each permission yourself."
+        "release_notes": "0.2.0: Use custom record types without topic restrictions. Discover existing records in older layouts and installed apps, and read or change them in place with your approval."
       }
     }
   }

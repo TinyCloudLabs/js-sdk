@@ -31,6 +31,8 @@ SCHEMAS = {
 TOOLS = {
     "tinycloud_connect", "tinycloud_apps_context", "tinycloud_apps_read",
     "tinycloud_apps_write", "tinycloud_apps_query",
+    "tinycloud_knowledge_list", "tinycloud_knowledge_read",
+    "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute",
 }
 
 

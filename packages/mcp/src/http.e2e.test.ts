@@ -242,6 +242,8 @@ test("public plugin enforces its tools, OAuth audience and separate approval sta
   expect(tools.map((tool) => tool.name).sort()).toEqual([
     "tinycloud_apps_context", "tinycloud_apps_query", "tinycloud_apps_read",
     "tinycloud_apps_write", "tinycloud_connect",
+    "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_execute",
+    "tinycloud_sql_query", "tinycloud_sql_schema_inspect",
   ]);
   expect(tools.find((tool) => tool.name === "tinycloud_apps_write")?.annotations)
     .toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: false });
@@ -254,7 +256,7 @@ test("public plugin enforces its tools, OAuth audience and separate approval sta
     .toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   for (const name of [
     "tinycloud_secrets_get", "tinycloud_kv_get", "tinycloud_kv_put",
-    "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_auth_request",
+    "tinycloud_auth_request",
     "tinycloud_auth_import", "tinycloud_account_spaces_list", "tinycloud_auth_read_scope", "tinycloud_read",
   ]) {
     const refusal = await client.callTool({ name, arguments: {} })
@@ -347,6 +349,11 @@ test("only /claude/mcp repeats each tool's title as annotations.title, and its t
     ["tinycloud_apps_read", "Read personal records"],
     ["tinycloud_apps_write", "Write personal records"],
     ["tinycloud_connect", "Connect TinyCloud"],
+    ["tinycloud_knowledge_list", "List installed apps' knowledge bundles"],
+    ["tinycloud_knowledge_read", "Read an app's knowledge index or concept"],
+    ["tinycloud_sql_execute", "Execute a TinyCloud SQLite DML statement"],
+    ["tinycloud_sql_query", "Query a TinyCloud SQLite database"],
+    ["tinycloud_sql_schema_inspect", "Inspect a TinyCloud SQLite schema"],
   ]);
   for (const tool of claude) expect(tool.annotations?.title, tool.name).toBe(tool.title);
   const listed = async (path: string) => (await (await createClient("openkey-user-1", ownerDids, { path })).listTools()).tools;
@@ -363,94 +370,37 @@ function withoutAnnotationTitle<T extends { annotations?: { title?: string } }>(
   return { ...tool, annotations };
 }
 
-test("the restricted addresses' personal-record tools differ from /mcp's only in not offering catalog apps", async () => {
-  const ownerDids = ["did:pkh:eip155:1:0x1111111111111111111111111111111111111111"];
-  const { client, createClient } = await startHostedMcp({
-    nodeHost: "https://node.tinycloud.test",
-    ownerDids,
-    resourcePath: "/chatgpt/mcp",
-  });
-  const restricted = (await client.listTools()).tools;
-  const hosted = (await (await createClient("openkey-user-1", ownerDids, { path: "/mcp" })).listTools()).tools;
-  const appDescription = (tools: typeof restricted) => String(record(record(
-    tools.find((tool) => tool.name === "tinycloud_apps_context")!.inputSchema.properties,
-  ).app).description);
-  expect(appDescription(hosted)).toContain("healthlog");
-  expect(appDescription(hosted)).toContain("recipes");
-  expect(JSON.stringify(restricted)).not.toMatch(/health ?log|recipes/i);
-  expect(appDescription(restricted)).toMatch(/personal app id/);
-  // With /mcp's sentence put back, the four tools are /mcp's own.
-  const restored = JSON.stringify(restricted.filter((tool) => tool.name !== "tinycloud_connect"))
-    .replace(JSON.stringify(appDescription(restricted)), JSON.stringify(appDescription(hosted)));
-  expect(restored).toBe(JSON.stringify(hosted.filter((tool) => tool.name.startsWith("tinycloud_apps_"))));
-}, 60_000);
-
-test("a restricted address answers a catalog app with its page and asks for no approval", async () => {
-  const hermeticModule = await import(new URL(
-    "./test-support/hermetic-node.mjs", import.meta.url,
-  ).href) as { createHermeticEncryptedNode(): Promise<HermeticNode> };
-  const hermetic = await hermeticModule.createHermeticEncryptedNode();
+test("restricted addresses treat formerly pinned app names as personal records, not SQL grants", async () => {
+  const { createHermeticEncryptedNode } = await import(new URL("./test-support/hermetic-node.mjs", import.meta.url).href) as {
+    createHermeticEncryptedNode(): Promise<HermeticNode>;
+  };
+  const hermetic = await createHermeticEncryptedNode();
   resources.push(async () => hermetic.stop());
-  hermetic.provisionKvSpace(await ownerSpace(hermetic.ownerPrivateKey, "applications"));
-  const { app, client, createClient, stateDir } = await startHostedMcp({
+  hermetic.provisionKvSpace(hermetic.applicationsSpaceId);
+  const { app, client, stateDir } = await startHostedMcp({
     nodeHost: hermetic.host, ownerDids: [hermetic.ownerDid], resourcePath: "/chatgpt/mcp",
   });
-  const first = record((await client.callTool({ name: "tinycloud_apps_context", arguments: {} })).structuredContent);
-  const bootstrapUrl = String(record(record(first.error).details).approvalUrl);
-  const [tenantId] = await readdir(join(stateDir, "chatgpt", "tenants"));
-  const tenantStateRoot = join(stateDir, "chatgpt", "tenants", tenantId!);
+  const first = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const bootstrapUrl = String(first.approvalUrl);
+  const tenants = join(stateDir, "chatgpt", "tenants");
+  const [tenantId] = await readdir(tenants);
   const bootstrap = await openKeyApprovalBody({
-    redirect: await openKeyRedirect(app, bootstrapUrl), tenantStateRoot, privateKey: hermetic.ownerPrivateKey,
+    redirect: await openKeyRedirect(app, bootstrapUrl), tenantStateRoot: join(tenants, tenantId!), privateKey: hermetic.ownerPrivateKey,
   });
   await activateOnNode(hermetic.host, bootstrap);
   expect(await deliverApproval(app, bootstrapUrl, bootstrap)).toEqual({ status: "stored" });
-  const pendingApprovals = async () =>
-    (await readdir(join(tenantStateRoot, ".tinycloud", "profiles", "agent", "pending")).catch(() => [])).length;
-  const before = await pendingApprovals();
 
-  for (const [slug, title, link] of [
-    ["healthlog", "Health Log", "https://share.tinycloud.xyz/apps/run#xyz.tinycloud.sample.healthlog"],
-    ["recipes", "Recipes", "https://share.tinycloud.xyz/apps/run#xyz.tinycloud.sample.recipes"],
-  ] as const) {
-    for (const access of ["change", "read"]) {
-      const reply = await client.callTool({ name: "tinycloud_apps_context", arguments: { app: slug, access } });
-      expect(reply.isError).toBeUndefined();
-      expect(record(reply.structuredContent)).toEqual({
-        status: "error",
-        operation: { operationId: "tinycloud.apps.context", operationVersion: 1 },
-        context: { profile: "agent", host: "unresolved", posture: "unauthenticated" },
-        error: {
-          code: "INPUT_INVALID",
-          message: expect.stringContaining(`${title} is not available through this connector. Its page is ${link}.`),
-          retryable: false,
-          details: { reason: "catalog_app_unavailable", app: slug, link },
-        },
-      });
-      // Clients that show only the text still get the page.
-      expect(JSON.stringify(reply.content)).toContain(link);
-      expect(JSON.stringify(reply)).not.toMatch(/approval|connect\?state=/i);
-    }
+  for (const slug of ["healthlog", "recipes", "guitar"]) {
+    const response = record((await client.callTool({
+      name: "tinycloud_apps_context", arguments: { app: slug, access: "read" },
+    })).structuredContent);
+    expect(response.status).toBe("authority_required");
+    expect(response.missing).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: `xyz.tinycloud.tinyapps.${slug}/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] }),
+    ]));
+    expect(JSON.stringify(response.missing)).not.toMatch(/sql|kv\/put|kv\/del|sample\./);
   }
-  expect(await pendingApprovals()).toBe(before);
-
-  // A personal app is still requested as before.
-  expect(record((await client.callTool({ name: "tinycloud_apps_context", arguments: { app: "fitness" } })).structuredContent))
-    .toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
-  expect(await pendingApprovals()).toBe(before + 1);
-
-  // Every restricted address answers the same, before any account is connected.
-  for (const prefix of ["claude", "grok", "muse"]) {
-    const assistant = await createClient("openkey-user-1", [hermetic.ownerDid], { path: `/${prefix}/mcp` });
-    const refused = record((await assistant.callTool({ name: "tinycloud_apps_context", arguments: { app: "recipes" } })).structuredContent);
-    expect(record(refused.error).details).toEqual({
-      reason: "catalog_app_unavailable", app: "recipes", link: "https://share.tinycloud.xyz/apps/run#xyz.tinycloud.sample.recipes",
-    });
-  }
-  // /mcp has the catalog apps' tools, so the same call goes on to the account.
-  const hosted = await createClient("openkey-user-1", [hermetic.ownerDid], { path: "/mcp" });
-  expect(record((await hosted.callTool({ name: "tinycloud_apps_context", arguments: { app: "healthlog" } })).structuredContent))
-    .toMatchObject({ status: "error", error: { code: "SESSION_NOT_FOUND" } });
-}, 90_000);
+}, 60_000);
 
 test("a signed bootstrap and a signed delegation approval let a hosted tool use the stored authority", async () => {
   // The loopback node lives in node-sdk's test sources, outside this package's
@@ -1526,17 +1476,24 @@ function openKeyApprover(app: HostedApp, host: string, root: string) {
 
 type HostedApp = Awaited<ReturnType<typeof startHostedMcp>>["app"];
 
-for (const namedApp of [true, false]) {
-test(`/mcp apps approvals Health Log ${namedApp ? "bundled" : "per-call"} save the first meal`, async () => {
+for (const resourcePath of ["/mcp", "/chatgpt/mcp"]) {
+test(`${resourcePath} discovers an installed app and reads and writes its existing SQL records in place`, async () => {
   const hermeticModule = await import(new URL("./test-support/hermetic-node.mjs", import.meta.url).href) as { createHermeticEncryptedNode(): Promise<HermeticNode> };
   const hermetic = await hermeticModule.createHermeticEncryptedNode();
   resources.push(async () => hermetic.stop());
-  hermetic.provisionKvSpace(await ownerSpace(hermetic.ownerPrivateKey, "applications"));
-  const { app, client, stateDir } = await startHostedMcp({ nodeHost: hermetic.host, ownerDids: [hermetic.ownerDid] });
+  const appId = "xyz.tinycloud.sample.healthlog";
+  const target = { space: "applications", database: `${appId}/healthlog` };
+  hermetic.configureKv(hermetic.applicationsSpaceId, {
+    [`${appId}/knowledge/index.md`]: Buffer.from(`[App](app.md)\n[Weight](tables/weight.md)`),
+    [`${appId}/knowledge/app.md`]: Buffer.from(`Database: ${target.database}`),
+    [`${appId}/knowledge/tables/weight.md`]: Buffer.from("Body weight in kilograms"),
+  });
+  const { app, client, stateDir } = await startHostedMcp({ nodeHost: hermetic.host, ownerDids: [hermetic.ownerDid], resourcePath });
   // The encrypted loopback fixture serves KV, not SQL; use the pinned schema in
   // SQLite for SQL execution while exercising real MCP planning and signed approvals.
   const db = new Database(":memory:");
   db.exec(await readFile(new URL("../../cli/src/lib/apps-install.healthlog.schema.sql", import.meta.url), "utf8"));
+  db.exec("INSERT INTO weight (op_id,day,weight_kg,source,logged_at) VALUES ('w1','2026-11-02',72.5,'agent','2026-11-02T09:00:00Z')");
   const sql = { db: (database: string) => {
     expect(database).toBe("xyz.tinycloud.sample.healthlog/healthlog");
     return {
@@ -1554,40 +1511,57 @@ test(`/mcp apps approvals Health Log ${namedApp ? "bundled" : "per-call"} save t
   try {
     const first = record((await client.callTool({ name: "tinycloud_apps_context", arguments: {} })).structuredContent);
     const bootstrapUrl = String(record(record(first.error).details).approvalUrl);
-    const [tenantId] = await readdir(join(stateDir, "tenants"));
-    const tenantStateRoot = join(stateDir, "tenants", tenantId!);
+    const tenants = join(stateDir, resourcePath.slice(1, -"/mcp".length), "tenants");
+    const [tenantId] = await readdir(tenants);
+    const tenantStateRoot = join(tenants, tenantId!);
     const approve = async (url: string) => {
       const body = await openKeyApprovalBody({ redirect: await openKeyRedirect(app, url), tenantStateRoot, privateKey: hermetic.ownerPrivateKey });
       await activateOnNode(hermetic.host, body);
       expect(await deliverApproval(app, url, body)).toEqual({ status: "stored" });
     };
     await approve(bootstrapUrl);
-    let approvals = 0;
-    const approved = async (name: string, args: Record<string, unknown>) => {
+    const approved = async (name: string, args: Record<string, unknown>, expectedAction?: string) => {
       let result = record((await client.callTool({ name, arguments: args })).structuredContent);
-      if (result.status === "authority_required") {
-        approvals++;
-        const url = String(record(result.approval).url);
-        const redirect = await openKeyRedirect(app, url);
-        const { request } = await fakeOpenKey().requestFor(redirect);
-        if (namedApp) {
-          expect(request.reason).toContain("whole Health Log database");
-          expect(request.reason).not.toMatch(/\b\d+ (days?|hours?)\b/);
-          expect(request.permissions).toHaveLength(2);
-          expect(request.permissions.every((entry: { space: string }) => entry.space.endsWith(":applications"))).toBe(true);
+      if (expectedAction) {
+        expect(result).toMatchObject({ status: "authority_required" });
+        if (expectedAction.startsWith("tinycloud.sql/")) {
+          expect(result.missing).toEqual([expect.objectContaining({ path: target.database, actions: [expectedAction] })]);
+        } else {
+          expect(JSON.stringify(result.missing)).toContain(expectedAction);
         }
-        await approve(url);
+        await approve(String(record(result.approval).url));
         result = record((await client.callTool({ name, arguments: args })).structuredContent);
       }
       expect(result.status).toBe("ok");
       return record(result.output);
     };
-    await approved("tinycloud_apps_context", { ...(namedApp ? { app: "healthlog" } : {}), timezone: "Europe/Berlin" });
-    const target = { space: "applications", database: "xyz.tinycloud.sample.healthlog/healthlog" };
+    expect((await approved("tinycloud_apps_context", {}, "tinycloud.kv/list")).apps).toEqual([]);
+    const discovered = await approved("tinycloud_knowledge_list", {}, "tinycloud.kv/list");
+    expect(discovered.apps).toContainEqual(expect.objectContaining({ app_id: appId, has_index: true }));
+    const notes = await approved("tinycloud_knowledge_read", { app_id: appId, concept: "app" }, "tinycloud.kv/get");
+    expect(notes.body).toContain(target.database);
+    if (resourcePath === "/chatgpt/mcp") {
+      for (const forbidden of [
+        { ...target, space: "account" }, { ...target, database: "xyz.tinycloud.tinyapps.books/index" },
+        { ...target, database: "../other" }, { ...target, database: "private/data" },
+      ]) {
+        const denied = await client.callTool({ name: "tinycloud_sql_schema_inspect", arguments: forbidden });
+        expect(denied.isError === true || record(denied.structuredContent).status === "error").toBe(true);
+      }
+      expect(sqlForSpace).not.toHaveBeenCalled();
+    }
+    const schema = await approved("tinycloud_sql_schema_inspect", target, "tinycloud.sql/read");
+    expect(schema.objects).toContainEqual(expect.objectContaining({ type: "table", name: "weight" }));
+    expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT weight_kg FROM weight ORDER BY day DESC LIMIT 1" })).rows).toEqual([[72.5]]);
     expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT id FROM meal WHERE day = ? AND slot = ? AND name = ?", params: ["2026-11-03", "lunch", "Dal"] })).rows).toEqual([]);
-    await approved("tinycloud_sql_execute", { ...target, sql: "INSERT INTO meal (op_id, day, slot, name, kcal, source, logged_at) VALUES (?, ?, ?, ?, ?, 'agent', ?)", params: ["meal-1", "2026-11-03", "lunch", "Dal", 650, "2026-11-03T12:30:00Z"], acknowledgeDatabaseWideAuthority: true });
+    await approved("tinycloud_sql_execute", { ...target, sql: "INSERT INTO meal (op_id, day, slot, name, kcal, source, logged_at) VALUES (?, ?, ?, ?, ?, 'agent', ?)", params: ["meal-1", "2026-11-03", "lunch", "Dal", 650, "2026-11-03T12:30:00Z"], acknowledgeDatabaseWideAuthority: true }, "tinycloud.sql/write");
     expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT name, kcal FROM meal WHERE op_id = ?", params: ["meal-1"] })).rows).toEqual([["Dal", 650]]);
-    expect(approvals).toBe(namedApp ? 1 : 3);
+    expect((await approved("tinycloud_apps_context", {})).apps).toEqual([]);
+    if (resourcePath === "/chatgpt/mcp") {
+      hermetic.configureKv(hermetic.applicationsSpaceId, {});
+      const stale = await client.callTool({ name: "tinycloud_sql_query", arguments: { ...target, sql: "SELECT * FROM meal" } });
+      expect(stale.structuredContent).toMatchObject({ status: "error", error: { code: "INPUT_INVALID" } });
+    }
   } finally { sqlForSpace.mockRestore(); db.close(); }
 }, 60_000);
 }

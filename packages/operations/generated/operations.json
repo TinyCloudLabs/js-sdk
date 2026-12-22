@@ -2621,9 +2621,13 @@
           "timezone": {
             "type": "string"
           },
+          "includeLegacy": {
+            "type": "boolean",
+            "description": "Set true to discover both the current and original app lists, requesting missing read access one space at a time. Omit app to request only the lists."
+          },
           "app": {
             "type": "string",
-            "description": "Pass one existing personal app id or catalog slug (healthlog or recipes) to request its task access together."
+            "description": "Pass one personal app id to request access to its records and app list together."
           },
           "access": {
             "type": "string",
@@ -2649,7 +2653,7 @@
           },
           "utc": {
             "type": "string",
-            "description": "The same instant in UTC, e.g. 2026-11-03T12:30:00Z, for a catalog app's logged_at."
+            "description": "The same instant in UTC, e.g. 2026-11-03T12:30:00Z."
           },
           "timezone": {
             "type": [
@@ -3885,7 +3889,7 @@
               },
               "utc": {
                 "type": "string",
-                "description": "The same instant in UTC, e.g. 2026-11-03T12:30:00Z, for a catalog app's logged_at."
+                "description": "The same instant in UTC, e.g. 2026-11-03T12:30:00Z."
               },
               "timezone": {
                 "type": [
@@ -4154,8 +4158,7 @@
               "type": "object",
               "properties": {
                 "app": {
-                  "type": "string",
-                  "pattern": "^[a-z0-9-]+$"
+                  "type": "string"
                 },
                 "kind": {
                   "type": "string",
@@ -4230,8 +4233,7 @@
                   "type": "object",
                   "properties": {
                     "app": {
-                      "type": "string",
-                      "pattern": "^[a-z0-9-]+$"
+                      "type": "string"
                     },
                     "kind": {
                       "type": "string",
@@ -5419,8 +5421,7 @@
                       "type": "object",
                       "properties": {
                         "app": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9-]+$"
+                          "type": "string"
                         },
                         "kind": {
                           "type": "string",

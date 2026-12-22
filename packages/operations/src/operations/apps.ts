@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PermissionEntry } from "@tinycloud/sdk-core";
 import { evaluateOperationAuthority } from "../authority.js";
 import { operationSpaceResolver } from "../secrets.js";
-import { TC_APPS_CATALOG_PERMISSIONS, TC_APPS_CATALOG_READ_ACTIONS } from "../tc-apps.js";
+import { TC_APPS_CATALOG_READ_ACTIONS } from "../tc-apps.js";
 import type { OperationContext, OperationDefinition, OperationExecutionOutcome, OperationExposure, RuntimeOperationContext, TinyCloudPosture } from "../contract.js";
 import { OPERATION_ERROR_CODES, operationError } from "../errors.js";
 import { TC_APPS_RULES } from "../tc-apps/rules.generated.js";
@@ -17,7 +17,8 @@ const LayoutSchema = z.enum(["legacy", "new"]);
 const CopyStateSchema = z.enum(["present", "expired", "none"]);
 const ContextInputSchema = z.object({
   timezone: z.string().refine(validTimezone, "An IANA timezone is required.").optional(),
-  app: z.string().refine(legacyApp, "A valid app id is required.").optional().describe("Pass one existing personal app id or catalog slug (healthlog or recipes) to request its task access together."),
+  includeLegacy: z.boolean().optional().describe("Set true to discover both the current and original app lists, requesting missing read access one space at a time. Omit app to request only the lists."),
+  app: z.string().refine(legacyApp, "A valid app id is required.").optional().describe("Pass one personal app id to request access to its records and app list together."),
   access: z.enum(["read", "change"]).default("change").describe("Use read for a question that changes nothing; change requests the app's supported write access too."),
 }).strict();
 const ReadInputSchema = z.object({ prefixes: z.array(PrefixSchema).optional(), keys: z.array(KeySchema).max(100).optional() }).strict();
@@ -25,7 +26,7 @@ const RecordSchema = z.object({ key: z.string(), value: ObjectSchema, etag: z.st
 const ReadRecordSchema = z.union([RecordSchema, z.object({ key: z.string(), outcome: z.enum(["NOT_FOUND", "MALFORMED"]) }).strict()]);
 const AppSchema = z.object({ app: z.string(), layout: LayoutSchema, title: z.string().optional(), copy: CopyStateSchema }).strict();
 const ContextOutputSchema = z.object({
-  rules: z.string(), now: z.string(), utc: z.string().describe("The same instant in UTC, e.g. 2026-11-03T12:30:00Z, for a catalog app's logged_at."), timezone: z.string().nullable(),
+  rules: z.string(), now: z.string(), utc: z.string().describe("The same instant in UTC, e.g. 2026-11-03T12:30:00Z."), timezone: z.string().nullable(),
   apps: z.array(AppSchema),
   legacy: z.enum(["listed", "not_approved"]),
   discovery: z.enum(["listed", "not_approved"]),
@@ -42,7 +43,7 @@ const OpOutcomeSchema = z.object({
   etag: z.string().optional(), value: ObjectSchema.optional(), steps: z.array(z.enum(["written", "deleted"])).optional(), warnings: z.array(z.string()).optional(),
 }).strict();
 const WriteOutputSchema = z.object({ ops: z.array(OpOutcomeSchema) }).strict();
-const CopyKindSchema = z.object({ app: z.string().regex(/^[a-z0-9-]+$/).refine((app) => app !== "catalog" && app !== "index-stale"), kind: z.string().regex(/^[a-z0-9-]+$/) }).strict();
+const CopyKindSchema = z.object({ app: z.string().refine(legacyApp), kind: z.string().regex(/^[a-z0-9-]+$/) }).strict();
 const QueryInputSchema = z.object({
   layout: LayoutSchema.default("new").describe("Use the app's layout from context; omitted means new."),
   kinds: z.array(CopyKindSchema).min(1), sql: z.string().min(1).max(64 * 1024).refine(isSingleReadQuery, "SQL must be one SELECT or WITH query."), params: SqlParamsSchema.optional(),
@@ -74,6 +75,7 @@ const EXPOSURE: OperationExposure = {
 /** One entry per distinct scope. Discovery mutations are exact-key grants; writing one also reads the app's own catalog. */
 function scopesFor(context: RuntimeOperationContext, targets: readonly string[], forWrite = false) {
   const entries = new Map<string, AppsPermission>();
+  const actions = forWrite ? undefined : TC_APPS_CATALOG_READ_ACTIONS;
   const add = (entry: AppsPermission) => entries.set(`${entry.space}|${entry.path}|${entry.service}`, entry);
   for (const target of targets) {
     const parts = parseKey(target);
@@ -85,14 +87,14 @@ function scopesFor(context: RuntimeOperationContext, targets: readonly string[],
     else if (parts?.layout === "legacy" || prefix?.layout === "legacy") {
       add(!forWrite && target.startsWith(`${TC_APPS_LEGACY_ROOT}catalog/`)
         ? discoveryPermission(context, "legacy")
-        : appRecordsPermission(context, parts?.app ?? prefix?.app ?? "", undefined, "legacy"));
+        : appRecordsPermission(context, parts?.app ?? prefix?.app ?? "", actions, "legacy"));
     }
     else if (prefix?.discovery) add(discoveryPermission(context));
-    else if (parts !== undefined || prefix?.app !== undefined) add(appRecordsPermission(context, (parts?.app ?? prefix!.app)!));
+    else if (parts !== undefined || prefix?.app !== undefined) add(appRecordsPermission(context, (parts?.app ?? prefix!.app)!, actions));
   }
+  if (!forWrite) return [...entries.values()];
   const resolve = operationSpaceResolver(context.runtime!.node, context.summary.space);
   return [...entries.values()].map((entry) => {
-    if (!forWrite) return entry;
     const actions = entry.actions.filter((action) => !evaluateOperationAuthority(context.runtime!.granted as unknown as readonly PermissionEntry[], [{ ...entry, actions: [action] }], resolve).satisfied);
     return actions.length > 0 ? { ...entry, actions } : entry;
   });
@@ -109,39 +111,30 @@ function withLegacyDiscoveryNext(context: RuntimeOperationContext, wanted: reado
   if (!evaluateOperationAuthority(context.runtime!.granted as unknown as readonly PermissionEntry[], wanted as never, resolve).satisfied) return [...wanted];
   return [discoveryPermission(context, "legacy")];
 }
-const contextWanted = async (context: RuntimeOperationContext, input: ContextInput, resolvedLayout?: Layout) => {
-  const layouts = (["new", "legacy"] as const).filter((layout) => hasDiscoveryAccess(context, layout, true));
-  const discovery = layouts.length ? layouts.map((layout) => discoveryPermission(context, layout)) : [discoveryPermission(context)];
-  if (input.app === undefined) return discovery;
-  if (Object.prototype.hasOwnProperty.call(TC_APPS_CATALOG_PERMISSIONS, input.app)) {
-    const catalog = TC_APPS_CATALOG_PERMISSIONS[input.app]!;
-    return [discoveryPermission(context), {
-      ...catalog, space: appsSpace(context),
-      actions: catalog.actions.filter((action) => input.access !== "read" || action !== "tinycloud.sql/write"),
-    }];
-  }
-  const layout = resolvedLayout ?? await existingLayout(context, input.app);
-  if (layout === "legacy") {
-    return [...discovery, appRecordsPermission(context, input.app, input.access === "read" ? TC_APPS_CATALOG_READ_ACTIONS : undefined, "legacy")];
-  }
-  return [discoveryPermission(context),
-    ...(input.access === "read" ? [] : [appDiscoveryPermission(context, input.app)]),
-    appRecordsPermission(context, input.app, input.access === "read" ? TC_APPS_CATALOG_READ_ACTIONS : undefined)];
-};
 const contextAuthority = async (context: RuntimeOperationContext, input: ContextInput) => {
-  if (input.app === undefined || Object.prototype.hasOwnProperty.call(TC_APPS_CATALOG_PERMISSIONS, input.app)) {
-    return contextWanted(context, input);
+  const { app, access } = input;
+  if (input.includeLegacy) {
+    // OpenKey signs one space at a time. Discover both layouts before requesting a named app's records.
+    for (const candidate of ["new", "legacy"] as const) {
+      if (!hasDiscoveryAccess(context, candidate, true)) return [discoveryPermission(context, candidate)];
+    }
   }
-  const layout = await existingLayout(context, input.app);
-  const wanted = await contextWanted(context, input, layout);
-  // Listing asks for nothing more. A named app is looked up in the new area first; only when it is not there does the
-  // original layout's list get asked for (a same-named older app could exist). A catalog slug is a published app.
+  const layout = app === undefined ? undefined : await existingLayout(context, app);
+  const actions = access === "read" ? TC_APPS_CATALOG_READ_ACTIONS : undefined;
+  if (app === undefined || layout === "legacy") {
+    const layouts = (["new", "legacy"] as const).filter((candidate) => hasDiscoveryAccess(context, candidate, true));
+    const discovery = layouts.length ? layouts.map((candidate) => discoveryPermission(context, candidate)) : [discoveryPermission(context)];
+    if (app === undefined) return discovery;
+    return [...discovery, appRecordsPermission(context, app, actions, "legacy")];
+  }
+  const wanted = [discoveryPermission(context),
+    ...(access === "read" ? [] : [appDiscoveryPermission(context, app)]),
+    appRecordsPermission(context, app, actions)];
+  // A missing entry cannot rule out a same-named app in the original layout.
   return layout === "new" ? wanted : withLegacyDiscoveryNext(context, wanted);
 };
-const readAuthority = async (context: RuntimeOperationContext, input: ReadInput) => scopesFor(context, [...(input.prefixes ?? []), ...(input.keys ?? [])]).map((entry) => {
-  const read = { ...entry, actions: [...TC_APPS_CATALOG_READ_ACTIONS] };
-  return evaluateOperationAuthority(context.runtime!.granted as unknown as readonly PermissionEntry[], [read], operationSpaceResolver(context.runtime!.node, context.summary.space)).satisfied ? read : entry;
-});
+const readAuthority = async (context: RuntimeOperationContext, input: ReadInput) =>
+  scopesFor(context, [...(input.prefixes ?? []), ...(input.keys ?? [])]);
 /** Creating an app (its catalog or discovery entry, no ETag) first reads the original layout's list, so a same-named older app is found and kept. */
 const writeAuthority = async (context: RuntimeOperationContext, input: WriteInput) => {
   const scopes = scopesFor(
@@ -240,7 +233,8 @@ async function executeContext(context: OperationContext, input: ContextInput): P
     const listed = await Promise.all([...apps].sort(([a], [b]) => a.localeCompare(b)).map(async ([app, entry]) => ({
       app, ...entry, copy: await appsCopyState(context.summary.profile, app, appsSpace(context, entry.layout), entry.layout),
     })));
-    return { status: "ok", output: { rules: TC_APPS_RULES, now: appsNow(timezone), utc: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), timezone, apps: listed, legacy: legacy ? "listed" : "not_approved", discovery: discovery ? "listed" : "not_approved", catalog: { keys, records } } };
+    const instant = new Date();
+    return { status: "ok", output: { rules: TC_APPS_RULES, now: appsNow(timezone, instant), utc: instant.toISOString().replace(/\.\d{3}Z$/, "Z"), timezone, apps: listed, legacy: legacy ? "listed" : "not_approved", discovery: discovery ? "listed" : "not_approved", catalog: { keys, records } } };
   } catch (error) { return { status: "error", error: appsFailure(error) }; }
 }
 /** Every app with a discovery entry, with its title when the entry is well formed. */

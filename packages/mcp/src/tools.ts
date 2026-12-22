@@ -5,10 +5,9 @@ import { fromJsonSchema, type McpServer, type ToolAnnotations } from "@modelcont
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { invokeOperation } from "@tinycloud/operations";
 import { withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/operations/state";
-import { TC_APPS_CATALOG_APPS } from "@tinycloud/operations/tc-apps";
 import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
-import { toMcpToolResult, type CanonicalOperationResult, type McpToolResult } from "./results.js";
+import { toMcpToolResult, type McpToolResult } from "./results.js";
 import { logToolCall, type McpLogSurface } from "./logging.js";
 import { toMcpJsonSchema } from "./schemas.js";
 import { rateLimitedToolResult, type RateRefusal } from "./rate-limit.js";
@@ -286,6 +285,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   },
   {
     name: "tinycloud_knowledge_list",
+    surfaces: ["local", "hosted", "public"],
     operationId: "tinycloud.knowledge.list",
     operationVersion: 1,
     readOnlyHint: true,
@@ -295,6 +295,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   },
   {
     name: "tinycloud_knowledge_read",
+    surfaces: ["local", "hosted", "public"],
     operationId: "tinycloud.knowledge.read",
     operationVersion: 1,
     readOnlyHint: true,
@@ -304,6 +305,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   },
   {
     name: "tinycloud_sql_schema_inspect",
+    surfaces: ["local", "hosted", "public"],
     operationId: "tinycloud.sql.schema.inspect",
     operationVersion: 1,
     readOnlyHint: true,
@@ -313,6 +315,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   },
   {
     name: "tinycloud_sql_query",
+    surfaces: ["local", "hosted", "public"],
     operationId: "tinycloud.sql.query",
     operationVersion: 1,
     readOnlyHint: true,
@@ -322,6 +325,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   },
   {
     name: "tinycloud_sql_execute",
+    surfaces: ["local", "hosted", "public"],
     operationId: "tinycloud.sql.execute",
     operationVersion: 1,
     readOnlyHint: false,
@@ -414,49 +418,9 @@ const definitions = new Map(generatedCatalog.operations.map((operation) => [
   },
 ]));
 
-/** The generic tools a catalog app (Health Log, Recipes) is worked through, as the personal-app rules direct. */
-const CATALOG_APP_TOOLS: readonly ToolName[] = [
-  "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_query", "tinycloud_sql_execute",
-];
-/** `tinycloud_apps_context`'s `app` where catalog apps cannot be served: the catalog's sentence without their slugs. */
-const APP_WITHOUT_CATALOG_APPS = "Pass one existing personal app id to request its task access together.";
-
-/** A copy of an object schema with one property's description replaced; the shared catalog schema is never mutated. */
-function withPropertyDescription(
-  schema: Record<string, unknown>,
-  property: string,
-  description: string,
-): Record<string, unknown> {
-  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
-  const current = properties?.[property];
-  if (current === undefined) throw new Error(`Generated operations catalog has no ${property} input to describe.`);
-  return { ...schema, properties: { ...properties, [property]: { ...current, description } } };
-}
-
-/**
- * The answer to `tinycloud_apps_context` naming a catalog app on a surface without that app's tools: where the
- * app is, in the envelope of an input the kernel refuses. Nothing is planned, so no approval is requested.
- */
-function catalogAppRefusal(
-  binding: ToolBinding,
-  profile: string,
-  input: unknown,
-): CanonicalOperationResult | undefined {
-  const app = typeof input === "object" && input !== null ? (input as { app?: unknown }).app : undefined;
-  if (typeof app !== "string" || !Object.hasOwn(TC_APPS_CATALOG_APPS, app)) return undefined;
-  const { title, link } = TC_APPS_CATALOG_APPS[app]!;
-  return {
-    status: "error",
-    operation: { operationId: binding.operationId, operationVersion: binding.operationVersion },
-    context: { profile, host: "unresolved", posture: "unauthenticated" },
-    error: {
-      code: "INPUT_INVALID",
-      message: `${title} is not available through this connector. Its page is ${link}. If the user asked for ${title}, tell them so and give them that link. For any other personal records, call tinycloud_apps_context without app.`,
-      retryable: false,
-      details: { reason: "catalog_app_unavailable", app, link },
-    },
-  };
-}
+// Directory clients can address an installed app's own database, never another
+// space, a personal-record index, a path prefix or an arbitrary database name.
+const APP_DATABASE = /^(?!xyz\.tinycloud\.tinyapps\.)([A-Za-z0-9][A-Za-z0-9._-]{0,199})\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const sharedJsonSchemaValidator = new AjvJsonSchemaValidator();
 const compiledToolSchemas = new WeakMap<
@@ -471,19 +435,25 @@ export function createJsonSchemaValidator(): AjvJsonSchemaValidator {
 function cachedToolSchemas(
   validator: AjvJsonSchemaValidator,
   operation: CatalogOperation,
-  offersCatalogApps: boolean,
+  installedAppOnly: boolean,
 ): { readonly inputSchema: ReturnType<typeof fromJsonSchema>; readonly outputSchema: ReturnType<typeof fromJsonSchema> } {
   let byKey = compiledToolSchemas.get(validator);
   if (byKey === undefined) {
     byKey = new Map();
     compiledToolSchemas.set(validator, byKey);
   }
-  const cacheKey = `${operation.id}@${operation.version}:${offersCatalogApps ? "catalog" : "plain"}`;
+  const cacheKey = `${operation.id}@${operation.version}:${installedAppOnly}`;
   let entry = byKey.get(cacheKey);
   if (entry === undefined) {
-    const inputJsonSchema = offersCatalogApps
-      ? operation.input
-      : withPropertyDescription(operation.input, "app", APP_WITHOUT_CATALOG_APPS);
+    let inputJsonSchema = operation.input;
+    if (installedAppOnly) {
+      const properties = operation.input.properties as Record<string, Record<string, unknown>>;
+      inputJsonSchema = { ...operation.input, properties: {
+        ...properties,
+        space: { type: "string", const: "applications" },
+        database: { ...properties.database, pattern: APP_DATABASE.source, description: "Exact <app_id>/<database> from an installed app's notes. Use tinycloud_knowledge_list first." },
+      } };
+    }
     entry = {
       inputSchema: fromJsonSchema(inputJsonSchema as Parameters<typeof fromJsonSchema>[0], validator),
       outputSchema: fromJsonSchema(operation.result as unknown as Parameters<typeof fromJsonSchema>[0], validator),
@@ -501,16 +471,14 @@ export function registerTinyCloudTools(
   const bindings = TOOL_BINDINGS.filter((binding) =>
     bindingSurfaces(binding).includes(selection.surface) &&
     (selection.allowedTools === undefined || selection.allowedTools.includes(binding.name)));
-  // A surface that does not register the catalog apps' tools neither offers those apps nor asks to approve them.
-  const servesCatalogApps = CATALOG_APP_TOOLS.every((name) => bindings.some((binding) => binding.name === name));
   for (const binding of bindings) {
     const operation = definitions.get(`${binding.operationId}@${binding.operationVersion}`);
     if (operation === undefined) {
       throw new Error(`Generated operations catalog is missing ${binding.operationId}@${binding.operationVersion}.`);
     }
 
-    const offersCatalogApps = servesCatalogApps || binding.operationId !== "tinycloud.apps.context";
-    const { inputSchema, outputSchema } = cachedToolSchemas(validator, operation, offersCatalogApps);
+    const installedAppOnly = selection.surface === "public" && operation.id.startsWith("tinycloud.sql.");
+    const { inputSchema, outputSchema } = cachedToolSchemas(validator, operation, installedAppOnly);
     const annotations: ToolAnnotations = {
       ...(selection.annotationTitles === true ? { title: operation.title } : {}),
       readOnlyHint: binding.readOnlyHint,
@@ -541,37 +509,46 @@ export function registerTinyCloudTools(
               operationVersion: binding.operationVersion,
             });
           }
-          let projected: unknown = offersCatalogApps
-            ? undefined
-            : catalogAppRefusal(binding, selection.profile, input);
-          if (projected === undefined) {
-            await selection.beforeOperation?.();
-            const invoke = () => invokeOperation(
-              binding.operationId,
-              binding.operationVersion,
-              invocationTargetForMcp(selection),
-              input,
-              metrics,
-              selection.registryVerdictCache,
-            );
-            const check = selection.nodeDestinationCheck;
-            const run = () => check === undefined ? invoke() : withNodeDestinationCheck(check, invoke);
-            let result = await run();
-            for (let repeats = 0; repeats < MAX_GRANT_REPEATS; repeats += 1) {
-              const refused = refusedGrantCid(result);
-              if (!(await selection.dropRefusedGrant?.(result))) break;
-              result = await run();
-              // The same grant refused again: a second drop would change nothing.
-              if (refusedGrantCid(result) === refused) break;
+          await selection.beforeOperation?.();
+          const target = invocationTargetForMcp(selection);
+          const invoke = async () => {
+            if (installedAppOnly) {
+              // Check the index in this tenant on each call, including after a
+              // revocation. Listing a known app needs only its knowledge prefix.
+              const { database, space } = input as { database: string; space: string };
+              const appId = space === "applications" && APP_DATABASE.exec(database)?.[1];
+              const operation = { operationId: binding.operationId, operationVersion: binding.operationVersion };
+              if (!appId) return {
+                status: "error", operation, context: { profile: target.profile, host: "unresolved", posture: "unauthenticated" },
+                error: { code: "INPUT_INVALID", message: "Expected an exact installed app database in applications.", retryable: false },
+              };
+              const listed = await invokeOperation("tinycloud.knowledge.list", 1, target, { app_id: appId }, metrics, selection.registryVerdictCache);
+              if (listed.status !== "ok") return { ...listed, operation };
+              const { apps } = listed.output as { apps: { app_id: string; has_index: boolean }[] };
+              if (!apps.some(app => app.app_id === appId && app.has_index)) return {
+                status: "error", operation, context: listed.context,
+                error: { code: "INPUT_INVALID", message: "No installed app index found. Check tinycloud_knowledge_list before using SQL.", retryable: false },
+              };
             }
-            projected = selection.transformOperationResult === undefined
-              ? result
-              : await selection.transformOperationResult(result, {
-                operationId: binding.operationId,
-                operationVersion: binding.operationVersion,
-                input,
-              }, metrics.acceptedNodeInvocation === true);
+            return invokeOperation(binding.operationId, binding.operationVersion, target, input, metrics, selection.registryVerdictCache);
+          };
+          const check = selection.nodeDestinationCheck;
+          const run = () => check === undefined ? invoke() : withNodeDestinationCheck(check, invoke);
+          let result = await run();
+          for (let repeats = 0; repeats < MAX_GRANT_REPEATS; repeats += 1) {
+            const refused = refusedGrantCid(result);
+            if (!(await selection.dropRefusedGrant?.(result))) break;
+            result = await run();
+            // The same grant refused again: a second drop would change nothing.
+            if (refusedGrantCid(result) === refused) break;
           }
+          const projected = selection.transformOperationResult === undefined
+            ? result
+            : await selection.transformOperationResult(result, {
+              operationId: binding.operationId,
+              operationVersion: binding.operationVersion,
+              input,
+            }, metrics.acceptedNodeInvocation === true);
           const response = toMcpToolResult(projected, bindings, {
             surface: selection.surface === "local" ? "local" : "hosted",
             readOnly: binding.readOnlyHint,
