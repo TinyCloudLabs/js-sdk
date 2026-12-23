@@ -640,7 +640,15 @@ export class KVService extends BaseService implements IKVService {
       );
 
       const batchEtag = response.headers.get("etag") ?? undefined;
-      if (response.status === 304 && options?.ifNoneMatch !== undefined) {
+      if (response.status === 304) {
+        if (options?.ifNoneMatch === undefined) {
+          return err(serviceError(
+            ErrorCodes.NETWORK_ERROR,
+            `Failed to batch read ${keys.length} key(s): unexpected 304 Not Modified without If-None-Match`,
+            "kv",
+            { meta: { status: response.status, statusText: response.statusText } }
+          ));
+        }
         return ok({
           results: [],
           count: 0,
@@ -976,7 +984,15 @@ export class KVService extends BaseService implements IKVService {
       signal,
       Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined
     );
-    if (response.status === 304 && options?.ifNoneMatch !== undefined) {
+    if (response.status === 304) {
+      if (options?.ifNoneMatch === undefined) {
+        return err(serviceError(
+          ErrorCodes.NETWORK_ERROR,
+          `Failed to get key ${JSON.stringify(key)}: unexpected 304 Not Modified without If-None-Match`,
+          "kv",
+          { meta: { status: response.status, statusText: response.statusText } }
+        ));
+      }
       return ok({
         data: undefined as T,
         notModified: true,

@@ -380,6 +380,12 @@ export async function syncPrefix(
       return listFallbackResult(keys, { changesUnavailable: true });
     }
 
+    const nextCursor = data.cursor;
+    if (data.more && (!nextCursor || nextCursor === cursor)) {
+      const keys = await listAll(kv, prefix);
+      return listFallbackResult(keys, { reset: true });
+    }
+
     for (const change of data.changes) {
       if (!change.key.startsWith(prefix)) continue;
       if (change.deleted) {
@@ -391,11 +397,9 @@ export async function syncPrefix(
       }
     }
 
-    const previousCursor = cursor;
-    cursor = data.cursor;
+    cursor = nextCursor;
     more = data.more;
-    if (!data.more || (data.changes.length === 0 && cursor === previousCursor)) {
-      more = false;
+    if (!more) {
       break;
     }
   }

@@ -315,18 +315,41 @@ describe("KVService conditional If-None-Match (HTTP 304)", () => {
   });
 
   test("get and batchRead reject unexpected 304 when ifNoneMatch was not sent", async () => {
-    const service = new KVService({ prefix: "app" });
-    service.initialize(
-      createContext(async () =>
-        response(false, 304, "unexpected", { etag: '"unexpected"' })
-      )
-    );
+    for (const okFlag of [false, true]) {
+      const service = new KVService({ prefix: "app" });
+      service.initialize(
+        createContext(async () =>
+          response(okFlag, 304, "", { etag: '"unexpected"' }, true)
+        )
+      );
 
-    const single = await service.get("notes/a");
-    expect(single.ok).toBe(false);
+      const single = await service.get("notes/a");
+      expect(single.ok).toBe(false);
+      if (!single.ok) {
+        expect(single.error.meta?.status).toBe(304);
+      }
 
-    const batch = await service.batchGet(["a", "b"]);
-    expect(batch.ok).toBe(false);
+      const batch = await service.batchGet(["a", "b"]);
+      expect(batch.ok).toBe(false);
+      if (!batch.ok) {
+        expect(batch.error.meta?.status).toBe(304);
+      }
+
+      const batchHead = await service.batchHead(["a", "b"]);
+      expect(batchHead.ok).toBe(false);
+      if (!batchHead.ok) {
+        expect(batchHead.error.meta?.status).toBe(304);
+      }
+
+      const singleBatch = await service.batchGet(["only"]);
+      expect(singleBatch.ok).toBe(true);
+      if (singleBatch.ok) {
+        expect(singleBatch.data.results[0]?.result.ok).toBe(false);
+        if (!singleBatch.data.results[0]!.result.ok) {
+          expect(singleBatch.data.results[0]!.result.error.meta?.status).toBe(304);
+        }
+      }
+    }
   });
 
   test("changes() preserves invocationProofCid metadata on revocation refusals", async () => {

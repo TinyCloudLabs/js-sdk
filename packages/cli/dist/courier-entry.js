@@ -19224,6 +19224,11 @@ async function syncPrefix(kv2, prefix, state, options = {}) {
       const keys2 = await listAll(kv2, prefix);
       return listFallbackResult(keys2, { changesUnavailable: true });
     }
+    const nextCursor = data.cursor;
+    if (data.more && (!nextCursor || nextCursor === cursor)) {
+      const keys2 = await listAll(kv2, prefix);
+      return listFallbackResult(keys2, { reset: true });
+    }
     for (const change of data.changes) {
       if (!change.key.startsWith(prefix))
         continue;
@@ -19235,11 +19240,9 @@ async function syncPrefix(kv2, prefix, state, options = {}) {
         changed.add(change.key);
       }
     }
-    const previousCursor = cursor;
-    cursor = data.cursor;
+    cursor = nextCursor;
     more = data.more;
-    if (!data.more || data.changes.length === 0 && cursor === previousCursor) {
-      more = false;
+    if (!more) {
       break;
     }
   }

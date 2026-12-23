@@ -223,6 +223,83 @@ test('syncPrefix handles 101-page cap with reset fallback for trackLive and more
   assert.deepEqual(tail.keys, ['p/100']);
 });
 
+test('syncPrefix falls back with reset when more=true makes no cursor progress', async () => {
+  const cases = [
+    {
+      name: 'empty cursor on initial page (trackLive: true)',
+      state: undefined,
+      trackLive: true,
+      pages: [{ changes: [{ key: 'p/a', deleted: false }], more: true, cursor: '' }],
+      expectedChanges: 1,
+    },
+    {
+      name: 'empty cursor on initial page (trackLive: false)',
+      state: { cursor: 'c1' },
+      trackLive: false,
+      pages: [{ changes: [], more: true, cursor: '' }],
+      expectedChanges: 1,
+    },
+    {
+      name: 'unchanged cursor with empty changes (trackLive: true)',
+      state: { cursor: 'c1', live: new Set(['p/a']) },
+      trackLive: true,
+      pages: [{ changes: [], more: true, cursor: 'c1' }],
+      expectedChanges: 1,
+    },
+    {
+      name: 'unchanged cursor with empty changes (trackLive: false)',
+      state: { cursor: 'c1' },
+      trackLive: false,
+      pages: [{ changes: [], more: true, cursor: 'c1' }],
+      expectedChanges: 1,
+    },
+    {
+      name: 'unchanged cursor with non-empty changes (trackLive: false)',
+      state: { cursor: 'c1' },
+      trackLive: false,
+      pages: [{ changes: [{ key: 'p/a', deleted: false }], more: true, cursor: 'c1' }],
+      expectedChanges: 1,
+    },
+    {
+      name: 'unchanged cursor on second page after advancing once (trackLive: true)',
+      state: { cursor: 'c1', live: new Set(['p/a']) },
+      trackLive: true,
+      pages: [
+        { changes: [{ key: 'p/b', deleted: false }], more: true, cursor: 'c2' },
+        { changes: [], more: true, cursor: 'c2' },
+      ],
+      expectedChanges: 2,
+    },
+  ];
+
+  for (const tc of cases) {
+    let listCalls = 0;
+    let changeCalls = 0;
+    const kv = {
+      async list({ prefix }) {
+        listCalls++;
+        assert.equal(prefix, 'p/', tc.name);
+        return { ok: true, data: { keys: ['p/a', 'p/b'] } };
+      },
+      async changes() {
+        const page = tc.pages[changeCalls++];
+        return { ok: true, data: page };
+      },
+    };
+
+    const res = await syncPrefix(kv, 'p/', tc.state, { trackLive: tc.trackLive });
+    assert.equal(changeCalls, tc.expectedChanges, tc.name);
+    assert.equal(listCalls, 1, tc.name);
+    assert.equal(res.mode, 'list', tc.name);
+    assert.equal(res.reset, true, tc.name);
+    assert.equal(res.nextCursor, undefined, tc.name);
+    assert.equal(res.changesUnavailable, undefined, tc.name);
+    assert.equal(res.more, undefined, tc.name);
+    assert.deepEqual(res.keys, ['p/a', 'p/b'], tc.name);
+    assert.deepEqual(res.nextLive, new Set(['p/a', 'p/b']), tc.name);
+  }
+});
+
 test('Watcher.sync treats both revocation codes from kv.changes() as authority refusals', async () => {
   for (const code of ['AUTH_DELEGATION_REVOKED', 'AUTH_DELEGATION_ANCESTOR_REVOKED']) {
     // Also prove isAuthorizationRefusal matches the code directly without HTTP status.
