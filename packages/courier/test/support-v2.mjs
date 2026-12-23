@@ -172,12 +172,5 @@ function accountOf(auth) {
   accountCache.set(auth.root, a);
   return a;
 }
-
-/** A stand-in for the pinned email credential issuer: records it signs verify for their holder. */
-export function emailIssuer() {
-  const issued = new Set();
-  return {
-    issue(email, holderDid) { const record = { v: 1, email, holderDid, id: Math.random().toString(36).slice(2) }; issued.add(JSON.stringify(record)); return record; },
-    verifier: async ({ record, email, holderDid }) => issued.has(JSON.stringify(record)) && record.email === email && record.holderDid === holderDid,
-  };
-}
+/** The seed of a `newDevice()`. */
+export const seedOf = (d) => new Uint8Array(Buffer.from(JSON.parse(d.secret).seed, 'base64url'));

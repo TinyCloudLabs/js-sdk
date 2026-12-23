@@ -9,13 +9,15 @@
  * - Every `find` and `store` re-verifies the envelope offline with `verifyStoredEmailProof`.
  *
  * Pending email-proof requests are not stored here; `@tinycloud/node-sdk/credential-pending-store`
- * owns them.
+ * owns them. X credentials and their pending requests have files of their own (`StoredXCredentials`), checked with the
+ * same offline verifier that checks them in a room.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { checkSecureDir, ensureSecureDir } from '@tinycloud/node-sdk/credential-pending-store';
 import {
+  emailProofRequirement,
   isTicketEmailProofResult,
   verifyStoredEmailProof,
   type EmailProofResult,
@@ -23,11 +25,14 @@ import {
 } from '@tinycloud/node-sdk/credentials';
 import {
   createStoredCredentialRecord,
+  credentialRequirementDigest,
   EMAIL_CREDENTIAL_MAX_AGE_SECONDS,
   type CredentialRequirement,
 } from '@tinycloud/sdk-core';
 import { CourierError } from './errors.js';
+import { RECIPIENT_VERIFIERS, type CredentialVerifier } from './mls/v2/proof.js';
 import { profileDir } from './profile.js';
+import { X_HANDLE, type XProofPending, type XProofResult } from './x-proof.js';
 
 const DIR_NAME = 'credentials';
 
@@ -130,6 +135,12 @@ function readOwnerOnly<T>(home: string, file: string): T | undefined {
   }
 }
 
+/** The files of the store whose names match `pattern`, by full path. */
+function filesOf(home: string, pattern: RegExp): string[] {
+  if (!checkSecureDir(home)) return [];
+  return fs.readdirSync(credentialsDir(home)).filter((name) => pattern.test(name)).sort().map((name) => path.join(credentialsDir(home), name));
+}
+
 function removeFile(file: string): void {
   fs.rmSync(file, { force: true });
 }
@@ -180,6 +191,25 @@ export class StoredCredentialSource {
     return record;
   }
 
+  /** Every email credential of this holder that can be used now. One that fails its check is left out, and stays on disk. */
+  async list(input: { readonly holderDid: string; readonly now?: Date }): Promise<{ readonly address: string; readonly record: StoredEmailProofRecord }[]> {
+    const out: { address: string; record: StoredEmailProofRecord }[] = [];
+    for (const file of filesOf(this.home, /^credential-[0-9a-f]{64}\.json$/)) {
+      const address = readOwnerOnly<StoredEmailProofRecord | null>(this.home, file)?.claims?.email;
+      if (typeof address !== 'string') continue;
+      const requirement = emailProofRequirement(address);
+      const requirementDigest = await credentialRequirementDigest(requirement);
+      if (credentialFile(this.home, input.holderDid, requirementDigest) !== file) continue;
+      try {
+        const record = await this.find({ requirement, requirementDigest, ...input });
+        if (record) out.push({ address, record });
+      } catch (error) {
+        if (!(error instanceof CourierError && error.code === 'credential-record-invalid')) throw error;
+      }
+    }
+    return out;
+  }
+
   async store(input: { readonly result: EmailProofResult; readonly requirement: CredentialRequirement; readonly requirementDigest: string; readonly holderDid: string; readonly now?: Date }): Promise<StoredEmailProofRecord> {
     const now = input.now ?? new Date();
     // The courier stores the ticket (did:key) credential only; a held (account) result is kept by the held store.
@@ -203,5 +233,108 @@ export class StoredCredentialSource {
     }
     writeOwnerOnly(this.home, credentialFile(this.home, input.holderDid, input.requirementDigest), record);
     return record;
+  }
+}
+
+/** An X credential of this profile. `credential` is the SD-JWT. */
+export interface StoredXCredential {
+  readonly xAccountId: string;
+  readonly handle: string;
+  readonly credentialId: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly credential: string;
+}
+
+const segment = (raw: string | undefined): unknown => JSON.parse(Buffer.from(raw ?? '', 'base64url').toString('utf8'));
+
+/**
+ * Stored X credentials (`tinycloud.x-verification/v2`) of a Courier profile, and the request that is still waiting for its
+ * post. A file holds only the credential: what `find` and `list` return is read from the credential after its signature,
+ * holder and account were checked. An expired credential is deleted, one that fails its check is kept and refused.
+ */
+export class StoredXCredentials {
+  constructor(
+    private readonly home: string,
+    private readonly verify: CredentialVerifier = RECIPIENT_VERIFIERS['tinycloud.x-verification/v2'],
+  ) {}
+
+  private file(holderDid: string, xAccountId: string): string {
+    return path.join(credentialsDir(this.home), `x-credential-${sha256Hex(`${holderDid}\n${xAccountId}`)}.json`);
+  }
+
+  private read(credential: unknown, holder: string): StoredXCredential {
+    try {
+      if (typeof credential !== 'string') throw new Error('no credential');
+      const [jwt, ...disclosures] = credential.split('~');
+      const { iat, exp, jti } = segment(jwt!.split('.')[1]) as { iat: number; exp: number; jti: string };
+      // Checked at the time it was issued, so one that has expired since is told apart from one that is not genuine.
+      const xAccountId = this.verify({ credential, holder, at: iat * 1000 });
+      const handle = disclosures.filter(Boolean).map((d) => segment(d) as unknown[]).find((d) => d[1] === 'xHandle')?.[2];
+      if (typeof handle !== 'string' || !X_HANDLE.test(handle)) throw new Error('no handle');
+      return { xAccountId, handle, credentialId: jti, issuedAt: new Date(iat * 1000).toISOString(), expiresAt: new Date(exp * 1000).toISOString(), credential };
+    } catch (cause) {
+      throw new CourierError('credential-record-invalid', 'Stored credential failed offline verification and was not returned. Run `credential acquire` again.', { cause });
+    }
+  }
+
+  private load(file: string, holderDid: string, now: Date): StoredXCredential | undefined {
+    const saved = readOwnerOnly<{ credential?: unknown } | null>(this.home, file);
+    if (saved === undefined) return undefined;
+    const found = this.read(saved?.credential, holderDid);
+    if (this.file(holderDid, found.xAccountId) !== file) throw new CourierError('credential-record-invalid', 'Stored credential is for another X account and was not returned.');
+    if (Date.parse(found.expiresAt) - EXPIRY_MARGIN_MS > now.getTime()) return found;
+    removeFile(file);
+    return undefined;
+  }
+
+  find(input: { readonly holderDid: string; readonly xAccountId: string; readonly now?: Date }): StoredXCredential | undefined {
+    return this.load(this.file(input.holderDid, input.xAccountId), input.holderDid, input.now ?? new Date());
+  }
+
+  /** Every X credential of this holder that can be used now. One that fails its check is left out, and stays on disk. */
+  list(input: { readonly holderDid: string; readonly now?: Date }): StoredXCredential[] {
+    return filesOf(this.home, /^x-credential-[0-9a-f]{64}\.json$/).flatMap((file) => {
+      try {
+        return this.load(file, input.holderDid, input.now ?? new Date()) ?? [];
+      } catch (error) {
+        if (error instanceof CourierError && error.code === 'credential-record-invalid') return [];
+        throw error;
+      }
+    });
+  }
+
+  store(input: { readonly result: XProofResult; readonly holderDid: string }): StoredXCredential {
+    const found = this.read(input.result.credential, input.holderDid);
+    if (found.xAccountId !== input.result.xAccountId) throw new CourierError('credential-record-invalid', 'Issued credential is for another X account and was not stored.');
+    writeOwnerOnly(this.home, this.file(input.holderDid, found.xAccountId), { type: 'CourierXCredential', version: 1, credential: found.credential });
+    return found;
+  }
+
+  private pendingFile(handle: string): string {
+    return path.join(credentialsDir(this.home), `x-pending-${sha256Hex(handle.toLowerCase())}.json`);
+  }
+
+  /** The request that waits for a post of `handle`, while there is time left. */
+  pending(handle: string, now = new Date()): XProofPending | undefined {
+    const file = this.pendingFile(handle);
+    const saved = readOwnerOnly<Record<string, unknown> | null>(this.home, file);
+    if (saved === undefined) return undefined;
+    const fields = ['handle', 'requestId', 'verifier', 'holderDid', 'statement', 'createdAt', 'expiresAt'] as const;
+    if (!saved || !fields.every((name) => typeof saved[name] === 'string')) {
+      removeFile(file);
+      throw new CourierError('credential-store-invalid', 'Pending X verification file is invalid and was deleted.');
+    }
+    if (Date.parse(saved.expiresAt as string) > now.getTime()) return Object.fromEntries(fields.map((name) => [name, saved[name]])) as unknown as XProofPending;
+    removeFile(file);
+    return undefined;
+  }
+
+  putPending(pending: XProofPending): void {
+    writeOwnerOnly(this.home, this.pendingFile(pending.handle), pending);
+  }
+
+  removePending(handle: string): void {
+    removeFile(this.pendingFile(handle));
   }
 }

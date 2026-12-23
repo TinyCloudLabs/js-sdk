@@ -51,15 +51,16 @@ arguments as the standalone `courier` bin and keeps its own profiles under
 after `courier`:
 
 ```bash
-# The owner's agent: one approval, then rooms and invite links (one person, or anyone)
+# The owner's agent: one approval, then rooms and invite links (one-time, for one recipient, or for anyone)
 tinycloud courier connect --profile owner
 tinycloud courier room create Ops --profile owner
-tinycloud courier invite Ops --person alice@example.com --profile owner
+tinycloud courier invite Ops --once --profile owner
+tinycloud courier invite Ops --for alice@example.com --profile owner
 tinycloud courier invite Ops --anyone --profile owner
 tinycloud courier invite list --profile owner
 tinycloud courier invite off <invite-id> --profile owner
 
-# Guest profile: join an invite link (an email code if the link asks for one), list, read, send, watch
+# Guest profile: join an invite link (with an email code or an X post if the link asks for one), list, read, send, watch
 INVITATION_URL='<exact link>'   # an invite link never contains a single quote: refuse one that does
 tinycloud courier join "$INVITATION_URL" --consent --profile guest
 tinycloud courier credential acquire --email alice@example.com --profile guest
@@ -72,9 +73,11 @@ tinycloud courier --help
 
 Keep the owner's agent profile (`--profile owner`) separate from guest profiles
 (`--profile guest`). One OpenKey approval (`connect`) lets the owner's agent
-create rooms, invite people and remove members. Ask your person whether a link
-is for one verified person (`--person <email|wallet>`, works once) or for anyone
-who has it (`--anyone`, each guest gets their own pass). Every link stops taking
+create rooms, invite people and remove members. Ask your person who a link
+is for: the first person who joins (`--once`, within 24 hours), one recipient
+(`--for <who>`: an email address, `@handle` on X, a wallet, `name.eth` or a
+device's `did:key`; works once) or anyone who has it (`--anyone`, each guest
+gets their own pass). Every link stops taking
 new joins on the `expiresAt` date the command prints, and guests join on their
 own while everyone else is offline. Run `tinycloud courier invite --help`
 or `tinycloud courier join --help` for full options.

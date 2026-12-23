@@ -88,6 +88,8 @@ test('a published state replaces only an earlier state of the same room and devi
     assert.throws(() => keepPublished(before, next), /another room or device/);
   }
   for (const old of [before, after]) assert.throws(() => keepPublished(after, old), /not a later one/);
+  // The epoch it names is the one its own state is in.
+  for (const epoch of [after.epoch + 1, after.epoch - 1]) assert.throws(() => keepPublished(before, { ...after, epoch }), /not a later one/);
   keepPublished(before, after);
   await commitMembership(after, { proof: x.proof });
 });

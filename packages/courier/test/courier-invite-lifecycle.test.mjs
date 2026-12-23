@@ -1,16 +1,16 @@
-// How an invite is made, turned off and cleaned up, and how the invites saved by Courier 0.15 are carried over.
+// How an invite is made, turned off and cleaned up.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { base64urlnopad } from '@scure/base';
 import { device } from '../dist/mls/mls.js';
 import { inviteBundleKey, parseInviteStub } from '../dist/mls/v2/bundle.js';
 import { CLOCK_SKEW_MS, lastLink } from '../dist/mls/v2/capability.js';
-import { upgradeVault } from '../dist/mls/v2/cutover.js';
 import { invitePolicyKey, inviteStatusKey } from '../dist/mls/v2/invite.js';
 import { kvRoomNode, NodeError } from '../dist/mls/v2/node.js';
 import * as client from '../dist/mls/v2/room.js';
 import { openRooms } from '../dist/mls/v2/workspace.js';
-import { emailIssuer, joinRooms, MANAGER, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
+import { joinRooms, MANAGER, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
+import { ANYONE, to } from './support/rooms.mjs';
 
 const HOST = 'https://node.example';
 const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -77,10 +77,10 @@ test('an invite that could not be saved on this device is taken back', async () 
   const node = memoryNode(), a = await member(node, { owner: wallet(), name: 'A' });
   const id = await a.rooms.createRoom('R');
   a.vault.fail = true;
-  await assert.rejects(a.rooms.invite(id), /disk full/);
+  await assert.rejects(a.rooms.invite(id, to('bea@example.com', 'Bea')), /disk full/);
   a.vault.fail = false;
   assert.deepEqual(bundles(node), []);
-  assert.deepEqual((await a.rooms.invites()).map((i) => i.active), [false]);
+  assert.deepEqual((await a.rooms.invites()).map((i) => i.state), ['off']);
 });
 
 // ---------- the delete itself ----------
@@ -145,12 +145,12 @@ const texts = (r) => r.snapshot().messages.map((m) => m.text);
 
 test('while earlier guests still use the ticket, the invite is already closed and its sealed copy is gone', async () => {
   const node = memoryNode(), a = await member(node, { owner: wallet(), name: 'A' }), b = await member(node, { name: 'B' });
-  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id);
+  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id, ANYONE);
   await joinRooms(node, b.rooms, link.url);
   await a.rooms.inviteOff(link.inviteId);
   assert.ok(!node.revoked.has(parseInviteStub(link.url).ticketCid));
   assert.deepEqual(bundles(node), []);
-  await assert.rejects(openLink(node, link.url), (e) => e.problem === 'inactive' && /was turned off/.test(e.message));
+  await assert.rejects(openLink(node, link.url), (e) => e.problem === 'off' && /was turned off/.test(e.message));
   await settle(a.rooms, b.rooms);
   assert.ok(node.revoked.has(parseInviteStub(link.url).ticketCid));
   await assert.rejects(openLink(node, link.url), (e) => e.problem === 'inactive' && /no longer available/.test(e.message));
@@ -161,7 +161,7 @@ test('while earlier guests still use the ticket, the invite is already closed an
 
 test('removing a member deletes the sealed copy of the invite it came by', async () => {
   const node = memoryNode(), a = await member(node, { owner: wallet(), name: 'A' }), b = await member(node, { name: 'B' });
-  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id), kept = await a.rooms.invite(id);
+  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id, ANYONE), kept = await a.rooms.invite(id, ANYONE);
   await joinRooms(node, b.rooms, link.url);
   await settle(a.rooms, b.rooms);
   await a.rooms.removeMember(id, b.key.did);
@@ -171,7 +171,7 @@ test('removing a member deletes the sealed copy of the invite it came by', async
 
 test('a member is removed even when its invite cannot be ended now, and turning the invite off again finishes', async () => {
   const node = memoryNode(), a = await member(node, { owner: wallet(), name: 'A' }), b = await member(node, { name: 'B' });
-  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id);
+  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id, ANYONE);
   await joinRooms(node, b.rooms, link.url);
   await settle(a.rooms, b.rooms);
   let broken = true;
@@ -185,7 +185,7 @@ test('a member is removed even when its invite cannot be ended now, and turning 
 
 test('a guest that lost its place comes back without reading the link again', async () => {
   const node = memoryNode(), a = await member(node, { owner: wallet(), name: 'A' }), b = await member(node, { name: 'B' });
-  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id);
+  const id = await a.rooms.createRoom('R'), link = await a.rooms.invite(id, ANYONE);
   await joinRooms(node, b.rooms, link.url);
   const reads = node.reads.length;
   // The saved place is one the room no longer has a way forward from.
@@ -200,144 +200,4 @@ test('a guest that lost its place comes back without reading the link again', as
   await a.rooms.refresh();
   assert.deepEqual(texts(a.rooms), ['back']);
   assert.equal(node.reads.length, reads);
-});
-
-// ---------- the vault of Courier 0.15 ----------
-/** The link Courier 0.15 made and saved for the same invite. */
-function oldLink(l) {
-  const q = new URLSearchParams({
-    v: '3', account: l.account, room: l.room, spaceId: l.spaceId, host: l.host, inviteKey: base64urlnopad.encode(l.inviteKey),
-    inviteTicket: base64urlnopad.encode(new TextEncoder().encode(JSON.stringify(l.inviteTicket))), metaKey: base64urlnopad.encode(l.metaKey),
-  });
-  return `https://courier.tinycloud.xyz/join?format=3&courier=0.15.0&cli=1.28.0#${q}`;
-}
-/** Two guests came by one invite, a second invite is unused, a third is off and held for its guest. */
-async function oldProfile({ spoil } = {}) {
-  const node = memoryNode(), owner = wallet(), issuer = emailIssuer(), recipients = { email: issuer.verifier };
-  const a = await member(node, { owner, name: 'A', recipients });
-  const id = await a.rooms.createRoom('Launch');
-  const used = await a.rooms.invite(id), unused = await a.rooms.invite(id, { recipient: 'bea@example.com' }), held = await a.rooms.invite(id);
-  const opened = Object.fromEntries(await Promise.all([used, unused, held].map(async (i) => [i.inviteId, await openLink(node, i.url)])));
-  const b = await member(node, { name: 'B' }), c = await member(node, { name: 'C' });
-  await joinRooms(node, b.rooms, used.url);
-  await joinRooms(node, c.rooms, held.url);
-  await a.rooms.inviteOff(held.inviteId);
-  const back = (vault, fn) => { const s = JSON.parse(vault.value); s.v = 5; fn(s); return JSON.stringify(s); };
-  a.vault.value = back(a.vault, (s) => {
-    s.links = { [used.inviteId]: oldLink(opened[used.inviteId]), [unused.inviteId]: oldLink(opened[unused.inviteId]) };
-    s.rooms[id].holding = { [held.inviteId]: { ticket: opened[held.inviteId].inviteTicket, guests: s.rooms[id].holding[held.inviteId].guests } };
-    spoil?.(s, { id, used, unused, held });
-  });
-  b.vault.value = back(b.vault, (s) => { delete s.rooms[id].invite; s.rooms[id].url = oldLink(opened[used.inviteId]); });
-  c.vault.value = back(c.vault, (s) => { delete s.rooms[id].invite; s.rooms[id].url = oldLink(opened[held.inviteId]); });
-  // Courier 0.15 kept nothing to open next to the invite.
-  for (const k of bundles(node)) node.store.delete(k);
-  return { node, a, b, c, id, used, unused, held, cid: Object.fromEntries([used, unused, held].map((i) => [i.inviteId, parseInviteStub(i.url).ticketCid])) };
-}
-
-test('the saved invites of Courier 0.15 are carried over once, with the id that ends each ticket', async () => {
-  const x = await oldProfile(), saves = x.a.vault.saves;
-  const rooms = await x.a.open();
-  assert.equal(x.a.vault.saves, saves + 1, 'one write');
-  const s = JSON.parse(x.a.vault.value);
-  assert.equal(s.v, 6);
-  for (const i of [x.used, x.unused]) { assert.equal(s.links[i.inviteId].ticketCid, x.cid[i.inviteId]); assert.match(s.links[i.inviteId].url, /format=3/); }
-  assert.deepEqual(s.rooms[x.id].holding, { [x.held.inviteId]: { cid: x.cid[x.held.inviteId], guests: [x.c.key.did] } });
-  assert.deepEqual([s.unread, s.notices], [undefined, undefined]);
-  assert.deepEqual(rooms.snapshot().rooms.map((r) => r.name), ['Launch']);
-  await x.a.open();
-  assert.equal(x.a.vault.saves, saves + 1, 'and not again');
-  // A guest keeps its room, and what it needs to come back to it.
-  const guest = await x.b.open();
-  const g = JSON.parse(x.b.vault.value).rooms[x.id];
-  assert.equal(g.invite.room, x.id);
-  assert.ok(!('url' in g));
-  await guest.send(x.id, 'here');
-});
-
-test('an invite of Courier 0.15 is turned off by its ticket\'s id after the update', async () => {
-  const x = await oldProfile();
-  const a = await x.a.open(), b = await x.b.open(), c = await x.c.open();
-  await a.inviteOff(x.unused.inviteId);
-  assert.ok(x.node.revoked.has(x.cid[x.unused.inviteId]));
-  // One with guests ends once they hold their own tickets, and so does the one held from before.
-  await a.inviteOff(x.used.inviteId);
-  await settle(a, b, c);
-  assert.ok(x.node.revoked.has(x.cid[x.used.inviteId]));
-  assert.ok(x.node.revoked.has(x.cid[x.held.inviteId]), 'the invite that was already off');
-  assert.equal(JSON.parse(x.a.vault.value).rooms[x.id].holding, undefined);
-  for (const [r, text] of [[b, 'from b'], [c, 'from c']]) await r.send(x.id, text);
-  await a.refresh();
-  assert.deepEqual(texts(a).sort(), ['from b', 'from c']);
-});
-
-test('removing a member of Courier 0.15 ends the invite it came by, live or held', async () => {
-  const x = await oldProfile();
-  const a = await x.a.open(), b = await x.b.open(), c = await x.c.open();
-  await a.removeMember(x.id, x.b.key.did);
-  assert.ok(x.node.revoked.has(x.cid[x.used.inviteId]));
-  await a.removeMember(x.id, x.c.key.did);
-  assert.ok(x.node.revoked.has(x.cid[x.held.inviteId]));
-  assert.deepEqual(a.snapshot().rooms[0].members, [x.a.key.did]);
-  for (const r of [b, c]) await assert.rejects(r.send(x.id, 'hi'));
-  assert.deepEqual((await a.invites()).filter((i) => i.active).map((i) => i.inviteId), [x.unused.inviteId]);
-});
-
-test('the update is all or nothing: when it cannot be saved, the saved rooms stay as they were and nothing is ended', async () => {
-  const x = await oldProfile();
-  const before = x.a.vault.value, store = new Map(x.node.store), revoked = [...x.node.revoked];
-  x.a.vault.fail = true;
-  let connected = 0;
-  await assert.rejects(x.a.open({ connect: async () => { connected++; return { node: x.node }; } }), (e) => {
-    assert.deepEqual([e.code, e.message], ['vault-upgrade', "Couldn't finish updating your invites. Try again in a moment."]);
-    return true;
-  });
-  assert.equal(x.a.vault.value, before);
-  assert.deepEqual([new Map(x.node.store), [...x.node.revoked], connected], [store, revoked, 0]);
-  x.a.vault.fail = false;
-  const a = await x.a.open();
-  await a.inviteOff(x.unused.inviteId);
-  assert.ok(x.node.revoked.has(x.cid[x.unused.inviteId]));
-});
-
-test('a vault that cannot be opened says so in one plain line', async () => {
-  const x = await oldProfile();
-  const vault = { ...x.a.vault, load: async () => { throw new Error('EIO: i/o error, read'); } };
-  await assert.rejects(x.a.open({ vault }), (e) => e.code === 'vault-unavailable' && e.message === "Couldn't open the saved rooms. Try again in a moment.");
-});
-
-test('the update reads the old vault and changes nothing in it', async () => {
-  const x = await oldProfile(), old = JSON.parse(x.a.vault.value), copy = structuredClone(old);
-  await upgradeVault(old);
-  assert.deepEqual(old, copy);
-});
-
-for (const [what, spoil, name] of [
-  ['a link that cannot be read', (s, x) => { s.links[x.unused.inviteId] = 'https://courier.tinycloud.xyz/join?format=3#v=3&room=x'; }, 'unused'],
-  ['a link of another invite', (s, x) => { s.links[x.unused.inviteId] = s.links[x.used.inviteId]; }, 'unused'],
-  ['a held ticket that cannot be read', (s, x) => { s.rooms[x.id].holding[x.held.inviteId].ticket = { root: 'x' }; }, 'held'],
-]) test(`${what} is not dropped in silence: the invite is turned off and named`, async () => {
-  const x = await oldProfile({ spoil });
-  const a = await x.a.open(), lost = x[name];
-  assert.deepEqual(JSON.parse(x.a.vault.value).unread, [lost.inviteId]);
-  assert.deepEqual(await a.takeNotices(), [], 'nothing is said before it is done');
-  await a.refresh();
-  const lines = await a.takeNotices();
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], name === 'unused' ? /bea@example\.com in "Launch"/ : /anyone with the link in "Launch"/);
-  assert.ok(!/[\u2014{}]/.test(lines[0]));
-  assert.equal(JSON.parse(x.node.store.get(inviteStatusKey(lost.inviteId))).status, 'off');
-  assert.equal((await a.invites()).find((i) => i.inviteId === lost.inviteId).active, false);
-  assert.deepEqual([JSON.parse(x.a.vault.value).unread, await a.takeNotices()], [undefined, []], 'said once');
-});
-
-test('an unreadable invite waits for the node to come back', async () => {
-  const x = await oldProfile({ spoil: (s, y) => { s.links[y.unused.inviteId] = 'x'; } });
-  let up = false;
-  const a = await x.a.open({ connect: async () => { if (!up) throw down(); return { node: x.node }; } });
-  await a.refresh();
-  assert.deepEqual([await a.takeNotices(), JSON.parse(x.a.vault.value).unread], [[], [x.unused.inviteId]]);
-  up = true;
-  await a.refresh();
-  assert.equal((await a.takeNotices()).length, 1);
 });

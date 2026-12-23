@@ -33,7 +33,7 @@ async function setup(n) {
   const general = await owner.createRoom('General');
   const agents = [];
   for (let i = 0; i < n; i++) {
-    const link = await owner.invite(general, { role: 'agent' });
+    const link = await owner.invite(general, { mode: 'anyone' });
     const a = await open(i === 0 ? 'Worker' : `Worker ${i + 1}`);
     await joinRooms(node, a, link.url);
     agents.push({ a });
@@ -260,7 +260,7 @@ test('Independent zero-Courier HTTP client interoperates over createA2AHttpHandl
   await a.refresh();
   await owner.refresh();
   const room2 = await owner.createRoom('ops');
-  await joinRooms(node, a, (await owner.invite(room2, { role: 'agent' })).url);
+  await joinRooms(node, a, (await owner.invite(room2, { mode: 'anyone' })).url);
   await owner.refresh();
   await a.refresh();
 

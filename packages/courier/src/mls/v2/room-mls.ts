@@ -29,7 +29,9 @@ import {
   authDigest, canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, validRoomId, verifyCapabilityProof,
   type CapabilityProof, type CourierAbility, type RevokedSet, type VerifiedCapability,
 } from './capability.js'
-import {verifyInviteJoin, type InviteJoin, type RecipientVerifiers} from './invite.js'
+import {ROOM_FORMAT} from './compat.js'
+import {isOneTime, verifyInviteJoin, type InviteJoin} from './invite.js'
+import type {RecipientVerifiers} from './proof.js'
 import {publishedLeaves} from './tree.js'
 
 export const GROUP_LABEL='xyz.tinycloud.courier/mls/v2/group'
@@ -47,7 +49,7 @@ const dec=new TextDecoder('utf-8',{fatal:true})
 export type RecordKind='create'|'member'|'external'
 export interface CommitActions{add?:string[];remove?:string[];/** Invites this record turns off (needs invite.issue). */off?:string[]}
 export interface CommitAuth{
-  v:2
+  v:typeof ROOM_FORMAT
   account:string
   room:string
   /** The epoch this record creates. */
@@ -61,7 +63,7 @@ export interface CommitAuth{
   proof?:CapabilityProof
   actions:CommitActions
   invite?:InviteJoin
-  /** Person invites spent so far in this room, after this record. */
+  /** One-time invites spent so far in this room, after this record. */
   spent:string[]
   /**
    * Invites turned off so far in this room, after this record. It is room state like `spent`: every member derives
@@ -70,7 +72,7 @@ export interface CommitAuth{
   off:string[]
 }
 export interface CommitRecord{
-  v:2
+  v:typeof ROOM_FORMAT
   room:string
   epoch:number
   kind:RecordKind
@@ -230,7 +232,9 @@ export function keepPublished(before:Room,after:Room){
   const w=parseSecret(before),state=decode(clientStateDecoder,unb64(w.client)),next=parseSecret(after)
   if(next.account!==w.account||next.room!==w.room||next.me!==w.me)fail('room state belongs to another room or device')
   if(!state)return
-  if(after.epoch<=Number(state.groupContext.epoch))fail('room state is not a later one')
+  // The epoch `after` names is the one its own state is in, and it is a later one than `before`.
+  const held=next.client?decode(clientStateDecoder,unb64(next.client)):undefined
+  if(!held||Number(held.groupContext.epoch)!==after.epoch||after.epoch<=Number(state.groupContext.epoch))fail('room state is not a later one')
   spentStates.add(stateDigest(w));bounded(spentStates)
   committed.add(epochKey(w,state));bounded(committed)
   const key=floorKey(w,state)
@@ -264,7 +268,7 @@ async function publishGroupInfo(state:ClientState,auth:CommitAuth){
 const ABILITY_FOR_ADD:CourierAbility[]=['room.admit','agent.add']
 function sameList(a:readonly string[]|undefined,b:readonly string[]){const x=[...(a??[])].sort(),y=[...b].sort();return x.length===y.length&&x.every((v,i)=>v===y[i])}
 function checkAuthShape(auth:CommitAuth,record:CommitRecord){
-  if(!auth||auth.v!==2||auth.room!==record.room||auth.epoch!==record.epoch||auth.kind!==record.kind||auth.at!==record.at)fail('record auth does not match the record')
+  if(!auth||auth.v!==ROOM_FORMAT||auth.room!==record.room||auth.epoch!==record.epoch||auth.kind!==record.kind||auth.at!==record.at)fail('record auth does not match the record')
   if(!canonicalAccount(auth.account)||canonicalAccount(auth.account)!==auth.account)fail('record auth names an invalid account')
   if(!ed25519KeyOfDid(auth.by)||didKeyOf(ed25519KeyOfDid(auth.by)!)!==auth.by)fail('record signer is not a did:key')
   if(!Number.isSafeInteger(auth.at)||auth.at<0)fail('record time is invalid')
@@ -315,7 +319,7 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
  * member tree with `auth.by` in it, and `auth.by` holds the capability its declared actions need.
  */
 export async function verifyRecord(record:CommitRecord,account:string,room:string,opts:VerifyOptions={}):Promise<{gi:GroupInfo}>{
-  if(!record||record.v!==2||record.room!==room||!Number.isSafeInteger(record.epoch)||record.epoch<0)fail('malformed record')
+  if(!record||record.v!==ROOM_FORMAT||record.room!==room||!Number.isSafeInteger(record.epoch)||record.epoch<0)fail('malformed record')
   if(record.kind!=='create'&&record.kind!=='member'&&record.kind!=='external')fail('malformed record')
   checkAuthShape(record.auth,record)
   if(record.auth.account!==account)fail('record is for a different account')
@@ -350,8 +354,8 @@ function follow(prev:{at:number;off:readonly string[];spent:readonly string[]},a
   if(auth.at<prev.at)fail('record time goes backwards')
   const off=[...prev.off,...(auth.actions.off??[]).filter(id=>!prev.off.includes(id))]
   if(!sameList(auth.off,off))fail('record off list does not match room history')
-  // A one-person invite works once; the device that used it may come back with it while it still has its place.
-  const once=auth.invite?.policy.mode==='person'?auth.invite.policy.inviteId:undefined
+  // A one-time invite works once; the device that used it may come back with it while it still has its place.
+  const once=auth.invite&&isOneTime(auth.invite.policy)?auth.invite.policy.inviteId:undefined
   const reused=once!==undefined&&prev.spent.includes(once)
   if(reused&&!present(auth.by))fail('invite already used')
   const spent=once!==undefined&&!reused?[...prev.spent,once]:[...prev.spent]
@@ -386,13 +390,13 @@ export async function createRoom(me:Device,args:{account:string;room:string;proo
   if(!validRoomId(args.room))fail('invalid room id')
   const {id,seed,pub}=deviceKey(me)
   const at=creationTime(args.at,0)
-  const auth:CommitAuth={v:2,account,room:args.room,epoch:0,kind:'create',by:id,at,proof:args.proof,actions:{},spent:[],off:[]}
+  const auth:CommitAuth={v:ROOM_FORMAT,account,room:args.room,epoch:0,kind:'create',by:id,at,proof:args.proof,actions:{},spent:[],off:[]}
   await authorize(auth,{})
   const ctx=await context()
   const kp=await freshPackage(id,seed,pub)
   const state=await mlsCreateGroup({context:ctx,groupId:groupIdFor(account,args.room),keyPackage:kp.publicPackage,privateKeyPackage:kp.privatePackage})
   const groupInfo=await publishGroupInfo(state,auth)
-  const record:CommitRecord={v:2,room:args.room,epoch:0,kind:'create',groupInfo,auth,at}
+  const record:CommitRecord={v:ROOM_FORMAT,room:args.room,epoch:0,kind:'create',groupInfo,auth,at}
   return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent:[],used:[],off:[]},state),record}
 }
 
@@ -427,7 +431,7 @@ export async function commitMembership(g:Room,args:{add?:string[];remove?:string
   }
   if(leaves(state.ratchetTree).length+added.length-removed.length>MAX_ROOM_MEMBERS)fail('room is full')
   const epoch=Number(state.groupContext.epoch)+1
-  const auth:CommitAuth={v:2,account:w.account,room:w.room,epoch,kind:'member',by:w.me,at,...(args.proof?{proof:args.proof}:{}),
+  const auth:CommitAuth={v:ROOM_FORMAT,account:w.account,room:w.room,epoch,kind:'member',by:w.me,at,...(args.proof?{proof:args.proof}:{}),
     actions:{...(added.length?{add:added}:{}),...(removed.length?{remove:removed}:{}),...(turnedOff.length?{off:turnedOff}:{})},spent:w.spent,off}
   await authorize(auth,{})
   const r=await createCommit({context:ctx,state,extraProposals:proposals as never,ratchetTreeExtension:true,authenticatedData:authDigest(auth)})
@@ -435,7 +439,7 @@ export async function commitMembership(g:Room,args:{add?:string[];remove?:string
   wipe(r.consumed)
   committed.add(epochKey(w,state));bounded(committed)
   const groupInfo=await publishGroupInfo(r.newState,auth)
-  const record:CommitRecord={v:2,room:w.room,epoch,kind:'member',commit:wire('commit',encode(mlsMessageEncoder,r.commit)),
+  const record:CommitRecord={v:ROOM_FORMAT,room:w.room,epoch,kind:'member',commit:wire('commit',encode(mlsMessageEncoder,r.commit)),
     ...(r.welcome?{welcome:wire('welcome',encode(mlsMessageEncoder,r.welcome))}:{}),groupInfo,auth,at}
   return {room:save({...w,at,off,used:[...w.used,...refs]},r.newState,hash),record}
 }
@@ -464,12 +468,12 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   // The room's own record says whether this invite is still on; the same rule every member applies in advance().
   if(args.invite&&args.from.auth.off.includes(args.invite.policy.inviteId))fail('this invitation was turned off','invite-off')
   const epoch=args.from.epoch+1
-  const once=args.invite?.policy.mode==='person'?args.invite.policy.inviteId:undefined
+  const once=args.invite&&isOneTime(args.invite.policy)?args.invite.policy.inviteId:undefined
   const used=once!==undefined&&args.from.auth.spent.includes(once)
-  // A one-person invite works once; the device that used it may rejoin with it while it is still in the room.
+  // A one-time invite works once; the device that used it may rejoin with it while it is still in the room.
   if(used&&(!args.resync||!inPublishedRoom(gi,id)))fail('this invite was already used','invite-used')
   const spent=once!==undefined&&!used?[...args.from.auth.spent,once]:args.from.auth.spent
-  const auth:CommitAuth={v:2,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent,off:args.from.auth.off}
+  const auth:CommitAuth={v:ROOM_FORMAT,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent,off:args.from.auth.off}
   await authorize(auth,args.verify??{})
   const ctx=await context()
   const kp=await freshPackage(id,seed,pub)
@@ -478,7 +482,7 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   if(tree.filter(l=>l.id===id).length!==1)fail('device is not in the joined room')
   if(tree.length>MAX_ROOM_MEMBERS)fail('room is full')
   const groupInfo=await publishGroupInfo(newState,auth)
-  const record:CommitRecord={v:2,room:args.room,epoch,kind:'external',
+  const record:CommitRecord={v:ROOM_FORMAT,room:args.room,epoch,kind:'external',
     commit:wire('commit',encode(mlsMessageEncoder,{wireformat:wireformats.mls_public_message,version:protocolVersions.mls10,publicMessage:commit.publicMessage} as never)),
     groupInfo,auth,at}
   return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent,used:[],off:args.from.auth.off},newState),record}
@@ -656,6 +660,6 @@ export async function open(g:Room,packet:string,opts:{at?:number;revoked?:Revoke
 export function members(g:Room){const {state}=load(g);return state.groupActiveState.kind==='active'?leaves(state.ratchetTree).map(l=>l.id):[]}
 /** This device's did:key in a room state. */
 export function me(g:Room){return parseSecret(g).me}
-/** One-person invites used so far in a room state. */
+/** One-time invites used so far in a room state. */
 export function spentInvites(g:Room):readonly string[]{return parseSecret(g).spent}
 export {CLOCK_SKEW_MS}

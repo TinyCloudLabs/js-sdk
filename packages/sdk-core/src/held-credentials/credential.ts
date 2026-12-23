@@ -14,7 +14,7 @@ import {
 import { asciiBytes, decodeBase64Url, decodeUtf8, encodeBase64Url, isAscii, isObject, parseStrictJson, type Json } from "./encoding";
 import { refuse } from "./errors";
 import { IssuerSet, didMethod, isWellFormedKid, lookupIssuerEntry, type IssuerEntry } from "./issuer-set";
-import { EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, findRow, rowPermitsIssuer, type ProfileRow } from "./rows";
+import { EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, X_HELD_ROW, findRow, rowPermitsIssuer, type ProfileRow } from "./rows";
 
 export interface AcceptedIssuer { issuerDid: string; kid?: string }
 export interface AcceptedProfile { profile: string; profileVersion: number }
@@ -277,12 +277,14 @@ export function toVerifiedCredential(checked: CheckedHeldCredential): VerifiedHe
   };
 }
 
-/** `verifyHeldEmailCredential` output: the shared verified shape plus the signed issuance time (`iat`). The presentation verifier's output has no `issuedAt`. */
-export interface VerifiedHeldEmailCredential extends VerifiedHeldCredential {
+/** Output of the account-held verifiers: the shared verified shape plus the signed issuance time (`iat`). The presentation verifier's output has no `issuedAt`. */
+export interface VerifiedHeldAccountCredential extends VerifiedHeldCredential {
   issuedAt: Date;
 }
 
-export interface HeldEmailCredentialOptions {
+export type VerifiedHeldEmailCredential = VerifiedHeldAccountCredential;
+
+export interface HeldAccountCredentialOptions {
   /** Explicit clock. The verifier never reads one. */
   now: Date;
   issuerSet: IssuerSet;
@@ -293,14 +295,27 @@ export interface HeldEmailCredentialOptions {
   /** The authenticated owner (`did:pkh:eip155:...`). The credential subject must be principal-equal to it. */
   owner: string;
 }
+export type HeldEmailCredentialOptions = HeldAccountCredentialOptions;
 
 /**
  * Verifies a held email credential on its own. No presentation proof and no nonce: the caller must
  * already hold the SD-JWT and have authenticated `owner`. Refuses an owner mismatch with the same
- * code as the presentation path. Synchronous; the email row is fixed.
+ * code as the presentation path. Synchronous; the row is fixed.
  * The code `nonce-account-mismatch` is kept for parity with the presentation path. This path spends no nonce.
  */
 export function verifyHeldEmailCredential(sdJwt: unknown, options: HeldEmailCredentialOptions): VerifiedHeldEmailCredential {
+  return verifyHeldAccountCredential(sdJwt, options, EMAIL_HELD_ROW);
+}
+
+/**
+ * Verifies a held X account credential (`tinycloud.x-held/v1`) on its own, with the same rules as
+ * `verifyHeldEmailCredential`. Match an account on `claims.xAccountId`, a string; a handle can change owner.
+ */
+export function verifyHeldXCredential(sdJwt: unknown, options: HeldAccountCredentialOptions): VerifiedHeldAccountCredential {
+  return verifyHeldAccountCredential(sdJwt, options, X_HELD_ROW);
+}
+
+function verifyHeldAccountCredential(sdJwt: unknown, options: HeldAccountCredentialOptions, row: ProfileRow): VerifiedHeldAccountCredential {
   const { now, issuerSet, acceptedIssuers, didMethods, owner } = options;
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) refuse("bad-config", "now must be a valid Date");
   if (!IssuerSet.is(issuerSet)) refuse("bad-config", "issuerSet must come from parseIssuerSet");
@@ -312,8 +327,8 @@ export function verifyHeldEmailCredential(sdJwt: unknown, options: HeldEmailCred
 
   const checked = checkHeldCredential(sdJwt, {
     now, issuerSet, acceptedIssuers, didMethods,
-    acceptedProfiles: [{ profile: EMAIL_HELD_ROW.profile, profileVersion: EMAIL_HELD_ROW.profileVersion }],
-    rows: [EMAIL_HELD_ROW],
+    acceptedProfiles: [{ profile: row.profile, profileVersion: row.profileVersion }],
+    rows: [row],
   });
   if (!pkhPrincipalsEqual(owner, checked.subject)) refuse("nonce-account-mismatch", "subject is not the authenticated owner");
   return { ...toVerifiedCredential(checked), issuedAt: checked.issuedAt };

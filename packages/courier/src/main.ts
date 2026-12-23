@@ -32,13 +32,17 @@ Rooms & invites:
   room create <name>                               Create a room
   room list                                        List rooms and their members
   room remove <room> <member>                      Remove a member from a room
-  invite <room> --person <email|wallet> | --anyone Create an invite link for one person, or for anyone with it
+  invite <room> --once | --for <who> | --anyone    Create an invite link: for the first person who joins with it, for one
+                                                   named person or device, or for anyone (invite --help)
   invite list [<room>]                             List invite links and who joined
   invite off <invite-id>                           Turn an invite link off
+  id [--profile <name>]                            Print this profile's device id, to be invited with --for
   credential acquire --email <addr> [--code-stdin] [--profile <name>]
-                                                   Acquire a verified email credential for this profile
-  credential show --email <addr> [--profile <name>]
-                                                   Show the stored email credential metadata (never prints secret)
+                                                   Get a verified email credential for this profile
+  credential acquire --x @<handle> [--post-url <link>] [--profile <name>]
+                                                   Get an X account credential for this profile, from a post
+  credential show [--email <addr> | --x @<handle>] [--profile <name>]
+                                                   List the credentials this profile holds (never prints a secret)
   join <invite-link> --consent                     Join a room with an invite link
   status [--profile <name>]                        Show profile connection & grant state
   list [--profile <name>]                          List accessible rooms and members
@@ -121,7 +125,7 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 }
 
 const MLS_COMMANDS = new Set([
-  'connect', 'room', 'invite', 'credential', 'join', 'status', 'list', 'read', 'send', 'reply', 'watch',
+  'connect', 'room', 'invite', 'id', 'credential', 'join', 'status', 'list', 'read', 'send', 'reply', 'watch',
   'orders', 'request', 'approval',
 ]);
 

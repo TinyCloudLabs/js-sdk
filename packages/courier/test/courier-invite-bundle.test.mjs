@@ -7,7 +7,7 @@ import { base64urlnopad } from '@scure/base';
 import { DEFAULT_HOST } from '../dist/keys.js';
 import * as client from '../dist/mls/v2/room.js';
 import {
-  INVITE_OFF_MESSAGE, INVITE_PROBLEM_MESSAGES, InviteLinkProblem, LinkVersionError, buildInviteLink, bundleOf, inviteBundleKey, inviteReadSession,
+  INVITE_PROBLEM_MESSAGES, InviteLinkProblem, LinkVersionError, buildInviteLink, bundleOf, inviteBundleKey, inviteReadSession,
   nodeErrorCode, openInviteBundle, parseInviteStub, resolveInviteLink, sealInviteBundle, stubOf,
 } from '../dist/mls/v2/bundle.js';
 import { LINK_FORMAT, OLD_LINK_MESSAGE } from '../dist/mls/v2/index.js';
@@ -16,7 +16,7 @@ import { lastLink } from '../dist/mls/v2/capability.js';
 import { inviteStatusKey, issueInvite } from '../dist/mls/v2/invite.js';
 import { MANAGER, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
 
-const LABEL = 'xyz.tinycloud.courier/invite-bundle/v4';
+const LABEL = 'xyz.tinycloud.courier/invite-bundle/v5';
 const SOVEREIGN = 'https://node.sovereign.example';
 const seedOf = (d) => base64urlnopad.decode(JSON.parse(d.secret).seed);
 const is = (problem, message = INVITE_PROBLEM_MESSAGES[problem]) => (e) => {
@@ -45,26 +45,27 @@ const accessTo = (get) => () => ({ kv: { get } });
 const answer = (code, status, message = '') => accessTo(async () => ({ ok: false, error: { code, message, meta: { status } } }));
 
 // ---------- the link ----------
-test('an invite link holds four short values and stays within 200 characters on the default node', async () => {
-  for (const [chainId, host, length] of [[1, DEFAULT_HOST, 193], [11155111, DEFAULT_HOST, 200], [1, 'https://' + 'n'.repeat(18), undefined]]) {
+test('an invite link holds five short values and stays within 220 characters on the default node', async () => {
+  for (const [chainId, host, length] of [[1, DEFAULT_HOST, 206], [11155111, DEFAULT_HOST, 213], [1, 'https://' + 'n'.repeat(18), undefined]]) {
     const { url, link } = await made({ w: wallet(chainId), host });
-    assert.match(url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=4&courier=0\.16\.0&cli=1\.29\.0#k=[\w-]{43}&t=[\w-]{43}&a=\d+\.[\w-]{27}(&h=|$)/);
-    if (length) { assert.equal(url.length, length); assert.ok(url.length <= 200); }
+    assert.match(url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=5&courier=0\.18\.0&cli=1\.30\.0#k=[\w-]{43}&t=[\w-]{43}&a=\d+\.[\w-]{27}&x=\d{10}(&h=|$)/);
+    if (length) { assert.equal(url.length, length); assert.ok(url.length <= 220); }
     const stub = parseInviteStub(url);
     assert.deepEqual({ account: stub.account, host: stub.host, ticketCid: stub.ticketCid }, { account: link.account, host, ticketCid: (await lastLink(link.inviteTicket)).cid });
     assert.deepEqual([...stub.inviteKey], [...link.inviteKey]);
   }
 });
 
-test('a person invite has the same short link, and a node of its own adds one value', async () => {
-  const person = await made({ mode: 'person', recipient: { kind: 'email', value: 'someone@example.com' } });
-  assert.equal(person.url.length, 193);
+test('an invite for one person says that it works once, and a node of its own adds one value', async () => {
+  const person = await made({ mode: 'for', recipient: { kind: 'email', value: 'someone@example.com' } });
+  assert.equal(person.url.length, 210);
+  assert.match(person.url, /&o=1$/);
   assert.ok(!person.url.includes('example.com'));
   // The longest name a hosted node of one's own has: 26 characters.
   const host = 'https://a.nodes.example.io';
   assert.equal(host.length, 26);
   const own = await made({ host });
-  assert.equal(own.url.length, 228);
+  assert.equal(own.url.length, 241);
   assert.equal(parseInviteStub(own.url).host, host);
 });
 
@@ -78,17 +79,18 @@ test('reading a link is separate from fetching it, and a link that is not whole 
     ['a cut key', change((n) => n.set('k', n.get('k').slice(0, 20)))], ['a cut ticket', change((n) => n.set('t', n.get('t').slice(0, -2)))],
     ['a cut account', change((n) => n.set('a', n.get('a').slice(0, -3)))], ['an account without a chain', change((n) => n.set('a', n.get('a').slice(2)))],
     ['a node that is not https', change((n) => n.set('h', 'http://node.example'))], ['a node that is not an address', change((n) => n.set('h', 'node'))], ['an empty node', change((n) => n.set('h', ''))],
+    ['no end', change((n) => n.delete('x'))], ['a cut end', change((n) => n.set('x', '17'))], ['an unknown use', change((n) => n.set('o', '2'))],
     ['nothing after the #', `${front}#`], ['no #', front],
   ]) assert.throws(() => parseInviteStub(broken), is('damaged'), what);
   assert.throws(() => parseInviteStub('hello'), /not an invitation link/);
-  assert.throws(() => parseInviteStub(`https://courier.tinycloud.xyz/join?format=3&courier=0.15.0&cli=1.28.0#v=3`), (e) => e instanceof LinkVersionError && e.message === OLD_LINK_MESSAGE);
+  assert.throws(() => parseInviteStub(`https://courier.tinycloud.xyz/join?format=4&courier=0.17.1&cli=1.29.4#k=x`), (e) => e instanceof LinkVersionError && e.message === OLD_LINK_MESSAGE);
   assert.equal(parseInviteStub(`  ${url}\n`).inviteId, parseInviteStub(url).inviteId);
-  for (const name of ['parseInviteStub', 'resolveInviteLink', 'InviteLinkProblem', 'INVITE_PROBLEM_MESSAGES', 'INVITE_OFF_MESSAGE']) assert.ok(name in publicApi, name);
-  assert.equal(LINK_FORMAT.format, 4);
+  for (const name of ['parseInviteStub', 'resolveInviteLink', 'InviteLinkProblem', 'INVITE_PROBLEM_MESSAGES', 'inviteProblem']) assert.ok(name in publicApi, name);
+  assert.equal(LINK_FORMAT.format, 5);
 });
 
 test('the messages are plain sentences', () => {
-  for (const m of [INVITE_OFF_MESSAGE, ...Object.values(INVITE_PROBLEM_MESSAGES)]) assert.ok(!/[\u2014{}]|\b[45]\d\d\b|bundle|ticket|delegation/.test(m), m);
+  for (const m of Object.values(INVITE_PROBLEM_MESSAGES)) assert.ok(!/[\u2014{}]|\b[45]\d\d\b|bundle|ticket|delegation/.test(m), m);
 });
 
 // ---------- the sealed invite ----------
@@ -97,13 +99,13 @@ test('a sealed invite opens to the same invite, and its form is fixed', async ()
   assert.deepEqual(await openInviteBundle(stub, sealed), link);
   const envelope = JSON.parse(sealed);
   assert.deepEqual(Object.keys(envelope).sort(), ['ct', 'iv', 'v']);
-  assert.equal(envelope.v, 4);
+  assert.equal(envelope.v, 5);
   // The same steps with another implementation of the algorithms.
   const key = Buffer.from(hkdfSync('sha256', stub.inviteKey, Buffer.from(stub.inviteId), Buffer.from(LABEL), 32));
   const iv = Buffer.from(envelope.iv, 'base64url'), ct = Buffer.from(envelope.ct, 'base64url');
   assert.equal(iv.length, 12);
   const open = createDecipheriv('aes-256-gcm', key, iv);
-  open.setAAD(Buffer.from([LABEL, '4', stub.inviteId, stub.account, stub.host, stub.ticketCid].join('\n')));
+  open.setAAD(Buffer.from([LABEL, stub.inviteId, stub.account, stub.host, stub.ticketCid, String(stub.expiresAt), 'reusable'].join('\n')));
   open.setAuthTag(ct.subarray(-16));
   const plain = JSON.parse(Buffer.concat([open.update(ct.subarray(0, -16)), open.final()]).toString());
   assert.deepEqual(plain, bundle);
@@ -122,11 +124,13 @@ test('a sealed invite opens only with its own link', async () => {
     ['another node', { ...a.stub, host: SOVEREIGN }, a.sealed],
     ['another ticket', { ...a.stub, ticketCid: b.stub.ticketCid }, a.sealed],
     ['another key', { ...a.stub, inviteKey: b.stub.inviteKey }, a.sealed],
+    ['another end', { ...a.stub, expiresAt: a.stub.expiresAt + 1000 }, a.sealed],
+    ['another use', { ...a.stub, oneTime: true }, a.sealed],
     ['another invite id', { ...a.stub, inviteId: b.stub.inviteId }, a.sealed],
     ['a changed byte', a.stub, JSON.stringify({ ...env, ct: flip(env.ct) })],
     ['a changed nonce', a.stub, JSON.stringify({ ...env, iv: flip(env.iv) })],
     ['another invite in its place', a.stub, b.sealed],
-    ['another envelope version', a.stub, JSON.stringify({ ...env, v: 5 })],
+    ['another envelope version', a.stub, JSON.stringify({ ...env, v: 4 })],
     ['a short nonce', a.stub, JSON.stringify({ ...env, iv: env.iv.slice(0, 8) })],
     ['not JSON', a.stub, 'hello'], ['null', a.stub, 'null'], ['an empty value', a.stub, ''],
   ]) await assert.rejects(opens(stub, sealed), is('damaged'), what);
@@ -136,7 +140,7 @@ test('a sealed invite opens only with its own link', async () => {
 const sealedWith = async (a, over) => sealInviteBundle(a.stub, { ...a.bundle, ...over });
 test('check 1: the sealed invite is this format', async () => {
   const a = await made();
-  await assert.rejects(openInviteBundle(a.stub, await sealedWith(a, { v: 5 })), is('damaged'));
+  await assert.rejects(openInviteBundle(a.stub, await sealedWith(a, { v: 4 })), is('damaged'));
 });
 test('check 1: the sealed invite names the link\'s invite', async () => {
   const a = await made(), b = await made();
@@ -218,7 +222,7 @@ test('an invite that is gone says whether it was turned off', async () => {
   await assert.rejects(openLink(node, inv.url), is('inactive'));
   assert.deepEqual(node.reads.map(([k]) => k), [inviteBundleKey(inv.inviteId), inviteStatusKey(inv.inviteId)]);
   node.raw(inviteStatusKey(inv.inviteId), JSON.stringify({ v: 1, status: 'off', at: Date.now() }));
-  await assert.rejects(openLink(node, inv.url), is('inactive', INVITE_OFF_MESSAGE));
+  await assert.rejects(openLink(node, inv.url), is('off'));
   node.raw(inviteStatusKey(inv.inviteId), 'not json');
   await assert.rejects(openLink(node, inv.url), is('inactive'));
 });
@@ -255,6 +259,6 @@ test('a node that does not answer is unreachable, not the end of the invite', as
   // The invite is gone and its status cannot be read.
   await assert.rejects(read(accessTo(async (key) => key.endsWith('/status') ? { ok: false, error: { code: 'NETWORK_ERROR', meta: { status: 503 } } } : { ok: false, error: { code: 'KV_NOT_FOUND' } })), is('unreachable'));
   await assert.rejects(read(answer('KV_RESPONSE_TOO_LARGE', 413)), is('damaged'));
-  node.raw(inviteBundleKey(inv.inviteId), '{"v":4}');
+  node.raw(inviteBundleKey(inv.inviteId), '{"v":5}');
   await assert.rejects(openLink(node, inv.url), is('damaged'));
 });

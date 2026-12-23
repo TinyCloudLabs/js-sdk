@@ -37,6 +37,7 @@ export interface ProfileRow {
 }
 
 export const HELD_EMAIL_TTL_SECONDS = 365 * 24 * 60 * 60;
+export const HELD_X_TTL_SECONDS = 365 * 24 * 60 * 60;
 export const ACCOUNT_BINDING_DOMAIN = "tinycloud.credentials/account-binding/v1";
 export const KEY_BINDING_DOMAIN = "tinycloud.credentials/key-binding/v1";
 export const EMAIL_KEY_HELD_PROFILE = "tinycloud.email-key-held/v1";
@@ -46,8 +47,11 @@ const ORG_MEMBERSHIP_TTL_SECONDS = 365 * 24 * 60 * 60;
 const ORG_MEMBERSHIP_FREE_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** Org-family issuer DIDs: `did:web:o` + 26 base32 characters + `.orgs.credentials.org`. */
 const ORG_ISSUER_DID_PATTERN = /^did:web:o[a-z2-7]{26}\.orgs\.credentials\.org$/;
-/** The only issuer the email row admits (held-credential-profile-v1 spec). */
-const EMAIL_ISSUER_DID = "did:web:issuer.credentials.org";
+/** The only issuer the email and X rows admit (held-credential-profile-v1 spec). */
+const PERSON_ISSUER_DID = "did:web:issuer.credentials.org";
+/** An X account's permanent numeric ID, kept as text: it can be larger than a JavaScript number holds exactly. */
+const X_ACCOUNT_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
+const X_HANDLE_PATTERN = /^[A-Za-z0-9_]{1,15}$/;
 const ORG_ROLES: readonly string[] = ["member", "admin"];
 const MEMBERSHIP_TYPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -97,7 +101,7 @@ export const EMAIL_HELD_ROW: ProfileRow = freezeRow({
   maxLifetimeSeconds: HELD_EMAIL_TTL_SECONDS,
   statusMethods: ["none"],
   // The email row admits only its literal issuer. The org family and every other DID are refused.
-  permitsIssuer: (issuerDid) => issuerDid === EMAIL_ISSUER_DID,
+  permitsIssuer: (issuerDid) => issuerDid === PERSON_ISSUER_DID,
   validateDisclosed: validateEmailDisclosed,
 });
 
@@ -112,8 +116,30 @@ export const EMAIL_KEY_HELD_ROW: ProfileRow = freezeRow({
   optionalSignedClaims: [],
   maxLifetimeSeconds: HELD_EMAIL_TTL_SECONDS,
   statusMethods: ["none"],
-  permitsIssuer: (issuerDid) => issuerDid === EMAIL_ISSUER_DID,
+  permitsIssuer: (issuerDid) => issuerDid === PERSON_ISSUER_DID,
   validateDisclosed: validateEmailDisclosed,
+});
+
+/** Held X account credential row (`tinycloud.x-held/v1`). Not in `DEFAULT_ROWS`: a caller opts in by passing it in `rows`. */
+export const X_HELD_ROW: ProfileRow = freezeRow({
+  profile: "tinycloud.x-held/v1",
+  profileVersion: 1,
+  vct: "opencredentials.x-account/v1",
+  holder: { kind: "account-pkh", chainId: "1" },
+  bindingDomain: ACCOUNT_BINDING_DOMAIN,
+  disclosable: ["xAccountId", "xHandle", "verificationMethod"],
+  optionalSignedClaims: [],
+  maxLifetimeSeconds: HELD_X_TTL_SECONDS,
+  statusMethods: ["none"],
+  permitsIssuer: (issuerDid) => issuerDid === PERSON_ISSUER_DID,
+  validateDisclosed({ xAccountId, xHandle }) {
+    if (xAccountId !== undefined && (typeof xAccountId !== "string" || !X_ACCOUNT_ID_PATTERN.test(xAccountId))) {
+      refuse("bad-disclosure", "xAccountId is not a canonical account ID");
+    }
+    if (xHandle !== undefined && (typeof xHandle !== "string" || !X_HANDLE_PATTERN.test(xHandle))) {
+      refuse("bad-disclosure", "xHandle is not an X handle");
+    }
+  },
 });
 
 function orgMembershipRow(profile: string, maxLifetimeSeconds: number): ProfileRow {
@@ -153,7 +179,7 @@ export const DEFAULT_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW
  * Every row this package ships. The issuer set loader applies each shipped row's `permitsIssuer`
  * whatever rows the caller passes, so a caller row cannot relax a shipped profile's issuer rule.
  */
-export const SHIPPED_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ...ORG_MEMBERSHIP_ROWS]);
+export const SHIPPED_ROWS: readonly ProfileRow[] = Object.freeze([EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, X_HELD_ROW, ...ORG_MEMBERSHIP_ROWS]);
 
 export function findRow(rows: readonly ProfileRow[], profile: string, profileVersion: number): ProfileRow | undefined {
   return rows.find((row) => row.profile === profile && row.profileVersion === profileVersion);

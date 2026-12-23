@@ -2,7 +2,8 @@
 import { base64urlnopad } from '@scure/base';
 import { device } from '../../dist/mls/mls.js';
 import { canonicalAccount, proofCids } from '../../dist/mls/v2/capability.js';
-import { walletProofMessage } from '../../dist/mls/v2/invite.js';
+import { walletProof as proofOf, walletProofMessage } from '../../dist/mls/v2/proof.js';
+import { recipientOf } from '../../dist/mls/v2/recipient.js';
 import { NodeError } from '../../dist/mls/v2/node.js';
 import { openRooms } from '../../dist/mls/v2/workspace.js';
 import { MANAGER } from '../support-v2.mjs';
@@ -42,7 +43,13 @@ export async function person(node, o = {}) {
 /** `node` with some calls replaced; `over` gets the node. */
 export const wrap = (over) => (node) => { const o = over(node); return new Proxy(node, { get: (t, p) => p in o ? o[p] : t[p] }); };
 export const settle = async (...people) => { for (let i = 0; i < 3; i++) for (const p of people) await p.rooms.refresh(); };
-export const walletProof = async (w, inviteId, room, guest) => ({ kind: 'wallet', identifier: w.account, sig: await w.key.signMessage({ message: walletProofMessage({ inviteId, room, guest, wallet: w.account }) }) });
+/** An invite for anyone, and one for a single recipient: an email address, a did:key, an account, or `x:<id>`. */
+export const ANYONE = { mode: 'anyone' };
+export const to = (raw, label) => ({ mode: 'for', recipient: raw.startsWith('did:key:') ? recipientOf('did', raw) : raw.startsWith('x:') ? recipientOf('x', raw.slice(2)) : raw.includes('@') ? recipientOf('email', raw) : recipientOf('wallet', raw), ...(label ? { label } : {}) });
+export async function walletProof(w, inviteId, room, guest) {
+  const binding = { inviteId, room, guest, recipient: recipientOf('wallet', w.account) };
+  return proofOf(binding, await w.key.signMessage({ message: walletProofMessage(binding) }));
+}
 
 /** The device stops right after its join reached the node: nothing it learned from then on is saved. */
 export function stopAfterPublishing(p) {

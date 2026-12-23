@@ -39,6 +39,9 @@ const FORBIDDEN_REMOVED_COMMANDS = [
   /\bcourier (?:backup|restore)\b/,
   /\bjoin\b[^\n]*--wait\b/,
   /--credential-file\b/,
+  /--person\b/,
+  /--role\b/,
+  /format=4\b/,
   /--wallet-proof-file\b/,
 ];
 
@@ -84,7 +87,8 @@ test('shipped README, CLI README, and skill guides contain zero removed commands
   for (const rel of ['../README.md', '../skills/courier/SKILL.md', '../../cli/README.md']) {
     const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
     assert.match(text, /connect --profile owner/, `${rel} must show the owner's agent connect`);
-    assert.match(text, /invite \S+ --person /, `${rel} must show a link for one person`);
+    assert.match(text, /invite \S+ --once/, `${rel} must show a one-time link`);
+    assert.match(text, /invite \S+ --for /, `${rel} must show a link for one recipient`);
     assert.match(text, /invite \S+ --anyone/, `${rel} must show a link for anyone`);
     assert.match(text, /join .*--profile guest/, `${rel} must show distinct guest profile join`);
   }
@@ -118,6 +122,7 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['connect', '--help'],
       ['room', '--help'],
       ['invite', '--help'],
+      ['id', '--help'],
       ['join', '--help'],
       ['credential', '--help'],
       ['send', '--help'],
@@ -155,9 +160,15 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
     assert.equal(badLink.code, 3);
     assert.match(badLink.stderr, /Ask for a new invite/);
 
-    // invite needs the person's answer: one person or anyone
+    // invite needs the person's answer: who is the link for
     const noKind = runBin(binPath, [...prefix, 'invite', 'Ops', '--profile', 'owner'], home);
-    assert.equal(noKind.code, 2, `${label} invite without --person/--anyone must exit 2: ${noKind.stderr}`);
+    assert.equal(noKind.code, 2, `${label} invite without --once/--for/--anyone must exit 2: ${noKind.stderr}`);
+
+    // The device id is there before connect, and stays the same
+    const ids = [0, 1].map(() => runBin(binPath, [...prefix, 'id', '--profile', 'device'], home));
+    for (const id of ids) assert.equal(id.code, 0, `${label} id failed: ${id.stderr}`);
+    assert.match(JSON.parse(ids[0].stdout).device, /^did:key:z6Mk/);
+    assert.equal(ids[1].stdout, ids[0].stdout);
 
     // Guest credential show on fresh profile fails cleanly pointing to credential acquire
     const credShow = runBin(binPath, [...prefix, 'credential', 'show', '--email', 'alice@example.com', '--profile', 'guest'], home);
@@ -186,6 +197,9 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['invite', 'c1', '--admitter', 'a1'],
       ['invite', 'c1', '--ttl', '1h'],
       ['invite', 'c1', '--recipient', 'bob@example.com'],
+      ['invite', 'c1', '--person', 'bob@example.com'],
+      ['invite', 'c1', '--anyone', '--role', 'agent'],
+      ['invite', 'c1', '--once', '--anyone'],
       ['connect', '--owner', '--profile', 'owner'],
       ['connect', '--rebind', '--profile', 'owner'],
       ['join', 'https://courier.tinycloud.xyz/c/x#y', '--consent', '--wait', '60'],

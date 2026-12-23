@@ -5,7 +5,7 @@
 //   xyz.tinycloud.courier/rooms/<room>/meta-enc.json        room name and roster under metaKey
 //   xyz.tinycloud.courier/streams/<room>/commits/<E>/<0..15> one commit record per epoch, lowest valid slot wins
 //   xyz.tinycloud.courier/streams/<room>/msg/<device>/<E>/<seq> application packets of one device in epoch E
-//   xyz.tinycloud.courier/invites/<inviteId>/policy.json     v3 invite policy
+//   xyz.tinycloud.courier/invites/<inviteId>/policy.json     v4 invite policy
 //   xyz.tinycloud.courier/invites/<inviteId>/bundle.json     what the invite's link opens, sealed for its holder (bundle.ts)
 //   xyz.tinycloud.courier/invites/<inviteId>/status       `off` once the invite is turned off
 //   xyz.tinycloud.courier/invites/<inviteId>/requests/<did>  online admit requests
@@ -13,12 +13,14 @@
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import type {Device} from '../mls.js'
-import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, INVITE_OFF_MESSAGE, sealInviteBundle, stubOf} from './bundle.js'
+import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, sealInviteBundle, stubOf} from './bundle.js'
 import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, lastLink, proofCids, validRoomId, type CapabilityProof} from './capability.js'
 import {
-  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, linkTicket, ticketForGuest, verifyInvitePolicy,
-  type InviteJoin, type InviteLink, type InviteMode, type InvitePolicyV3, type Recipient, type RecipientProof, type RecipientVerifiers,
+  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, isOneTime, issueInvite, ticketForGuest, verifyInvitePolicy,
+  type InviteFor, type InviteJoin, type InviteLink, type InvitePolicyV4,
 } from './invite.js'
+import type {RecipientProof, RecipientVerifiers} from './proof.js'
+import {InviteFailure} from './recipient.js'
 import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from './log.js'
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
 import {REVOCATIONS, revocationKey, revokedSet, signTombstone, verifyTombstone, type Tombstone} from './revocation.js'
@@ -65,7 +67,7 @@ export interface RoomClient{
   seen:Record<string,string[]>
   /** Invite id -> devices that joined with it, as seen in the commit history. */
   invited:Record<string,string[]>
-  /** One-person invite id -> the ticket its link held and when that ends, from the proof of the join that used it. */
+  /** Invite id -> the ticket of its link and when that ends, as the invite's signed policy names them. Every invite someone joined with has one. */
   tickets?:Record<string,{cid:string;expiresAt:number}>
   /** Device -> epoch of its last join through an invite. */
   joined?:Record<string,number>
@@ -98,18 +100,16 @@ async function track(c:RoomClient,r:CommitRecord){
   if(!r.auth.proof)return
   try{c.holders[r.auth.by]=await proofCids(r.auth.proof,c.account,r.auth.at)}catch{/* verified already */}
   for(const id of r.auth.actions.remove??[])delete c.holders[id]
-  await trackInvite(c,r)
+  trackInvite(c,r)
 }
-/** Remember who joined through an invite, and the link's own ticket of a one-person invite, from a record that verified. */
-async function trackInvite(c:RoomClient,r:CommitRecord,fresh=true){
+/** Remember who joined through an invite, and the ticket of its link, from a record that verified. */
+function trackInvite(c:RoomClient,r:CommitRecord,fresh=true){
   const policy=r.auth.invite?.policy
   if(!policy||!r.auth.proof)return
   const l=(c.invited[policy.inviteId]??=[]);if(!l.includes(r.auth.by))l.push(r.auth.by)
   ;(c.joined??={})[r.auth.by]=Math.max(c.joined[r.auth.by]??0,r.epoch)
   if(fresh&&!c.fresh?.includes(r.auth.by))(c.fresh??=[]).push(r.auth.by)
-  if(policy.mode!=='person'||c.tickets?.[policy.inviteId])return
-  // Without an id, the device that made the link still knows its ticket.
-  ;(c.tickets??={})[policy.inviteId]=await linkTicket(r.auth.proof,policy.inviteDid,policy.issuer)??{cid:'',expiresAt:policy.expiresAt}
+  ;(c.tickets??={})[policy.inviteId]??={cid:policy.ticketCid,expiresAt:policy.expiresAt}
 }
 
 /** Load the verified revocation tombstones written for one room, each stored under its own delegation id. */
@@ -302,13 +302,13 @@ async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:s
 // ---------- invites ----------
 export interface CreatedInvite{url:string;link:InviteLink;inviteId:string;expiresAt:number}
 /**
- * Issue a v3 invite (invite.issue): store its policy, then the sealed invite its link opens, then hand its ticket to the
+ * Issue a v4 invite (invite.issue): store its policy, then the sealed invite its link opens, then hand its ticket to the
  * node. The link is returned only when all three are in place; otherwise what was written is taken back.
  */
-export async function invite(node:RoomNode,c:RoomClient,device:Device,args:{spaceId:string;host:string;mode:InviteMode;recipient?:Recipient;role?:'human'|'agent';origin?:string;expiresAt?:number;at?:number}):Promise<CreatedInvite>{
+export async function invite(node:RoomNode,c:RoomClient,device:Device,args:InviteFor&{spaceId:string;host:string;origin?:string;expiresAt?:number;at?:number}):Promise<CreatedInvite>{
   if(!node.activate)return fail("This connection can't create invites.")
   const issued=await issueInvite({seed:deviceSeed(device),proof:c.proof,account:c.account,room:c.room,spaceId:args.spaceId,host:args.host,metaKey:c.metaKey??fail('Open this room on a device that already has its name before inviting people.'),
-    mode:args.mode,...(args.recipient?{recipient:args.recipient}:{}),...(args.role?{role:args.role}:{}),...(args.expiresAt?{expiresAt:args.expiresAt}:{}),...(args.at?{at:args.at}:{})})
+    ...(args.mode==='for'?{mode:args.mode,recipient:args.recipient}:{mode:args.mode}),...(args.expiresAt?{expiresAt:args.expiresAt}:{}),...(args.at?{at:args.at}:{})})
   const {link,policy}=issued, id=policy.inviteId
   const url=buildInviteLink(link,args.origin), sealed=await sealInviteBundle(stubOf(link),bundleOf(link))
   let taken=false
@@ -347,15 +347,20 @@ async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>
   const id=inviteIdOfLink(link)
   const raw=await node.get(invitePolicyKey(id))
   if(!raw)throw new InviteLinkProblem('inactive')
-  if(await inviteIsOff(node,id))throw new InviteLinkProblem('inactive',INVITE_OFF_MESSAGE)
-  let policy:InvitePolicyV3|undefined
-  try{policy=JSON.parse(raw) as InvitePolicyV3}catch{/* not a policy */}
-  // The sealed invite and the policy describe one invite: same room, same space, same approval behind both.
-  if(policy?.room!==link.room||policy.spaceId!==link.spaceId||policy.proof?.root!==link.inviteTicket.root)throw new InviteLinkProblem('damaged')
-  return verifyInvitePolicy(policy,{account:link.account,room:link.room,revoked})
+  if(await inviteIsOff(node,id))throw new InviteLinkProblem('off')
+  let policy:InvitePolicyV4
+  try{policy=await verifyInvitePolicy(JSON.parse(raw),{account:link.account,room:link.room,revoked})}
+  catch(e){
+    if(e instanceof InviteFailure||e instanceof SyntaxError)throw new InviteLinkProblem(e instanceof InviteFailure&&e.code==='newer'?'newer':'damaged')
+    throw e
+  }
+  const ticket=await lastLink(link.inviteTicket).then(l=>l.cid,()=>undefined)
+  // The sealed invite and the policy describe one invite: the same space, ticket, end and use.
+  if(policy.inviteId!==id||policy.spaceId!==link.spaceId||policy.ticketCid!==ticket||policy.proof.root!==link.inviteTicket.root||policy.expiresAt!==link.expiresAt||isOneTime(policy)!==link.oneTime)throw new InviteLinkProblem('damaged')
+  return policy
 }
 const inviteIsOff=async(node:RoomNode,inviteId:string)=>isOffStatus(await node.get(inviteStatusKey(inviteId)))
-export interface InviteEntry{policy:InvitePolicyV3;off:boolean}
+export interface InviteEntry{policy:InvitePolicyV4;off:boolean}
 /** Every invite of the room whose policy verifies. */
 export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntry[]>{
   const out:InviteEntry[]=[]
@@ -393,7 +398,7 @@ export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticke
   return true
 }
 /** The invite with this id, when it is one of this room's and verifies. */
-export async function invitePolicy(node:RoomNode,c:RoomClient,inviteId:string):Promise<InvitePolicyV3|undefined>{
+export async function invitePolicy(node:RoomNode,c:RoomClient,inviteId:string):Promise<InvitePolicyV4|undefined>{
   const raw=await node.get(invitePolicyKey(inviteId))
   try{
     const policy=await verifyInvitePolicy(JSON.parse(raw??'null'),{account:c.account,room:c.room,revoked:c.revoked})
@@ -405,24 +410,26 @@ export async function closeLink(node:RoomNode,c:RoomClient,inviteId:string){
   await node.del(inviteBundleKey(inviteId),c.proof)
 }
 /**
- * Look up in the room's history who used the one-person invites `ids`, for a device that did not see those joins or saved
- * its state before it kept their tickets. A device that joined more than once counts as one that joined again. An invite
- * the history does not name has no ticket to end. Fails when the history cannot be read up to this device's epoch.
+ * Look up in the room's history who used the one-time invites `ids`, for a device that did not see those joins. A device
+ * that joined more than once counts as one that joined again. Fails when the history cannot be read up to this device's
+ * epoch, or does not name every one of them.
  */
 export async function learnInvites(node:RoomNode,c:RoomClient,ids:string[],opts:SyncOpts={}){
   const missing=ids.filter(id=>!c.tickets?.[id])
   if(!missing.length)return false
   let last=-1
-  const joins:Record<string,number>={}, found=new Set<string>()
+  const joins:Record<string,number>={}, found:CommitRecord[]=[]
   for await(const r of history(node,c.account,c.room,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})},c.state.epoch)){
     last=r.epoch
     if(!r.auth.invite)continue
     joins[r.auth.by]=(joins[r.auth.by]??0)+1
-    if(missing.includes(r.auth.invite.policy.inviteId)){await trackInvite(c,r,false);found.add(r.auth.by)}
+    if(missing.includes(r.auth.invite.policy.inviteId))found.push(r)
   }
   if(last<c.state.epoch)fail('The history of this room could not be read.')
-  for(const d of found)if(joins[d]!>1&&!c.fresh?.includes(d))(c.fresh??=[]).push(d)
-  for(const id of missing)(c.tickets??={})[id]??={cid:'',expiresAt:0}
+  const named=new Set(found.map(r=>r.auth.invite!.policy.inviteId))
+  if(missing.some(id=>!named.has(id)))fail('The history of this room does not name every invite that was used.')
+  // Only a history that was read to its end and names every invite changes anything, so a later try starts afresh.
+  for(const r of found){trackInvite(c,r,false);const d=r.auth.by;if(joins[d]!>1&&!c.fresh?.includes(d))(c.fresh??=[]).push(d)}
   return true
 }
 /** The devices that are in the room at `epoch` and last came in with the account's own approval, without an invite. Fails like `learnInvites`. */
@@ -437,14 +444,14 @@ export async function ownDevices(node:RoomNode,c:RoomClient,epoch:number,opts:Sy
   if(last<epoch)fail('The history of this room could not be read.')
   return own
 }
-/** Unused one-person invites that are bound to one of `devices` and can still be used, or were not turned off completely. */
-export async function invitesFor(node:RoomNode,c:RoomClient,devices:string[],now=Date.now()):Promise<string[]>{
+/** The policies of unused invites that are for one of `devices` and can still be used, or were not turned off completely. */
+export async function invitesFor(node:RoomNode,c:RoomClient,devices:string[],now=Date.now()):Promise<InvitePolicyV4[]>{
   if(!devices.length)return []
-  const out:string[]=[]
+  const out:InvitePolicyV4[]=[]
   for(const {policy:p,off} of await listInvites(node,c)){
-    if(p.mode!=='person'||p.recipient?.kind!=='did'||!devices.includes(p.recipient.value)||spentInvites(c.state).includes(p.inviteId)||p.expiresAt+CLOCK_SKEW_MS<now)continue
+    if(p.mode!=='for'||p.recipient.kind!=='did'||!devices.includes(p.recipient.value)||spentInvites(c.state).includes(p.inviteId)||p.expiresAt+CLOCK_SKEW_MS<now)continue
     if(off&&c.state.off.includes(p.inviteId)&&await node.get(inviteBundleKey(p.inviteId))===undefined)continue
-    out.push(p.inviteId)
+    out.push(p)
   }
   return out
 }
@@ -454,7 +461,7 @@ export async function revokeTicket(node:RoomNode,c:RoomClient,ticketCid:string){
 }
 /**
  * Join from an invite (`resolveInviteLink`) with an External Commit; nobody else needs to be online.
- * For a person invite, pass the recipient proof (stored email credential or wallet signature). A device that comes back
+ * For an invite to a named recipient, pass the proof made for `joinBindingOf(policy, device)`. A device that comes back
  * and holds a ticket of its own by now passes it as `auth`: its writes go under that, since the invite's may have ended.
  */
 export async function joinByLink(node:RoomNode,device:Device,link:InviteLink,args:{recipient?:RecipientProof;recipients?:RecipientVerifiers;resync?:boolean;auth?:CapabilityProof}={}):Promise<RoomClient>{
@@ -497,7 +504,7 @@ export async function pendingAdmissions(node:RoomNode,inviteId:string):Promise<A
  */
 export async function admitRequest(node:RoomNode,c:RoomClient,device:Device,req:AdmitRequest,args:{spaceId:string;host:string;origin?:string}){
   const record=await admit(node,c,[req.keyPackage])
-  const upgraded=await invite(node,c,device,{spaceId:args.spaceId,host:args.host,mode:'person',recipient:{kind:'did',value:req.device},...(args.origin?{origin:args.origin}:{})})
+  const upgraded=await invite(node,c,device,{spaceId:args.spaceId,host:args.host,mode:'for',recipient:{kind:'did',value:req.device},...(args.origin?{origin:args.origin}:{})})
   return {record,upgradedUrl:upgraded.url}
 }
 /** The admitted guest joins from the Welcome in the admitting record. */
@@ -605,7 +612,7 @@ export async function revoke(node:RoomNode,c:RoomClient,device:Device,cid:string
   const affected=Object.entries(c.holders).filter(([id,cids])=>id!==device.id&&cids.includes(cid)).map(([id])=>id).filter(id=>c.state.members.includes(id))
   const record=affected.length?await remove(node,c,affected):undefined
   const ended:string[]=[], open:string[]=[]
-  for(const id of await invitesFor(node,c,[...new Set([...ever,...affected])].filter(id=>id!==device.id)))try{if(await inviteOff(node,c,id,undefined,{unused:true}))ended.push(id)}catch{open.push(id)}
+  for(const p of await invitesFor(node,c,[...new Set([...ever,...affected])].filter(id=>id!==device.id)))try{if(await inviteOff(node,c,p.inviteId,p.ticketCid,{unused:true}))ended.push(p.inviteId)}catch{open.push(p.inviteId)}
   return {tombstone:t,removed:affected,ended,open,...(record?{record}:{})}
 }
 

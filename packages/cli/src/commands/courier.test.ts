@@ -134,12 +134,14 @@ describe("tc courier", () => {
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("room create <name>");
     expect(help.stdout).toContain("invite off <invite-id>");
-    expect(help.stdout).toContain("--person");
+    expect(help.stdout).toContain("--once | --for <who> | --anyone");
+    expect(help.stdout).toContain("credential acquire --x @<handle>");
     expect(help.stdout).not.toContain("channel create");
     expect(help.stdout).not.toContain("--visibility");
     expect(help.stdout).not.toContain("--admitter");
     const inviteHelp = tc(["courier", "invite", "--help"]);
-    expect(inviteHelp.stdout).toContain("--person");
+    expect(inviteHelp.stdout).toContain("--once");
+    expect(inviteHelp.stdout).toContain("--for <who>");
     expect(inviteHelp.stdout).toContain("--anyone");
     expect(inviteHelp.stdout).toContain("invite off <invite-id>");
 
@@ -151,6 +153,7 @@ describe("tc courier", () => {
       ["courier", "invite", "c1", "--admitter", "a1"],
       ["courier", "invite", "c1", "--ttl", "1h"],
       ["courier", "invite", "c1", "--recipient", "bob@example.com"],
+      ["courier", "invite", "c1", "--person", "bob@example.com"],
       ["courier", "channel", "create", "ops"],
       ["courier", "connect", "--owner", "--profile", "owner", "--host", "https://node.example"],
       ["courier", "connect", "--rebind", "--profile", "bot"],

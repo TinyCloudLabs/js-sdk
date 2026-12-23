@@ -1,7 +1,10 @@
 // Courier rooms: wallet-rooted rooms, capability proofs, external-commit joins and invite links.
 export * from './capability.js'
 export * from './room-mls.js'
+export * from './recipient.js'
+export * from './proof.js'
 export * from './invite.js'
+export * from './lookup.js'
 export * from './bundle.js'
 export * from './log.js'
 export * from './meta.js'

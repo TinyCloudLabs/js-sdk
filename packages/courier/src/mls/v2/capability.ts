@@ -272,10 +272,10 @@ export async function proofHolder(proof:CapabilityProof,account:string,at:number
   const links=await verifyChain(proof,a,at)
   return links[links.length-1]!.audience
 }
-/** Audiences of every link in a proof, root first, after verifying the chain. */
-export async function proofAudiences(proof:CapabilityProof,account:string,at:number,revoked?:RevokedSet):Promise<string[]>{
+/** Every link of a proof, root first, after verifying the chain. `expiresAt` is ms. */
+export async function proofLinks(proof:CapabilityProof,account:string,at:number,revoked?:RevokedSet):Promise<{cid:string;audience:string;expiresAt:number}[]>{
   const a=canonicalAccount(account)??fail('invalid account')
-  return (await verifyChain(proof,a,at,revoked)).map(l=>l.audience)
+  return (await verifyChain(proof,a,at,revoked)).map(({cid,audience,expiresAt})=>({cid,audience,expiresAt}))
 }
 /** CIDs of every link in a proof, root first, after verifying the chain. */
 export async function proofCids(proof:CapabilityProof,account:string,at:number):Promise<string[]>{

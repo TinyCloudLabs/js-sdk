@@ -8,7 +8,7 @@ const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding:
 
 test('invite and join help explain the Courier invite handoff', () => {
   for (const [args, instruction, forbidden] of [
-    [['invite'], /--person <email\|did:pkh:eip155:\.\.\.>[\s\S]*--anyone[\s\S]*Ask your person first/, /invite serve|--session|--mode\b|--owner|--rebind/],
+    [['invite'], /--once \| --for <who> \| --anyone[\s\S]*Ask your person first/, /invite serve|--session|--mode\b|--owner|--rebind|--person|--role/],
     [['join'], /credential acquire/, /invite complete|--timeout 60s/],
     [['credential'], /credential acquire --email/, /init\b/],
   ]) {

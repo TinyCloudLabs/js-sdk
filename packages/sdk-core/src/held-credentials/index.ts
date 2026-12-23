@@ -24,10 +24,12 @@ export {
   EMAIL_KEY_HELD_PROFILE,
   EMAIL_KEY_HELD_ROW,
   HELD_EMAIL_TTL_SECONDS,
+  HELD_X_TTL_SECONDS,
   KEY_BINDING_DOMAIN,
   ORG_MEMBERSHIP_FREE_ROW,
   ORG_MEMBERSHIP_ROW,
   ORG_MEMBERSHIP_ROWS,
+  X_HELD_ROW,
   type ProfileHolder,
   type ProfileRow,
 } from "./rows";
@@ -62,10 +64,13 @@ export { normaliseEmail } from "./email";
 export {
   verifyHeldEmailCredential,
   verifyHeldKeyEmailCredential,
+  verifyHeldXCredential,
   selectDisclosures,
   sdHash,
+  type HeldAccountCredentialOptions,
   type HeldEmailCredentialOptions,
   type HeldKeyEmailCredentialOptions,
+  type VerifiedHeldAccountCredential,
   type VerifiedHeldEmailCredential,
   type VerifiedHeldKeyEmailCredential,
 } from "./credential";

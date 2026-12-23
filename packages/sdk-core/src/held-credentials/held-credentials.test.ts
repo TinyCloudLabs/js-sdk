@@ -28,8 +28,8 @@ import { MAX_JSON_DEPTH, decodeBase64Url, decodeUtf8, asciiBytes, bytesToHex, en
 import { HELD_LIMITS } from "./verify";
 import { verifyEd25519Strict } from "./crypto";
 import { parseRfc3339, parseStrictSiwe } from "./siwe";
-import { DEFAULT_ROWS, EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ORG_MEMBERSHIP_FREE_ROW, ORG_MEMBERSHIP_ROW, SHIPPED_ROWS, rowPermitsIssuer } from "./rows";
-import { selectDisclosures, sdHash, verifyHeldEmailCredential, type HeldEmailCredentialOptions } from "./credential";
+import { DEFAULT_ROWS, EMAIL_HELD_ROW, EMAIL_KEY_HELD_ROW, ORG_MEMBERSHIP_FREE_ROW, ORG_MEMBERSHIP_ROW, SHIPPED_ROWS, X_HELD_ROW, rowPermitsIssuer } from "./rows";
+import { selectDisclosures, sdHash, verifyHeldEmailCredential, verifyHeldXCredential, type HeldAccountCredentialOptions, type HeldEmailCredentialOptions } from "./credential";
 import { buildHeldPresentationSiwe, checkReturnedPresentation, type BuildHeldPresentationSiweInput, type CheckReturnedPresentationOptions } from "./presentation";
 
 const enc = (value: unknown) => encodeBase64Url(new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value)));
@@ -1683,5 +1683,61 @@ describe("verifyHeldEmailCredential reports the signed issuance time (TC-1454)",
     const { presentation } = h.present();
     const result = await verifyHeldPresentation(presentation, h.options);
     expect("issuedAt" in result).toBe(false);
+  });
+});
+
+describe("held X account credentials (tinycloud.x-held/v1)", () => {
+  const X_PROFILE = "tinycloud.x-held/v1";
+  const X_VCT = "opencredentials.x-account/v1";
+  const xEntry = (extra: Obj = {}) => entryA({ vcts: [X_VCT], profiles: [X_PROFILE], ...extra });
+  const X_DISCLOSURES: [string, unknown][] = [["xAccountId", "1234567890123456789"], ["xHandle", "alice"], ["verificationMethod", "public_post"]];
+  const xSpec = (extra: CredentialSpec = {}): CredentialSpec => ({
+    disclosures: X_DISCLOSURES, ...extra, payload: (p) => { const x = { ...p, vct: X_VCT, profile: X_PROFILE }; return extra.payload ? extra.payload(x) : x; },
+  });
+  const xPolicy = (extra: Partial<HeldAccountCredentialOptions> = {}): HeldAccountCredentialOptions => ({
+    now: NOW, issuerSet: parseIssuerSet(setOf(xEntry()), { didMethods: METHODS }), acceptedIssuers: [{ issuerDid: ISSUER_A }], didMethods: METHODS, owner: SUB, ...extra,
+  });
+  const outcome = (spec: CredentialSpec = xSpec(), extra: Partial<HeldAccountCredentialOptions> = {}) => code((async () => verifyHeldXCredential(makeCredential(spec).sdJwt, xPolicy(extra)))());
+  const accepted = { acceptedProfiles: [{ profile: X_PROFILE, profileVersion: 1 }] };
+
+  test("verifies on its own and returns the account ID as text", () => {
+    const verified = verifyHeldXCredential(makeCredential(xSpec()).sdJwt, xPolicy());
+    expect(verified.claims).toEqual({ xAccountId: "1234567890123456789", xHandle: "alice", verificationMethod: "public_post" });
+    expect([verified.subject, verified.profile, verified.vct]).toEqual([SUB, X_PROFILE, X_VCT]);
+    expect(verified.issuedAt).toEqual(new Date((NOW_S - 1000) * 1000));
+  });
+  test("the account ID can be shown alone", () => {
+    const only = selectDisclosures(makeCredential(xSpec()).sdJwt, ["xAccountId"]);
+    expect(verifyHeldXCredential(only, xPolicy()).claims).toEqual({ xAccountId: "1234567890123456789" });
+  });
+  test("an account ID is digits in one form, and a handle is an X handle", async () => {
+    for (const id of ["0", "01", "1.0", "1e3", " 1", "-1", "123456789012345678901", 1234567890]) {
+      expect(await outcome(xSpec({ disclosures: [["xAccountId", id]] }))).toBe("bad-disclosure");
+    }
+    for (const handle of ["", "@alice", "a b", "a".repeat(16), 7]) expect(await outcome(xSpec({ disclosures: [["xAccountId", "1"], ["xHandle", handle]] }))).toBe("bad-disclosure");
+    expect(await outcome(xSpec({ disclosures: [["xAccountId", "18446744073709551615"], ["xHandle", "A_9"]] }))).toBe("ok");
+  });
+  test("another owner, issuer, key, profile, type or lifetime is refused", async () => {
+    expect(await outcome(xSpec(), { owner: `did:pkh:eip155:1:${toChecksumAddress(addressOf(otherKey))}` })).toBe("nonce-account-mismatch");
+    expect(await outcome(xSpec({ seed: SEED_B }))).toBe("bad-signature");
+    for (const change of [{ profile: PROFILE }, { profileVersion: 2 }, { vct: VCT }, { exp: NOW_S + 366 * DAY }, { holderBinding: { did: SUB, signingDomain: "other" } }, { sub: SUB.replace(":1:", ":8453:") }]) {
+      expect(await outcome(xSpec({ payload: (p) => ({ ...p, ...change }) }))).not.toBe("ok");
+    }
+    expect(await outcome({})).not.toBe("ok");
+  });
+  test("only the one issuer may be listed for it, also when a caller passes a looser row", () => {
+    const loose: ProfileRow = { ...X_HELD_ROW, permitsIssuer: () => true };
+    const other = { ...entryB(), vcts: [X_VCT], profiles: [X_PROFILE] };
+    expect(() => parseIssuerSet(setOf(other), { didMethods: METHODS })).toThrow(HeldCredentialError);
+    expect(() => parseIssuerSet(setOf(other), { didMethods: METHODS, rows: [loose] })).toThrow(HeldCredentialError);
+    expect([rowPermitsIssuer(X_HELD_ROW, ISSUER_A), rowPermitsIssuer(X_HELD_ROW, ISSUER_B)]).toEqual([true, false]);
+  });
+  test("a presentation accepts it only where the row is passed", async () => {
+    const h = harness({ ...accepted, rows: [X_HELD_ROW] }, [xEntry()]);
+    expect((await verifyHeldPresentation(h.present(xSpec()).presentation, h.options)).claims.xAccountId).toBe("1234567890123456789");
+    expect(DEFAULT_ROWS).not.toContain(X_HELD_ROW);
+    expect(SHIPPED_ROWS).toContain(X_HELD_ROW);
+    const closed = harness(accepted, [xEntry()]);
+    expect(await code(verifyHeldPresentation(closed.present(xSpec()).presentation, closed.options))).not.toBe("ok");
   });
 });

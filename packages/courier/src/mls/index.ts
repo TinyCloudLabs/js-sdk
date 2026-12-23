@@ -1,7 +1,3 @@
-import { setEmailVerifier } from './v2/invite.js'
-import { defaultEmailProofVerifier } from './v2/email.js'
-setEmailVerifier(defaultEmailProofVerifier)
-
 export * from './contract.js'
 export { browserVault } from './browser-vault.js'
 export * from './ports.js'
