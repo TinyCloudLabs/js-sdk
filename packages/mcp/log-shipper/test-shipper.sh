@@ -39,8 +39,9 @@ same_set() { # name, expected, actual
 upper() { tr '[:lower:]' '[:upper:]'; }
 
 src_tools="$(sed -n '/^export const TOOL_NAMES/,/^\] as const/p' "${pkgs}/mcp/src/tools.ts" | quoted)"
+grep -q '"connect_account"' "${pkgs}/mcp/src/http.ts" || fail "connect_account is no longer registered by http.ts"
 grep -q '"tinycloud_connect"' "${pkgs}/mcp/src/http.ts" || fail "tinycloud_connect is no longer registered by http.ts"
-src_tools="${src_tools}"$'\n'"tinycloud_connect"
+src_tools="${src_tools}"$'\n'"connect_account"$'\n'"tinycloud_connect"
 src_surfaces="$(sed -n '/^export const MCP_LOG_SURFACES/,/\] as const/p' "${pkgs}/mcp/src/logging.ts" | quoted)"
 src_stable="$(jq -r '.stableErrors[]' "${pkgs}/operations/generated/operations.json")"
 src_client="$(sed -n '/^export type ApprovalClientErrorCode/,/;$/p' "${pkgs}/share-envelope/src/links/approval-client.ts" | grep -o '| "[a-z_]*"' | quoted)"

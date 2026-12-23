@@ -797,6 +797,22 @@ export class RemoteTenantStore {
   async initializeTenant(subject: string): Promise<string> {
     return tenantFence.scope(async () => (await this.#ensureTenant(subject)).stateRoot);
   }
+  /** Fast, local-only check of whether this tenant already holds a stored session (no network probe). */
+  async hasStoredSession(subject: string): Promise<boolean> {
+    return tenantFence.scope(async () => {
+      const stateRoot = this.tenantStateRoot(subject);
+      if (this.#renewalRequired.has(stateRoot)) return false;
+      try {
+        const raw = await readJson<Record<string, unknown>>(this.#sessionPath(stateRoot));
+        return raw !== null &&
+          typeof raw.delegationCid === "string" && raw.delegationCid.length > 0 &&
+          typeof raw.spaceId === "string" && raw.spaceId.length > 0 &&
+          isRecord(raw.delegationHeader);
+      } catch {
+        return false;
+      }
+    });
+  }
   /** Check stored node authority before an authenticated operation uses it. */
   async validateTenant(subject: string, ownerDids: readonly string[]): Promise<void> {
     return tenantFence.scope(async () => {

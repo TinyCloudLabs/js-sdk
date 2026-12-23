@@ -12,13 +12,16 @@ test("parses startup options and records whether profile selection was explicit"
     profile: "owner",
     explicitProfile: true,
     allowOwnerProfile: true,
+    readOnly: false,
     help: false,
     version: false,
   });
 
-  expect(parseCliOptions(["--allow-owner-profile"])).toMatchObject({
+  expect(parseCliOptions(["--allow-owner-profile", "--read-only", "--toolsets", "kv,sql"])).toMatchObject({
     explicitProfile: false,
     allowOwnerProfile: true,
+    readOnly: true,
+    toolsets: ["kv", "sql"],
   });
 });
 
@@ -28,6 +31,8 @@ test("rejects unknown options and missing profile values before transport startu
   expect(() => parseCliOptions(["--profile", " \t "])).toThrow("--profile requires");
   expect(() => parseCliOptions(["--profile="])).toThrow("--profile requires");
   expect(() => parseCliOptions(["--profile= \t "])).toThrow("--profile requires");
+  expect(() => parseCliOptions(["--toolsets"])).toThrow("--toolsets requires");
+  expect(() => parseCliOptions(["--toolsets=bogus"])).toThrow("Unknown toolset");
   expect(() => parseCliOptions(["--unexpected"])).toThrow("Unknown option");
 });
 

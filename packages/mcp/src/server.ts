@@ -1,7 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 
-import { createJsonSchemaValidator, registerTinyCloudTools, type McpStartupSelection } from "./tools.js";
+import {
+  createJsonSchemaValidator,
+  registerTinyCloudTools,
+  selectToolBindings,
+  type McpStartupSelection,
+} from "./tools.js";
+import { buildMcpInstructions } from "./toolsets.js";
 import { MCP_VERSION } from "./version.js";
 
 export const MCP_SERVER_NAME = "tinycloud-mcp";
@@ -11,11 +17,17 @@ export type LocalMcpSelection = Omit<McpStartupSelection, "surface">;
 
 export function createTinyCloudMcpServer(selection: LocalMcpSelection): McpServer {
   const validator = createJsonSchemaValidator();
+  const fullSelection: McpStartupSelection = { ...selection, surface: "local" };
+  const active = selectToolBindings(fullSelection);
+  const instructions = buildMcpInstructions({
+    surface: "local",
+    toolNames: new Set(active.map((binding) => binding.name)),
+  });
   const server = new McpServer(
     { name: MCP_SERVER_NAME, version: MCP_VERSION },
-    { jsonSchemaValidator: validator },
+    { jsonSchemaValidator: validator, instructions },
   );
-  registerTinyCloudTools(server, { ...selection, surface: "local" }, validator);
+  registerTinyCloudTools(server, fullSelection, validator);
   return server;
 }
 

@@ -91,7 +91,7 @@ async function start(rateLimit: RateLimitConfig | undefined, extra: Partial<Host
 }
 
 // A call with arguments the tool rejects never reaches the limiter, so write tests send valid ones.
-const KV_PUT = { space: "default", key: "rate-limit-test", mode: "upsert", content: { encoding: "utf8", value: "x" } };
+const KV_PUT = { space: "default", key: "rate-limit-test", mode: "upsert", encoding: "utf8", value: "x" };
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args });
@@ -102,15 +102,15 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 test("limits are off unless configured", async () => {
   const { connect } = await start(undefined);
   const client = await connect("alice");
-  for (let index = 0; index < 30; index += 1) expect((await call(client, "tinycloud_status")).limited).toBe(false);
+  for (let index = 0; index < 30; index += 1) expect((await call(client, "get_auth_status")).limited).toBe(false);
 });
 
 test("a tool class is refused once its burst is spent, as a retryable tool error the model can read", async () => {
   const { connect } = await start(LIMITS);
   const client = await connect("alice");
-  expect((await call(client, "tinycloud_status")).limited).toBe(false);
-  expect((await call(client, "tinycloud_auth_status")).limited).toBe(false);
-  const refused = await call(client, "tinycloud_status");
+  expect((await call(client, "get_auth_status")).limited).toBe(false);
+  expect((await call(client, "get_auth_status", { include: ["session"] })).limited).toBe(false);
+  const refused = await call(client, "get_auth_status");
   expect(refused.limited).toBe(true);
   expect(refused.error?.retryable).toBe(true);
   expect(JSON.stringify(refused.result)).toMatch(/wait|seconds/i);
@@ -119,23 +119,23 @@ test("a tool class is refused once its burst is spent, as a retryable tool error
 test("each class has its own bucket: spent reads leave writes and connect available", async () => {
   const { connect } = await start(LIMITS);
   const client = await connect("alice");
-  await call(client, "tinycloud_status");
-  await call(client, "tinycloud_status");
-  expect((await call(client, "tinycloud_status")).limited).toBe(true);
-  expect((await call(client, "tinycloud_kv_put", KV_PUT)).limited).toBe(false);
-  expect((await call(client, "tinycloud_kv_put", KV_PUT)).limited).toBe(true);
-  expect((await call(client, "tinycloud_connect")).limited).toBe(false);
-  expect((await call(client, "tinycloud_connect")).limited).toBe(true);
+  await call(client, "get_auth_status");
+  await call(client, "get_auth_status");
+  expect((await call(client, "get_auth_status")).limited).toBe(true);
+  expect((await call(client, "put_kv", KV_PUT)).limited).toBe(false);
+  expect((await call(client, "put_kv", KV_PUT)).limited).toBe(true);
+  expect((await call(client, "connect_account")).limited).toBe(false);
+  expect((await call(client, "connect_account")).limited).toBe(true);
 });
 
 test("one user's flood does not touch another user, even through the same OAuth client", async () => {
   const { connect } = await start(LIMITS);
   const alice = await connect("alice", "chatgpt");
   const bob = await connect("bob", "chatgpt");
-  await call(alice, "tinycloud_status");
-  await call(alice, "tinycloud_status");
-  expect((await call(alice, "tinycloud_status")).limited).toBe(true);
-  expect((await call(bob, "tinycloud_status")).limited).toBe(false);
+  await call(alice, "get_auth_status");
+  await call(alice, "get_auth_status");
+  expect((await call(alice, "get_auth_status")).limited).toBe(true);
+  expect((await call(bob, "get_auth_status")).limited).toBe(false);
 });
 
 test("the per-subject request ceiling answers 429 with Retry-After before any tool runs", async () => {
@@ -253,7 +253,7 @@ test("an OpenKey introspection outage is a 500, not a bad token: the address is 
       clientId: "mcp-client",
       clientSecret: "secret",
       authMethod: "basic",
-      fetch: async () => new Response("unavailable", { status: 503 }),
+      fetch: (async () => new Response("unavailable", { status: 503 })) as unknown as typeof fetch,
       log: () => undefined,
     },
   });

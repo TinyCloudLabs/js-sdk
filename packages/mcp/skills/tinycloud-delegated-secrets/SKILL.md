@@ -12,33 +12,33 @@ codes and delegations are fine to send in chat.
 <!-- BEGIN GENERATED TINYCloud operation facts -->
 The following facts are generated from `@tinycloud/operations/operations.json`:
 
-- `tinycloud_account_applications_list` -> `tinycloud.account.applications.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_account_spaces_list` -> `tinycloud.account.spaces.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_apps_context` -> `tinycloud.apps.context@1`; surfaces: hosted, public; effects: read, local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_apps_query` -> `tinycloud.apps.query@1`; surfaces: hosted, public; effects: read, write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_apps_read` -> `tinycloud.apps.read@1`; surfaces: hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_apps_write` -> `tinycloud.apps.write@1`; surfaces: hosted, public; effects: destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_auth_capabilities` -> `tinycloud.auth.capabilities@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_auth_import` -> `tinycloud.auth.import@1`; surfaces: local; effects: local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_auth_read_scope` -> `tinycloud.auth.read_scope@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_auth_request` -> `tinycloud.auth.request@1`; surfaces: local, hosted; effects: local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_auth_status` -> `tinycloud.auth.status@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
-- `tinycloud_knowledge_list` -> `tinycloud.knowledge.list@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_knowledge_read` -> `tinycloud.knowledge.read@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_kv_delete` -> `tinycloud.kv.delete@1`; surfaces: local, hosted; effects: destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_kv_get` -> `tinycloud.kv.get@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_kv_head` -> `tinycloud.kv.head@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_kv_list` -> `tinycloud.kv.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_kv_put` -> `tinycloud.kv.put@1`; surfaces: local, hosted; effects: write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_read` -> `tinycloud.read@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `list_account` -> `tinycloud.account.applications.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `list_account` -> `tinycloud.account.spaces.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `get_apps_context` -> `tinycloud.apps.context@1`; surfaces: hosted, public; effects: read, local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `query_app_records` -> `tinycloud.apps.query@1`; surfaces: hosted, public; effects: read, write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `read_app_records` -> `tinycloud.apps.read@1`; surfaces: hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `write_app_records` -> `tinycloud.apps.write@1`; surfaces: hosted, public; effects: destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `get_auth_status` -> `tinycloud.auth.capabilities@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `import_auth_grant` -> `tinycloud.auth.import@1`; surfaces: local; effects: local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `request_read_scope` -> `tinycloud.auth.read_scope@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `tinycloud.auth.request` -> `tinycloud.auth.request@1`; surfaces: none; effects: local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `get_auth_status` -> `tinycloud.auth.status@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
+- `list_knowledge` -> `tinycloud.knowledge.list@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `read_knowledge` -> `tinycloud.knowledge.read@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `delete_kv` -> `tinycloud.kv.delete@1`; surfaces: local, hosted; effects: destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `get_kv` -> `tinycloud.kv.get@1`; surfaces: local, hosted, native; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `get_kv` -> `tinycloud.kv.head@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `list_kv` -> `tinycloud.kv.list@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `put_kv` -> `tinycloud.kv.put@1`; surfaces: local, hosted; effects: write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `read_page` -> `tinycloud.read@1`; surfaces: local, hosted, native; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `tinycloud.registry.show` -> `tinycloud.registry.show@1`; surfaces: none; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
-- `tinycloud_secrets_get` -> `tinycloud.secrets.get@1`; surfaces: local, hosted; effects: read, local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_secrets_status` -> `tinycloud.secrets.status@1`; surfaces: local; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
-- `tinycloud_share_email` -> `tinycloud.share.publish_email@1`; surfaces: local; effects: write, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: no.
-- `tinycloud_sql_execute` -> `tinycloud.sql.execute@1`; surfaces: local, hosted, public; effects: write, destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_sql_query` -> `tinycloud.sql.query@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_sql_schema_inspect` -> `tinycloud.sql.schema.inspect@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
-- `tinycloud_status` -> `tinycloud.status.get@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
+- `get_secret` -> `tinycloud.secrets.get@1`; surfaces: local, hosted; effects: read, local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `check_secrets_status` -> `tinycloud.secrets.status@1`; surfaces: local; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `share_email` -> `tinycloud.share.publish_email@1`; surfaces: local; effects: write, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: no.
+- `execute_sql` -> `tinycloud.sql.execute@1`; surfaces: local, hosted, public; effects: write, destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `query_sql` -> `tinycloud.sql.query@1`; surfaces: local, hosted, public, native; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `query_sql` -> `tinycloud.sql.schema.inspect@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `get_auth_status` -> `tinycloud.status.get@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
 <!-- END GENERATED TINYCloud operation facts -->
 
 <!-- BEGIN GENERATED TINYCloud operations coverage -->

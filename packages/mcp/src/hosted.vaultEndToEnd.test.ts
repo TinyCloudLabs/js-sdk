@@ -127,7 +127,7 @@ const invokes = (log: readonly string[]) => log.filter((entry) => entry === "POS
 test("hosted secret reads on the production node use only its vault address; listings and metadata of secrets are not offered", async () => {
   const { call, seen, spaceId } = await hostedFixture();
 
-  expect(await call("tinycloud_secrets_get", { name: SECRET_NAME })).toMatchObject({
+  expect(await call("get_secret", { name: SECRET_NAME })).toMatchObject({
     status: "ok",
     output: { value: "tc2944-hosted-dummy" },
   });
@@ -136,11 +136,11 @@ test("hosted secret reads on the production node use only its vault address; lis
   const invokesAfterGet = invokes(seen.tee);
 
   // Secret names and sizes have no hosted listing or metadata path at all.
-  expect(await call("tinycloud_kv_list", { space: spaceId, prefix: SECRET_PREFIX })).toMatchObject({
+  expect(await call("list_kv", { space: spaceId, prefix: SECRET_PREFIX })).toMatchObject({
     status: "error",
     error: { code: "INPUT_INVALID" },
   });
-  expect(await call("tinycloud_kv_head", { space: spaceId, key: `${SECRET_PREFIX}${SECRET_NAME}` })).toMatchObject({
+  expect(await call("get_kv", { space: spaceId, key: `${SECRET_PREFIX}${SECRET_NAME}`, metadataOnly: true })).toMatchObject({
     status: "error",
     error: { code: "INPUT_INVALID" },
   });
@@ -153,7 +153,7 @@ test("hosted secret reads fail when the vault address is down and never use the 
   const { call, seen, stopTee } = await hostedFixture();
   stopTee();
 
-  expect(await call("tinycloud_secrets_get", { name: SECRET_NAME })).toMatchObject({
+  expect(await call("get_secret", { name: SECRET_NAME })).toMatchObject({
     status: "error",
     error: { code: "NODE_NOT_RESPONDING" },
   });
@@ -164,7 +164,7 @@ test("a redirect from the vault address is not followed to the other name", asyn
   const { call, seen, redirectTee } = await hostedFixture();
   redirectTee();
 
-  expect(await call("tinycloud_secrets_get", { name: SECRET_NAME })).toMatchObject({ status: "error" });
+  expect(await call("get_secret", { name: SECRET_NAME })).toMatchObject({ status: "error" });
   expect(seen.tee.length).toBeGreaterThan(0);
   expect(seen.proxied).toEqual([]);
 }, 60_000);

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "tools": [
     {
-      "name": "tinycloud_account_applications_list",
+      "name": "list_account",
       "surfaces": [
         "local",
         "hosted"
@@ -20,7 +20,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_account_spaces_list",
+      "name": "list_account",
       "surfaces": [
         "local",
         "hosted"
@@ -38,7 +38,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_apps_context",
+      "name": "get_apps_context",
       "surfaces": [
         "hosted",
         "public"
@@ -57,7 +57,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_apps_query",
+      "name": "query_app_records",
       "surfaces": [
         "hosted",
         "public"
@@ -76,7 +76,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_apps_read",
+      "name": "read_app_records",
       "surfaces": [
         "hosted",
         "public"
@@ -94,7 +94,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_apps_write",
+      "name": "write_app_records",
       "surfaces": [
         "hosted",
         "public"
@@ -112,7 +112,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_auth_capabilities",
+      "name": "get_auth_status",
       "surfaces": [
         "local",
         "hosted"
@@ -130,7 +130,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_auth_import",
+      "name": "import_auth_grant",
       "surfaces": [
         "local"
       ],
@@ -147,7 +147,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_auth_read_scope",
+      "name": "request_read_scope",
       "surfaces": [
         "local",
         "hosted"
@@ -165,11 +165,8 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_auth_request",
-      "surfaces": [
-        "local",
-        "hosted"
-      ],
+      "name": "tinycloud.auth.request",
+      "surfaces": [],
       "operationId": "tinycloud.auth.request",
       "operationVersion": 1,
       "effects": [
@@ -183,7 +180,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_auth_status",
+      "name": "get_auth_status",
       "surfaces": [
         "local",
         "hosted"
@@ -202,7 +199,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_knowledge_list",
+      "name": "list_knowledge",
       "surfaces": [
         "local",
         "hosted",
@@ -221,7 +218,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_knowledge_read",
+      "name": "read_knowledge",
       "surfaces": [
         "local",
         "hosted",
@@ -240,7 +237,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_kv_delete",
+      "name": "delete_kv",
       "surfaces": [
         "local",
         "hosted"
@@ -258,10 +255,11 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_kv_get",
+      "name": "get_kv",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "native"
       ],
       "operationId": "tinycloud.kv.get",
       "operationVersion": 1,
@@ -276,7 +274,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_kv_head",
+      "name": "get_kv",
       "surfaces": [
         "local",
         "hosted"
@@ -294,7 +292,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_kv_list",
+      "name": "list_kv",
       "surfaces": [
         "local",
         "hosted"
@@ -312,7 +310,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_kv_put",
+      "name": "put_kv",
       "surfaces": [
         "local",
         "hosted"
@@ -330,10 +328,11 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_read",
+      "name": "read_page",
       "surfaces": [
         "local",
-        "hosted"
+        "hosted",
+        "native"
       ],
       "operationId": "tinycloud.read",
       "operationVersion": 1,
@@ -364,7 +363,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_secrets_get",
+      "name": "get_secret",
       "surfaces": [
         "local",
         "hosted"
@@ -383,7 +382,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_secrets_status",
+      "name": "check_secrets_status",
       "surfaces": [
         "local"
       ],
@@ -400,7 +399,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_share_email",
+      "name": "share_email",
       "surfaces": [
         "local"
       ],
@@ -418,7 +417,7 @@
       "sensitiveOutput": false
     },
     {
-      "name": "tinycloud_sql_execute",
+      "name": "execute_sql",
       "surfaces": [
         "local",
         "hosted",
@@ -438,11 +437,12 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_sql_query",
+      "name": "query_sql",
       "surfaces": [
         "local",
         "hosted",
-        "public"
+        "public",
+        "native"
       ],
       "operationId": "tinycloud.sql.query",
       "operationVersion": 1,
@@ -457,7 +457,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_sql_schema_inspect",
+      "name": "query_sql",
       "surfaces": [
         "local",
         "hosted",
@@ -476,7 +476,7 @@
       "sensitiveOutput": true
     },
     {
-      "name": "tinycloud_status",
+      "name": "get_auth_status",
       "surfaces": [
         "local",
         "hosted"

@@ -34,11 +34,23 @@ interface CoverageEntry {
 }
 
 // Tool names and surfaces come from the code-owned binding table.
-const bindingsByOperation = new Map(TOOL_BINDINGS.map((binding) => [binding.operationId, binding]));
-const toolName = (operationId: string): string => bindingsByOperation.get(operationId)?.name ?? operationId;
+const bindingsByOperation = new Map<string, (typeof TOOL_BINDINGS)[number][]>();
+for (const binding of TOOL_BINDINGS) {
+  const ids = binding.operationIds ?? [binding.operationId];
+  for (const id of ids) {
+    const list = bindingsByOperation.get(id) ?? [];
+    if (!list.includes(binding)) list.push(binding);
+    bindingsByOperation.set(id, list);
+  }
+}
+const primaryBinding = (operationId: string) => {
+  const list = bindingsByOperation.get(operationId) ?? [];
+  return list.find((binding) => bindingSurfaces(binding).some((s) => s === "local" || s === "hosted")) ?? list[0];
+};
+const toolName = (operationId: string): string => primaryBinding(operationId)?.name ?? operationId;
 const toolSurfaces = (operationId: string): readonly string[] => {
-  const binding = bindingsByOperation.get(operationId);
-  return binding === undefined ? [] : bindingSurfaces(binding);
+  const list = bindingsByOperation.get(operationId) ?? [];
+  return [...new Set(list.flatMap((binding) => bindingSurfaces(binding)))];
 };
 
 const catalog = JSON.parse(await readFile(operationsCatalogPath, "utf8")) as OperationsCatalog;

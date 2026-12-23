@@ -102,52 +102,46 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
   resources.push(() => client.close());
 
   const tools = await client.listTools();
-  // Restores the hosted count pin removed in #826 and covers its actual 24-tool matrix.
+  // Covers the consolidated hosted /mcp tool matrix (17 tools + connect_account when unconnected).
   // Tuple order: name, readOnlyHint, destructiveHint, idempotentHint, openWorldHint.
   expect(tools.tools.map(({ name, annotations }) => [
     name, annotations?.readOnlyHint, annotations?.destructiveHint,
     annotations?.idempotentHint, annotations?.openWorldHint,
   ])).toEqual([
-    ["tinycloud_status", true, false, true, false],
-    ["tinycloud_auth_status", true, false, true, false],
-    ["tinycloud_auth_capabilities", true, false, true, false],
-    ["tinycloud_auth_request", false, false, true, false],
+    ["get_auth_status", true, false, true, false],
     // TC-2469 F5: preserve today's read-only hint despite saving a pending request.
-    ["tinycloud_auth_read_scope", true, false, true, false],
-    ["tinycloud_account_spaces_list", true, false, true, true],
-    ["tinycloud_account_applications_list", true, false, true, true],
-    ["tinycloud_kv_list", true, false, true, true],
-    ["tinycloud_kv_get", true, false, true, true],
-    ["tinycloud_read", true, false, true, true],
-    ["tinycloud_kv_head", true, false, true, true],
-    ["tinycloud_kv_put", false, true, true, true],
-    ["tinycloud_kv_delete", false, true, true, true],
-    ["tinycloud_knowledge_list", true, false, true, true],
-    ["tinycloud_knowledge_read", true, false, true, true],
-    ["tinycloud_sql_schema_inspect", true, false, true, true],
-    ["tinycloud_sql_query", true, false, true, true],
-    ["tinycloud_sql_execute", false, true, false, true],
-    ["tinycloud_secrets_get", false, false, true, true],
-    ["tinycloud_apps_context", false, false, true, false],
-    ["tinycloud_apps_read", true, false, true, false],
-    ["tinycloud_apps_write", false, true, false, false],
-    // A query rewrites only its own rebuildable derived copy, and context saves only a timezone: neither deletes a record.
-    ["tinycloud_apps_query", false, false, true, false],
-    ["tinycloud_connect", false, false, true, false],
+    ["request_read_scope", true, false, true, false],
+    ["list_account", true, false, true, true],
+    ["list_kv", true, false, true, true],
+    ["get_kv", true, false, true, true],
+    ["put_kv", false, true, true, true],
+    ["delete_kv", false, true, true, true],
+    ["read_page", true, false, true, true],
+    ["list_knowledge", true, false, true, true],
+    ["read_knowledge", true, false, true, true],
+    ["query_sql", true, false, true, true],
+    ["execute_sql", false, true, false, true],
+    ["get_secret", false, false, true, true],
+    ["get_apps_context", true, false, true, false],
+    ["read_app_records", true, false, true, false],
+    ["write_app_records", false, true, false, false],
+    // A query rewrites only its own rebuildable derived copy: it does not delete a record.
+    ["query_app_records", false, false, true, false],
+    ["connect_account", false, false, true, false],
   ]);
-  expect(tools.tools).toHaveLength(24);
-  expect(tools.tools.map((tool) => tool.name)).toContain("tinycloud_connect");
+  expect(tools.tools).toHaveLength(18);
+  expect(tools.tools.map((tool) => tool.name)).toContain("connect_account");
   // TC-834 scopes secrets status to local/stdio; hosted lacks a persistent
   // reauthorization path for a server-revoked session (TC-896).
-  expect(tools.tools.map((tool) => tool.name)).not.toContain("tinycloud_secrets_status");
-  const unknownTool = await client.callTool({ name: "tinycloud_secrets_status", arguments: { names: ["MCP_TEST_SECRET"] } })
+  expect(tools.tools.map((tool) => tool.name)).not.toContain("check_secrets_status");
+  const unknownTool = await client.callTool({ name: "check_secrets_status", arguments: { names: ["MCP_TEST_SECRET"] } })
     .then((value) => JSON.stringify(value), (error: unknown) => String(error));
-  expect(unknownTool).toMatch(/tinycloud_secrets_status not found|Unknown tool/i);
+  expect(unknownTool).toMatch(/check_secrets_status not found|Unknown tool/i);
   expect(unknownTool).not.toContain("tinycloud.secrets.status");
   // Delegations reach hosted tenants only through the owner-bound approval.
-  expect(tools.tools.map((tool) => tool.name)).not.toContain("tinycloud_auth_import");
+  expect(tools.tools.map((tool) => tool.name)).not.toContain("import_auth_grant");
 
-  const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const result = await client.callTool({ name: "connect_account", arguments: {} });
   const structured = result.structuredContent;
   const approvalUrl = typeof structured === "object" && structured !== null && "approvalUrl" in structured
     ? String(structured.approvalUrl)
@@ -183,8 +177,9 @@ for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatg
     const sessionDid = "did:key:z6MkfinishingFinishingFinishingFinishingFinish1";
     const finishing = spyOn(RemoteTenantStore.prototype, "connectStatus")
       .mockResolvedValue({ connected: false, sessionDid, finishing: true, approvalReceived: true });
+    const connectTool = surface === "hosted" ? "connect_account" : "tinycloud_connect";
     try {
-      const result = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      const result = await client.callTool({ name: connectTool, arguments: {} });
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent).toEqual({
         connected: false,
@@ -195,7 +190,7 @@ for (const [surface, resourcePath] of [["hosted", undefined], ["public", "/chatg
       expect(JSON.stringify(result.content)).not.toContain("https://");
       // No recent approval: the same answer without the claim that the owner just approved.
       finishing.mockResolvedValue({ connected: false, sessionDid, finishing: true });
-      const neutral = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+      const neutral = await client.callTool({ name: connectTool, arguments: {} });
       expect(neutral.structuredContent).toEqual(result.structuredContent);
       expect(JSON.stringify(neutral.content)).toContain("still confirming the session");
       expect(JSON.stringify(neutral.content)).not.toContain("approval");
@@ -265,7 +260,7 @@ test("public plugin enforces its tools, OAuth audience and separate approval sta
   }
   const privateClient = await createClient("openkey-user-1", ownerDids, { path: "/mcp" });
   expect((await privateClient.listTools()).tools.map((tool) => tool.name))
-    .toEqual(expect.arrayContaining(["tinycloud_secrets_get", "tinycloud_kv_get"]));
+    .toEqual(expect.arrayContaining(["get_secret", "get_kv"]));
   for (const [path, audience] of [
     ["/chatgpt/mcp", "https://mcp.test/mcp"],
     ["/mcp", "https://mcp.test/chatgpt/mcp"],
@@ -273,7 +268,7 @@ test("public plugin enforces its tools, OAuth audience and separate approval sta
     await expect(createClient("openkey-user-1", ownerDids, { path, audience })).rejects.toThrow();
   }
   const publicStatus = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
-  const privateStatus = record((await privateClient.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const privateStatus = record((await privateClient.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   expect(publicStatus.connected).toBe(false);
   expect(publicStatus.sessionDid).toBeUndefined();
   const publicApproval = new URL(String(publicStatus.approvalUrl));
@@ -417,7 +412,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
   });
   let stage = "connect";
   try {
-    const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+    const connect = await client.callTool({ name: "connect_account", arguments: {} });
     expect(connect.structuredContent).toMatchObject({ connected: false });
     const [tenantId] = await readdir(join(stateDir, "tenants"));
     const tenantStateRoot = join(stateDir, "tenants", tenantId!);
@@ -432,11 +427,11 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
     // OpenKey activates the session it signs before posting it back.
     await activateOnNode(hermetic.host, bootstrap);
     expect(await deliverApproval(app, bootstrapUrl, bootstrap)).toEqual({ status: "stored" });
-    expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+    expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
       .toMatchObject({ connected: true });
 
     stage = "use the bootstrap";
-    expect((await client.callTool({ name: "tinycloud_account_spaces_list", arguments: {} })).structuredContent)
+    expect((await client.callTool({ name: "list_account", arguments: { kind: "spaces" } })).structuredContent)
       .toMatchObject({
         status: "ok",
         output: { spaces: [{ spaceId: hermetic.applicationsSpaceId, name: "applications" }] },
@@ -444,7 +439,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
 
     stage = "request KV authority";
     const kvGet = { space: "applications", key: "agents/demo/profile", representation: "json" };
-    const required = record((await client.callTool({ name: "tinycloud_kv_get", arguments: kvGet })).structuredContent);
+    const required = record((await client.callTool({ name: "get_kv", arguments: kvGet })).structuredContent);
     expect(required).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
     const delegationUrl = String(record(required.approval).url);
     const redirect = await openKeyRedirect(app, delegationUrl);
@@ -460,7 +455,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
     // stored request: only the missing owner binding should stop it.
     const foreignSpace = await ownerSpace(OTHER_OWNER_KEY, "applications");
     const foreignRequired = record((await client.callTool({
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { ...kvGet, space: foreignSpace },
     })).structuredContent);
     expect(foreignRequired).toMatchObject({ status: "authority_required" });
@@ -471,7 +466,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
     });
     const foreignDelegation = await siweDelegationFromApproval(foreignCacao, tenantStateRoot, hermetic.host);
     const directImport = await client.callTool({
-      name: "tinycloud_auth_import",
+      name: "import_auth_grant",
       arguments: {
         kind: "tinycloud.auth.delegation",
         version: 1,
@@ -481,10 +476,10 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
       },
     }).then(() => undefined, (error: unknown) => error);
     expect(directImport).toBeInstanceOf(Error);
-    expect(String(directImport)).toContain("Tool tinycloud_auth_import not found");
+    expect(String(directImport)).toContain("Tool import_auth_grant not found");
     expect(await exists(join(tenantStateRoot, ".tinycloud/profiles/agent/additional-delegations.json"))).toBe(false);
     expect(record((await client.callTool({
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { ...kvGet, space: foreignSpace },
     })).structuredContent)).toMatchObject({ status: "authority_required" });
 
@@ -493,7 +488,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
     expect(await deliverApproval(app, delegationUrl, approval)).toEqual({ status: "stored" });
 
     stage = "use the stored delegation";
-    expect((await client.callTool({ name: "tinycloud_kv_get", arguments: kvGet })).structuredContent).toMatchObject({
+    expect((await client.callTool({ name: "get_kv", arguments: kvGet })).structuredContent).toMatchObject({
       status: "ok",
       output: { value: { name: "Ada", role: "operator" }, encoding: "json" },
     });
@@ -502,7 +497,7 @@ test("a signed bootstrap and a signed delegation approval let a hosted tool use 
     ]);
     // The stored authority is exactly what was approved.
     expect((await client.callTool({
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { ...kvGet, key: "agents/demo/settings" },
     })).structuredContent).toMatchObject({ status: "authority_required" });
   } catch (error) {
@@ -531,16 +526,16 @@ test("signed reusable read scope covers future children and digest-bound handoff
     if (bootstrap) await activateOnNode(hermetic.host, body);
     expect(await deliverApproval(app, url, body)).toEqual({ status: "stored" });
   };
-  const connect = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const connect = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   await approve(String(connect.approvalUrl), senderRoot, true);
   const scope = { space: "applications", kvPrefixes: ["arbitrary/resources/"], databases: ["inventory"] };
   const required = record((await client.callTool({
-    name: "tinycloud_auth_read_scope", arguments: scope,
+    name: "request_read_scope", arguments: scope,
   })).structuredContent);
   expect(required).toMatchObject({ status: "authority_required" });
   await approve(String(record(required.approval).url), senderRoot);
   expect((await client.callTool({
-    name: "tinycloud_auth_read_scope", arguments: scope,
+    name: "request_read_scope", arguments: scope,
   })).structuredContent).toMatchObject({ status: "ok", output: { access: "not-tested" } });
 
   // Created after approval: the selected prefix, not a snapshot of existing keys.
@@ -549,11 +544,11 @@ test("signed reusable read scope covers future children and digest-bound handoff
   hermetic.configureKv(hermetic.applicationsSpaceId, { [resource.key]: body });
   const expectedBytes = Buffer.from(JSON.stringify(body));
   const oversized = await client.callTool({
-    name: "tinycloud_kv_get", arguments: { space: resource.space, key: resource.key, representation: "text" },
+    name: "get_kv", arguments: { space: resource.space, key: resource.key, representation: "text" },
   });
   expect(oversized.structuredContent).toMatchObject({
     status: "error", error: { code: "KV_RESPONSE_TOO_LARGE", details: {
-      recovery: { action: "read_in_chunks", tool: "tinycloud_read", resourceKind: "kv" },
+      recovery: { action: "read_in_chunks", tool: "read_page", resourceKind: "kv" },
     } },
   });
   const parts: Buffer[] = [];
@@ -561,7 +556,7 @@ test("signed reusable read scope covers future children and digest-bound handoff
   let first: Record<string, unknown> | undefined;
   for (let pageNumber = 0; pageNumber < 30; pageNumber++) {
     const result = await client.callTool({
-      name: "tinycloud_read", arguments: { resource, ...continuation },
+      name: "read_page", arguments: { ...resource, ...continuation },
     });
     expect(result.structuredContent).toMatchObject({ status: "ok" });
     const page = record(record(result.structuredContent).output);
@@ -583,8 +578,8 @@ test("signed reusable read scope covers future children and digest-bound handoff
   }
   expect(Buffer.concat(parts)).toEqual(expectedBytes);
   expect((await client.callTool({
-    name: "tinycloud_read",
-    arguments: { resource: { ...resource, key: "arbitrary/sibling/private" } },
+    name: "read_page",
+    arguments: { ...resource, key: "arbitrary/sibling/private" },
   })).structuredContent).toMatchObject({ status: "authority_required" });
 
   // A portable binding carries no authority. A different tenant must approve
@@ -592,29 +587,29 @@ test("signed reusable read scope covers future children and digest-bound handoff
   const beforeRecipient = new Set(await readdir(join(stateDir, "tenants")));
   const recipient = await createClient("independent-read-recipient");
   const recipientConnect = record((await recipient.callTool({
-    name: "tinycloud_connect", arguments: {},
+    name: "connect_account", arguments: {},
   })).structuredContent);
   const recipientId = (await readdir(join(stateDir, "tenants"))).find((id) => !beforeRecipient.has(id))!;
   const recipientRoot = join(stateDir, "tenants", recipientId);
   await approve(String(recipientConnect.approvalUrl), recipientRoot, true);
-  const handoff = { resource, expected: first!.binding, pageBytes: 8 };
+  const handoff = { ...resource, expected: first!.binding, pageBytes: 8 };
   const recipientRequired = record((await recipient.callTool({
-    name: "tinycloud_read", arguments: handoff,
+    name: "read_page", arguments: handoff,
   })).structuredContent);
   expect(recipientRequired).toMatchObject({ status: "authority_required" });
   await approve(String(record(recipientRequired.approval).url), recipientRoot);
   expect((await recipient.callTool({
-    name: "tinycloud_read", arguments: handoff,
+    name: "read_page", arguments: handoff,
   })).structuredContent).toMatchObject({
     status: "ok", output: { binding: first!.binding, range: { start: 0, end: 8 }, value: '{"format' },
   });
   expect((await recipient.callTool({
-    name: "tinycloud_read", arguments: { resource: { ...resource, key: "arbitrary/resources/another" } },
+    name: "read_page", arguments: { ...resource, key: "arbitrary/resources/another" },
   })).structuredContent).toMatchObject({ status: "authority_required" });
 
   hermetic.configureKv(hermetic.applicationsSpaceId, { [resource.key]: { ...body, revision: 2 } });
   expect((await client.callTool({
-    name: "tinycloud_read", arguments: { resource, ...record(first!.continuation) },
+    name: "read_page", arguments: { ...resource, ...record(first!.continuation) },
   })).structuredContent).toMatchObject({ status: "error", error: { code: "READ_SOURCE_CHANGED" } });
 }, 90_000);
 
@@ -631,16 +626,16 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     const authorization = String(record(bootstrap.delegationHeader).Authorization);
     const cid = String(bootstrap.delegationCid);
     const key = { space: "applications", key: "agents/demo/profile", representation: "json" };
-    const required = record((await client.callTool({ name: "tinycloud_kv_get", arguments: key })).structuredContent);
+    const required = record((await client.callTool({ name: "get_kv", arguments: key })).structuredContent);
     await approve(String(record(required.approval).url));
     const invokedRequest = record((await client.callTool({
-      name: "tinycloud_kv_get", arguments: { ...key, key: "agents/demo/settings" },
+      name: "get_kv", arguments: { ...key, key: "agents/demo/settings" },
     })).structuredContent);
     const invokedCid = String((await approve(String(record(invokedRequest.approval).url))).delegationCid);
     expect(invokedCid).not.toBe(cid);
     expect(await exists(additionalPath)).toBe(true);
     const other = await createClient("openkey-user-2");
-    const otherConnect = record((await other.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+    const otherConnect = record((await other.callTool({ name: "connect_account", arguments: {} })).structuredContent);
     const [otherId] = (await readdir(join(stateDir, "tenants")))
       .filter((entry) => stateRoot !== join(stateDir, "tenants", entry));
     const otherRoot = join(stateDir, "tenants", otherId!);
@@ -667,7 +662,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     // No pending approval exists yet: this exercises the first pending write,
     // the probe, and the persistent cleanup under concurrent HTTP requests.
     const replies = await Promise.all(Array.from({ length: 6 }, () =>
-      client.callTool({ name: "tinycloud_connect", arguments: {} })));
+      client.callTool({ name: "connect_account", arguments: {} })));
     const renewed = record(replies[0]!.structuredContent);
     const renewedUrl = String(renewed.approvalUrl);
     for (const reply of replies) {
@@ -681,14 +676,14 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     expect(await exists(additionalPath)).toBe(false);
     expect(await readFile(otherSessionPath, "utf8") === otherOriginal).toBe(true);
     proxy.onInvocation = undefined;
-    expect((await other.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+    expect((await other.callTool({ name: "connect_account", arguments: {} })).structuredContent)
       .toMatchObject({ connected: true });
     const stale = await deliverApproval(app, renewedUrl, bootstrap);
     expect(stale.status).toBe("rejected");
     assertPublicReplyOmitsNodeData(stale, cid, authorization, nodeText, marker);
     assertPublicReplyOmitsNodeData(fakeOpenKey().diagnostics, cid, authorization, nodeText);
     const fresh = await approve(renewedUrl);
-    expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+    expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
       .toMatchObject({ connected: true });
     expect(await readFile(sessionPath, "utf8") === original).toBe(false);
   }, 90_000);
@@ -698,7 +693,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
 test("a cleared approval cannot be restored by a delayed pending-file writer", async () => {
   const { hermetic, proxy, app, client, stateRoot, bootstrap, approve } = await setupProxiedSession();
   const request = record((await client.callTool({
-    name: "tinycloud_kv_get",
+    name: "get_kv",
     arguments: { space: "applications", key: "agents/demo/profile", representation: "json" },
   })).structuredContent);
   expect(request.status).toBe("authority_required");
@@ -713,7 +708,7 @@ test("a cleared approval cannot be restored by a delayed pending-file writer", a
   proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/list", "spaces/")
     ? new Response(`delegation-revoked: ${bootstrapCid}`, { status: 401 })
     : undefined;
-  const renewed = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const renewed = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const renewedUrl = String(renewed.approvalUrl);
   expect(renewed).toMatchObject({ connected: false, approvalUrl: expect.stringContaining("/connect?state=") });
   expect(await exists(sessionPath)).toBe(false);
@@ -728,14 +723,14 @@ test("a cleared approval cannot be restored by a delayed pending-file writer", a
   expect((await hostedFetch(app, oldUrl, { redirect: "manual" })).status).toBe(400);
   // Approved in OpenKey after the cleanup, the old request is never collected.
   const { id: oldRequest } = await fakeOpenKey().approve(oldRedirect, freshOldApproval);
-  await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  await client.callTool({ name: "connect_account", arguments: {} });
   expect(fakeOpenKey().fetches(oldRequest)).toBe(0);
   expect(await exists(pendingPath)).toBe(false);
   expect(await exists(sessionPath)).toBe(false);
   expect(await exists(additionalPath)).toBe(false);
   proxy.onInvocation = undefined;
   await approve(renewedUrl);
-  expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: true });
 }, 90_000);
 
@@ -758,7 +753,7 @@ test("distinct concurrent node checks share one tenant approval cleanup", async 
     return new Response(`delegation-revoked: ${cid}`, { status: 401 });
   };
   const replies = await Promise.all([client, alternate].map((caller) =>
-    caller.callTool({ name: "tinycloud_connect", arguments: {} })));
+    caller.callTool({ name: "connect_account", arguments: {} })));
   expect(arrivals).toBe(2);
   for (const reply of replies) {
     assertPublicReplyOmitsNodeData(reply, cid, String(record(bootstrap.delegationHeader).Authorization));
@@ -776,14 +771,14 @@ test("a prior session file cannot be probed again while fresh approval is requir
   proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/list", "spaces/")
     ? new Response(`delegation-revoked: ${cid}`, { status: 401 })
     : undefined;
-  const revoked = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const revoked = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   expect(revoked).toMatchObject({ connected: false, approvalUrl: expect.stringContaining("/connect?state=") });
   expect(await exists(sessionPath)).toBe(false);
   const probes = proxy.probes();
   // A delayed writer may restore older bytes after the cleanup has completed.
   await writeFile(sessionPath, priorSession);
   proxy.onInvocation = undefined;
-  const renewed = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const renewed = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   expect(renewed).toMatchObject({ connected: false, approvalUrl: revoked.approvalUrl });
   expect(proxy.probes()).toBe(probes);
 }, 90_000);
@@ -813,9 +808,9 @@ test("a node check already in flight cannot restore a withdrawn connection", asy
     await releaseSecond;
     return undefined;
   };
-  const first = client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const first = client.callTool({ name: "connect_account", arguments: {} });
   await firstArrived;
-  const second = alternate.callTool({ name: "tinycloud_connect", arguments: {} });
+  const second = alternate.callTool({ name: "connect_account", arguments: {} });
   await secondArrived;
   expect((await first).structuredContent).toMatchObject({ connected: false });
   admitSecond();
@@ -828,7 +823,7 @@ test("a positive node check expires within thirty seconds and an unsuccessful pr
   const { proxy, client, stateRoot, bootstrap, approve } = await setupProxiedSession();
   const now = Date.now();
   const clock = spyOn(Date, "now");
-  const call = () => client.callTool({ name: "tinycloud_auth_capabilities", arguments: {} });
+  const call = () => client.callTool({ name: "get_auth_status", arguments: {} });
   const baseline = proxy.probes();
   try {
     clock.mockReturnValue(now + 29_000);
@@ -850,7 +845,7 @@ test("a positive node check expires within thirty seconds and an unsuccessful pr
     expect(proxy.probes()).toBe(baseline + 2);
     expect(await exists(join(stateRoot, ".tinycloud/profiles/agent/session.json"))).toBe(false);
     proxy.onInvocation = undefined;
-    const status = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+    const status = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
     const url = String(status.approvalUrl);
     expect(status.connected).toBe(false);
     await approve(url);
@@ -866,7 +861,7 @@ test("node errors without a definitive refusal preserve stored authority and dis
   const sessionPath = join(stateRoot, ".tinycloud/profiles/agent/session.json");
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
   const key = { space: "applications", key: "agents/demo/profile", representation: "json" };
-  const required = record((await client.callTool({ name: "tinycloud_kv_get", arguments: key })).structuredContent);
+  const required = record((await client.callTool({ name: "get_kv", arguments: key })).structuredContent);
   const grant = await approve(String(record(required.approval).url));
   const initial = await readFile(sessionPath, "utf8");
   const initialAdditional = await readFile(additionalPath, "utf8");
@@ -883,8 +878,8 @@ test("node errors without a definitive refusal preserve stored authority and dis
       ? new Response(text, { status, headers: { "content-type": "application/json" } })
       : undefined;
     const tools = await client.listTools();
-    expect(tools.tools.some((tool) => tool.name === "tinycloud_connect")).toBe(true);
-    const reply = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+    expect(tools.tools.some((tool) => tool.name === "get_kv")).toBe(true);
+    const reply = await client.callTool({ name: "connect_account", arguments: {} });
     assertPublicReplyOmitsNodeData(reply, cid, authorization, text);
     expect(reply.structuredContent).toMatchObject({ connected: false });
     expect(record(reply.structuredContent).approvalUrl).toBeUndefined();
@@ -899,7 +894,7 @@ test("node connection refusal does not break initialization, tools/list or a sav
   const sessionPath = join(stateRoot, ".tinycloud/profiles/agent/session.json");
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
   const required = record((await client.callTool({
-    name: "tinycloud_kv_get",
+    name: "get_kv",
     arguments: { space: "applications", key: "agents/demo/profile", representation: "json" },
   })).structuredContent);
   await approve(String(record(required.approval).url));
@@ -908,8 +903,8 @@ test("node connection refusal does not break initialization, tools/list or a sav
   await proxy.stop();
   const resumed = await createClient("openkey-user-1");
   expect((await resumed.listTools()).tools.length).toBeGreaterThan(0);
-  expect((await client.listTools()).tools.some((tool) => tool.name === "tinycloud_connect")).toBe(true);
-  const status = await resumed.callTool({ name: "tinycloud_connect", arguments: {} });
+  expect((await client.listTools()).tools.some((tool) => tool.name === "get_kv")).toBe(true);
+  const status = await resumed.callTool({ name: "connect_account", arguments: {} });
   assertPublicReplyOmitsNodeData(
     status, String(bootstrap.delegationCid), String(record(bootstrap.delegationHeader).Authorization),
   );
@@ -919,7 +914,7 @@ test("node connection refusal does not break initialization, tools/list or a sav
   expect(await readFile(additionalPath, "utf8") === initialAdditional).toBe(true);
   const freshClient = await createClient("openkey-user-new");
   expect((await freshClient.listTools()).tools.length).toBeGreaterThan(0);
-  expect((await freshClient.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await freshClient.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: false, approvalUrl: expect.stringContaining("/connect?state=") });
 }, 90_000);
 
@@ -935,15 +930,15 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     const profilePath = join(stateRoot, ".tinycloud/profiles/agent/profile.json");
     const initialSession = await readFile(sessionPath, "utf8");
     const primaryRequest = record((await client.callTool({
-      name: "tinycloud_kv_get", arguments: primary,
+      name: "get_kv", arguments: primary,
     })).structuredContent);
     expect(primaryRequest.status).toBe("authority_required");
     const primaryBody = await approve(String(record(primaryRequest.approval).url));
     const primaryCid = String(primaryBody.delegationCid);
-    expect((await client.callTool({ name: "tinycloud_kv_get", arguments: primary })).structuredContent)
+    expect((await client.callTool({ name: "get_kv", arguments: primary })).structuredContent)
       .toMatchObject({ status: "ok", output: { value: { name: "Ada" } } });
     const secondaryRequest = record((await client.callTool({
-      name: "tinycloud_kv_get", arguments: secondary,
+      name: "get_kv", arguments: secondary,
     })).structuredContent);
     expect(secondaryRequest.status).toBe("authority_required");
     const secondaryBody = await approve(String(record(secondaryRequest.approval).url));
@@ -954,7 +949,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     const authorization = String(record(bootstrap.delegationHeader).Authorization);
     const epochBefore = Number(record(JSON.parse(await readFile(profilePath, "utf8"))).approvalEpoch ?? 0);
     const other = await createClient("openkey-user-scoped-other");
-    const otherLink = record((await other.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+    const otherLink = record((await other.callTool({ name: "connect_account", arguments: {} })).structuredContent);
     const [otherId] = (await readdir(join(stateDir, "tenants")))
       .filter((entry) => stateRoot !== join(stateDir, "tenants", entry));
     const otherRoot = join(stateDir, "tenants", otherId!);
@@ -971,7 +966,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/get", primary.key)
       ? new Response(clockSkew, { status: 401 })
       : undefined;
-    const temporary = await client.callTool({ name: "tinycloud_kv_get", arguments: primary });
+    const temporary = await client.callTool({ name: "get_kv", arguments: primary });
     assertPublicReplyOmitsNodeData(temporary, clockSkew, primaryCid, secondaryCid, authorization);
     expect(record(temporary.structuredContent)).toMatchObject({ status: "error", error: { code: "AUTH_REQUIRED" } });
     expect(await readFile(additionalPath, "utf8") === initialAdditional).toBe(true);
@@ -984,7 +979,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
       ? (form === "text" ? new Response(nodeText, { status: 401 }) : revocationEnvelope(nodeText))
       : undefined;
     const refusals = await Promise.all(Array.from({ length: 4 }, () =>
-      client.callTool({ name: "tinycloud_kv_get", arguments: primary })));
+      client.callTool({ name: "get_kv", arguments: primary })));
     for (const reply of refusals) {
       assertPublicReplyOmitsNodeData(
         reply, nodeText, primaryCid, secondaryCid, bootstrapCid, authorization, marker,
@@ -1008,15 +1003,15 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
     expect(await readFile(sessionPath, "utf8") === initialSession).toBe(true);
     expect(await readFile(otherSessionPath, "utf8") === otherInitial).toBe(true);
     proxy.onInvocation = undefined;
-    expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+    expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
       .toMatchObject({ connected: true });
-    expect((await other.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+    expect((await other.callTool({ name: "connect_account", arguments: {} })).structuredContent)
       .toMatchObject({ connected: true });
     const secondaryResult = record((await client.callTool({
-      name: "tinycloud_kv_get", arguments: secondary,
+      name: "get_kv", arguments: secondary,
     })).structuredContent);
     expect(secondaryResult.status).not.toBe("authority_required");
-    const again = record((await client.callTool({ name: "tinycloud_kv_get", arguments: primary })).structuredContent);
+    const again = record((await client.callTool({ name: "get_kv", arguments: primary })).structuredContent);
     expect(again).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
     expect(String(record(again.approval).url) === String(record(primaryRequest.approval).url)).toBe(false);
   }, 90_000);
@@ -1026,7 +1021,7 @@ for (const marker of ["delegation-revoked", "delegation-ancestor-revoked"] as co
 test("a revoked SQL approval is asked for again, like a missing one", async () => {
   const { proxy, client, stateRoot, approve } = await setupProxiedSession();
   const query = { space: "applications", database: "xyz.tinycloud.demo/notes", sql: "SELECT 1" };
-  const required = record((await client.callTool({ name: "tinycloud_sql_query", arguments: query })).structuredContent);
+  const required = record((await client.callTool({ name: "query_sql", arguments: query })).structuredContent);
   expect(required).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
   const cid = String((await approve(String(record(required.approval).url))).delegationCid);
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
@@ -1036,7 +1031,7 @@ test("a revoked SQL approval is asked for again, like a missing one", async () =
   proxy.onInvocation = (actions) => actions.some((entry) => entry.action === "tinycloud.sql/read")
     ? revocationEnvelope(nodeText)
     : undefined;
-  const reply = await client.callTool({ name: "tinycloud_sql_query", arguments: query });
+  const reply = await client.callTool({ name: "query_sql", arguments: query });
   assertPublicReplyOmitsNodeData(reply, nodeText, cid);
   const renewed = record(reply.structuredContent);
   expect(renewed).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
@@ -1044,7 +1039,7 @@ test("a revoked SQL approval is asked for again, like a missing one", async () =
   expect(record(renewed.retry).inputDigest).toBe(record(required.retry).inputDigest);
   expect(await exists(additionalPath)).toBe(false);
   proxy.onInvocation = undefined;
-  expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: true });
 }, 90_000);
 
@@ -1053,7 +1048,7 @@ test("a revoked records approval is asked for again by the personal-record tools
   hermetic.provisionKvSpace(await ownerSpace(hermetic.ownerPrivateKey, "applications"));
   hermetic.provisionKvSpace(await ownerSpace(hermetic.ownerPrivateKey, "default"));
   const required = record((await client.callTool({
-    name: "tinycloud_apps_context", arguments: { app: "fitness" },
+    name: "get_apps_context", arguments: { app: "fitness" },
   })).structuredContent);
   expect(required).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
   const cid = String((await approve(String(record(required.approval).url))).delegationCid);
@@ -1061,7 +1056,7 @@ test("a revoked records approval is asked for again by the personal-record tools
   const write = { ops: [{ op: "put", key: "xyz.tinycloud.tinyapps.fitness/catalog", value: {
     app: "fitness", title: "Fitness", about: "Body measurements", created: "2026-10-14",
   } }] };
-  expect(record((await client.callTool({ name: "tinycloud_apps_read", arguments: read })).structuredContent).status)
+  expect(record((await client.callTool({ name: "read_app_records", arguments: read })).structuredContent).status)
     .toBe("ok");
 
   // The owner revokes that approval at the node; the connector still holds it.
@@ -1070,7 +1065,7 @@ test("a revoked records approval is asked for again by the personal-record tools
     actions.some((entry) => entry.resource.includes("/kv/xyz.tinycloud.tinyapps.fitness/"))
       ? revocationEnvelope(nodeText)
       : undefined;
-  for (const [name, args] of [["tinycloud_apps_read", read], ["tinycloud_apps_write", write]] as const) {
+  for (const [name, args] of [["read_app_records", read], ["write_app_records", write]] as const) {
     const reply = await client.callTool({ name, arguments: args });
     assertPublicReplyOmitsNodeData(reply, nodeText, cid);
     expect(record(reply.structuredContent), name)
@@ -1078,23 +1073,23 @@ test("a revoked records approval is asked for again by the personal-record tools
   }
 
   proxy.onInvocation = undefined;
-  const again = record((await client.callTool({ name: "tinycloud_apps_read", arguments: read })).structuredContent);
+  const again = record((await client.callTool({ name: "read_app_records", arguments: read })).structuredContent);
   expect(again).toMatchObject({ status: "authority_required", missing: [{
     path: "xyz.tinycloud.tinyapps.fitness/", actions: ["tinycloud.kv/get", "tinycloud.kv/list"],
   }] });
   await approve(String(record(again.approval).url));
-  expect(record((await client.callTool({ name: "tinycloud_apps_read", arguments: read })).structuredContent).status)
+  expect(record((await client.callTool({ name: "read_app_records", arguments: read })).structuredContent).status)
     .toBe("ok");
-  const change = record((await client.callTool({ name: "tinycloud_apps_write", arguments: write })).structuredContent);
+  const change = record((await client.callTool({ name: "write_app_records", arguments: write })).structuredContent);
   expect(change).toMatchObject({ status: "authority_required", missing: [{
     path: "xyz.tinycloud.tinyapps.fitness/",
     actions: ["tinycloud.kv/del", "tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put"],
   }] });
   await approve(String(record(change.approval).url));
-  const listAsk = record((await client.callTool({ name: "tinycloud_apps_write", arguments: write })).structuredContent);
+  const listAsk = record((await client.callTool({ name: "write_app_records", arguments: write })).structuredContent);
   expect(listAsk).toMatchObject({ status: "authority_required", missing: [{ path: "xyz.tinycloud.agent-data/catalog/" }] });
   await approve(String(record(listAsk.approval).url));
-  expect(record((await client.callTool({ name: "tinycloud_apps_write", arguments: write })).structuredContent))
+  expect(record((await client.callTool({ name: "write_app_records", arguments: write })).structuredContent))
     .toMatchObject({ status: "ok", output: { ops: [{ outcome: "ok" }] } });
 }, 90_000);
 
@@ -1102,9 +1097,9 @@ test("a concurrent scoped refusal still includes approval after another call rem
   const { proxy, client, stateRoot, approve } = await setupProxiedSession();
   const primary = { space: "applications", key: "agents/demo/profile", representation: "json" };
   const secondary = { ...primary, key: "agents/demo/settings" };
-  const requiredPrimary = record((await client.callTool({ name: "tinycloud_kv_get", arguments: primary })).structuredContent);
+  const requiredPrimary = record((await client.callTool({ name: "get_kv", arguments: primary })).structuredContent);
   const primaryBody = await approve(String(record(requiredPrimary.approval).url));
-  const requiredSecondary = record((await client.callTool({ name: "tinycloud_kv_get", arguments: secondary })).structuredContent);
+  const requiredSecondary = record((await client.callTool({ name: "get_kv", arguments: secondary })).structuredContent);
   await approve(String(record(requiredSecondary.approval).url));
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
   const originalRename = fileSystem.rename;
@@ -1142,9 +1137,9 @@ test("a concurrent scoped refusal still includes approval after another call rem
       primaryRefusals++;
       return new Response(`delegation-revoked: ${String(primaryBody.delegationCid)}`, { status: 401 });
     };
-    const first = client.callTool({ name: "tinycloud_kv_get", arguments: primary });
+    const first = client.callTool({ name: "get_kv", arguments: primary });
     await writeEntered;
-    const second = client.callTool({ name: "tinycloud_kv_get", arguments: primary });
+    const second = client.callTool({ name: "get_kv", arguments: primary });
     await readEntered;
     expect(primaryRefusals).toBe(2);
     releaseWrite();
@@ -1169,9 +1164,9 @@ test("an in-flight approval finishes before bootstrap renewal clears saved autho
   const { hermetic, proxy, app, client, stateRoot, bootstrap } = await setupProxiedSession();
   const first = { space: "applications", key: "agents/demo/profile", representation: "json" };
   const second = { ...first, key: "agents/demo/settings" };
-  const firstRequest = record((await client.callTool({ name: "tinycloud_kv_get", arguments: first })).structuredContent);
+  const firstRequest = record((await client.callTool({ name: "get_kv", arguments: first })).structuredContent);
   const firstUrl = String(record(firstRequest.approval).url);
-  const secondRequest = record((await client.callTool({ name: "tinycloud_kv_get", arguments: second })).structuredContent);
+  const secondRequest = record((await client.callTool({ name: "get_kv", arguments: second })).structuredContent);
   const secondUrl = String(record(secondRequest.approval).url);
   const firstBody = await openKeyApprovalBody({
     redirect: await openKeyRedirect(app, firstUrl),
@@ -1195,7 +1190,7 @@ test("an in-flight approval finishes before bootstrap renewal clears saved autho
     proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/list", "spaces/")
       ? new Response(`delegation-revoked: ${String(bootstrap.delegationCid)}`, { status: 401 })
       : undefined;
-    const reconnect = client.callTool({ name: "tinycloud_connect", arguments: {} });
+    const reconnect = client.callTool({ name: "connect_account", arguments: {} });
     let redirectStatus = 302;
     for (let attempt = 0; attempt < 100 && redirectStatus !== 400; attempt++) {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1218,9 +1213,9 @@ test("a full renewal leaves no scoped grants when a scoped write is in flight", 
   const { proxy, app, client, stateRoot, bootstrap, approve } = await setupProxiedSession();
   const primary = { space: "applications", key: "agents/demo/profile", representation: "json" };
   const secondary = { ...primary, key: "agents/demo/settings" };
-  const requiredPrimary = record((await client.callTool({ name: "tinycloud_kv_get", arguments: primary })).structuredContent);
+  const requiredPrimary = record((await client.callTool({ name: "get_kv", arguments: primary })).structuredContent);
   const primaryBody = await approve(String(record(requiredPrimary.approval).url));
-  const requiredSecondary = record((await client.callTool({ name: "tinycloud_kv_get", arguments: secondary })).structuredContent);
+  const requiredSecondary = record((await client.callTool({ name: "get_kv", arguments: secondary })).structuredContent);
   await approve(String(record(requiredSecondary.approval).url));
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
   const sessionPath = join(stateRoot, ".tinycloud/profiles/agent/session.json");
@@ -1251,10 +1246,10 @@ test("a full renewal leaves no scoped grants when a scoped write is in flight", 
     proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/get", primary.key)
       ? new Response(`delegation-revoked: ${String(primaryBody.delegationCid)}`, { status: 401 })
       : undefined;
-    const scoped = client.callTool({ name: "tinycloud_kv_get", arguments: primary });
+    const scoped = client.callTool({ name: "get_kv", arguments: primary });
     await scopedWriteEntered;
     const third = record((await client.callTool({
-      name: "tinycloud_kv_get",
+      name: "get_kv",
       arguments: { ...primary, key: "agents/demo/other" },
     })).structuredContent);
     expect(third.status).toBe("authority_required");
@@ -1263,7 +1258,7 @@ test("a full renewal leaves no scoped grants when a scoped write is in flight", 
     proxy.onInvocation = (actions) => respondsTo(actions, "tinycloud.kv/list", "spaces/")
       ? new Response(`delegation-revoked: ${String(bootstrap.delegationCid)}`, { status: 401 })
       : undefined;
-    const full = client.callTool({ name: "tinycloud_connect", arguments: {} });
+    const full = client.callTool({ name: "connect_account", arguments: {} });
     // The pending link changes as soon as full renewal begins, before disk cleanup.
     let redirectStatus = 302;
     for (let attempt = 0; attempt < 100 && redirectStatus !== 400; attempt++) {
@@ -1297,7 +1292,7 @@ test("a node request timeout preserves saved grants and tool discovery", async (
   const sessionPath = join(stateRoot, ".tinycloud/profiles/agent/session.json");
   const additionalPath = join(stateRoot, ".tinycloud/profiles/agent/additional-delegations.json");
   const required = record((await client.callTool({
-    name: "tinycloud_kv_get",
+    name: "get_kv",
     arguments: { space: "applications", key: "agents/demo/profile", representation: "json" },
   })).structuredContent);
   await approve(String(record(required.approval).url));
@@ -1315,7 +1310,7 @@ test("a node request timeout preserves saved grants and tool discovery", async (
   };
   try {
     const started = performance.now();
-    const pending = client.callTool({ name: "tinycloud_connect", arguments: {} });
+    const pending = client.callTool({ name: "connect_account", arguments: {} });
     await arrived;
     const status = await pending;
     expect(performance.now() - started).toBeLessThan(15_000);
@@ -1338,8 +1333,8 @@ test("a partial or unreadable stored session offers new approval without breakin
     const { client, stateRoot } = await setupProxiedSession();
     const sessionPath = join(stateRoot, ".tinycloud/profiles/agent/session.json");
     await writeFile(sessionPath, contents);
-    expect((await client.listTools()).tools.some((tool) => tool.name === "tinycloud_connect")).toBe(true);
-    const status = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+    expect((await client.listTools()).tools.some((tool) => tool.name === "connect_account")).toBe(true);
+    const status = await client.callTool({ name: "connect_account", arguments: {} });
     expect(status.structuredContent).toMatchObject({
       connected: false, approvalUrl: expect.stringContaining("/connect?state="),
     });
@@ -1360,13 +1355,13 @@ test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and res
   const { app, client, stateDir } = await startHostedMcp({
     nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)],
   });
-  const first = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const first = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const root = join(stateDir, "tenants", tenantId!);
   const approve = openKeyApprover(app, host, root);
   const firstApproval = await approve(String(first.approvalUrl));
   const activeCapabilities = () => client.callTool({
-    name: "tinycloud_auth_capabilities",
+    name: "get_auth_status",
     arguments: {},
   });
   const before = record((await activeCapabilities()).structuredContent);
@@ -1381,11 +1376,11 @@ test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and res
   const refused = await delegate.kvForSpace(String(firstApproval.spaceId)).list({ prefix: "spaces/" });
   expect(refused.ok).toBe(false);
   if (!refused.ok) expect(refused.error.code).toBe("AUTH_UNAUTHORIZED");
-  const status = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const status = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const url = String(status.approvalUrl);
   expect(status).toMatchObject({ connected: false, approvalUrl: expect.stringContaining("/connect?state=") });
   await approve(url);
-  expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: true });
   expect(record((await activeCapabilities()).structuredContent).status).toBe("ok");
 }, 120_000);
@@ -1406,19 +1401,19 @@ test.skipIf(!nodeBinary)("a local node revocation sequence refuses each stored g
   const { app, client, stateDir } = await startHostedMcp({
     nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)],
   });
-  const first = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const first = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const approve = openKeyApprover(app, host, join(stateDir, "tenants", tenantId!));
   const bootstrapCid = String((await approve(String(first.approvalUrl))).delegationCid);
   const scoped = { space: "applications", key: "agents/demo/profile", representation: "json" };
   const connect = async () =>
-    record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+    record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const account = async () =>
-    record((await client.callTool({ name: "tinycloud_auth_capabilities", arguments: {} })).structuredContent);
+    record((await client.callTool({ name: "get_auth_status", arguments: {} })).structuredContent);
   const knowledge = async () =>
-    record((await client.callTool({ name: "tinycloud_knowledge_list", arguments: {} })).structuredContent);
+    record((await client.callTool({ name: "list_knowledge", arguments: {} })).structuredContent);
   const readScoped = async () =>
-    record((await client.callTool({ name: "tinycloud_kv_get", arguments: scoped })).structuredContent);
+    record((await client.callTool({ name: "get_kv", arguments: scoped })).structuredContent);
   const grantScoped = async () => {
     const required = await readScoped();
     expect(required).toMatchObject({ status: "authority_required" });
@@ -1516,8 +1511,9 @@ test(`${resourcePath} discovers an installed app and reads and writes its existi
     };
   } } as unknown as ReturnType<TinyCloudNode["sqlForSpace"]>;
   const sqlForSpace = spyOn(TinyCloudNode.prototype, "sqlForSpace").mockReturnValue(sql);
+  const t = (hosted: string, pub: string) => (resourcePath === "/mcp" ? hosted : pub);
   try {
-    const first = record((await client.callTool({ name: "tinycloud_apps_context", arguments: {} })).structuredContent);
+    const first = record((await client.callTool({ name: t("get_apps_context", "tinycloud_apps_context"), arguments: {} })).structuredContent);
     const bootstrapUrl = String(record(record(first.error).details).approvalUrl);
     const tenants = join(stateDir, resourcePath.slice(1, -"/mcp".length), "tenants");
     const [tenantId] = await readdir(tenants);
@@ -1543,10 +1539,10 @@ test(`${resourcePath} discovers an installed app and reads and writes its existi
       expect(result.status).toBe("ok");
       return record(result.output);
     };
-    expect((await approved("tinycloud_apps_context", {}, "tinycloud.kv/list")).apps).toEqual([]);
-    const discovered = await approved("tinycloud_knowledge_list", {}, "tinycloud.kv/list");
+    expect((await approved(t("get_apps_context", "tinycloud_apps_context"), {}, "tinycloud.kv/list")).apps).toEqual([]);
+    const discovered = await approved(t("list_knowledge", "tinycloud_knowledge_list"), {}, "tinycloud.kv/list");
     expect(discovered.apps).toContainEqual(expect.objectContaining({ app_id: appId, has_index: true }));
-    const notes = await approved("tinycloud_knowledge_read", { app_id: appId, concept: "app" }, "tinycloud.kv/get");
+    const notes = await approved(t("read_knowledge", "tinycloud_knowledge_read"), { app_id: appId, concept: "app" }, "tinycloud.kv/get");
     expect(notes.body).toContain(target.database);
     if (resourcePath === "/chatgpt/mcp") {
       for (const forbidden of [
@@ -1558,13 +1554,15 @@ test(`${resourcePath} discovers an installed app and reads and writes its existi
       }
       expect(sqlForSpace).not.toHaveBeenCalled();
     }
-    const schema = await approved("tinycloud_sql_schema_inspect", target, "tinycloud.sql/read");
+    const schema = resourcePath === "/mcp"
+      ? await approved("query_sql", { ...target, inspectSchema: true }, "tinycloud.sql/read")
+      : await approved("tinycloud_sql_schema_inspect", target, "tinycloud.sql/read");
     expect(schema.objects).toContainEqual(expect.objectContaining({ type: "table", name: "weight" }));
-    expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT weight_kg FROM weight ORDER BY day DESC LIMIT 1" })).rows).toEqual([[72.5]]);
-    expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT id FROM meal WHERE day = ? AND slot = ? AND name = ?", params: ["2026-11-03", "lunch", "Dal"] })).rows).toEqual([]);
-    await approved("tinycloud_sql_execute", { ...target, sql: "INSERT INTO meal (op_id, day, slot, name, kcal, source, logged_at) VALUES (?, ?, ?, ?, ?, 'agent', ?)", params: ["meal-1", "2026-11-03", "lunch", "Dal", 650, "2026-11-03T12:30:00Z"], acknowledgeDatabaseWideAuthority: true }, "tinycloud.sql/write");
-    expect((await approved("tinycloud_sql_query", { ...target, sql: "SELECT name, kcal FROM meal WHERE op_id = ?", params: ["meal-1"] })).rows).toEqual([["Dal", 650]]);
-    expect((await approved("tinycloud_apps_context", {})).apps).toEqual([]);
+    expect((await approved(t("query_sql", "tinycloud_sql_query"), { ...target, sql: "SELECT weight_kg FROM weight ORDER BY day DESC LIMIT 1" })).rows).toEqual([[72.5]]);
+    expect((await approved(t("query_sql", "tinycloud_sql_query"), { ...target, sql: "SELECT id FROM meal WHERE day = ? AND slot = ? AND name = ?", params: ["2026-11-03", "lunch", "Dal"] })).rows).toEqual([]);
+    await approved(t("execute_sql", "tinycloud_sql_execute"), { ...target, sql: "INSERT INTO meal (op_id, day, slot, name, kcal, source, logged_at) VALUES (?, ?, ?, ?, ?, 'agent', ?)", params: ["meal-1", "2026-11-03", "lunch", "Dal", 650, "2026-11-03T12:30:00Z"], acknowledgeDatabaseWideAuthority: true }, "tinycloud.sql/write");
+    expect((await approved(t("query_sql", "tinycloud_sql_query"), { ...target, sql: "SELECT name, kcal FROM meal WHERE op_id = ?", params: ["meal-1"] })).rows).toEqual([["Dal", 650]]);
+    expect((await approved(t("get_apps_context", "tinycloud_apps_context"), {})).apps).toEqual([]);
     if (resourcePath === "/chatgpt/mcp") {
       hermetic.configureKv(hermetic.applicationsSpaceId, {});
       const stale = await client.callTool({ name: "tinycloud_sql_query", arguments: { ...target, sql: "SELECT * FROM meal" } });
@@ -1588,7 +1586,8 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
   const { app, client, stateDir } = await startHostedMcp({
     nodeHost: hermetic.host, ownerDids: [hermetic.ownerDid], resourcePath,
   });
-  const first = record((await client.callTool({ name: "tinycloud_apps_context", arguments: {} })).structuredContent);
+  const t = (hosted: string, pub: string) => (resourcePath === "/mcp" ? hosted : pub);
+  const first = record((await client.callTool({ name: t("get_apps_context", "tinycloud_apps_context"), arguments: {} })).structuredContent);
   expect(first).toMatchObject({ status: "error", error: { code: "SESSION_NOT_FOUND" } });
   const bootstrapUrl = String(record(record(first.error).details).approvalUrl);
   const tenantsDir = join(stateDir, resourcePath.slice(1, -"/mcp".length), "tenants");
@@ -1600,7 +1599,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
   await activateOnNode(hermetic.host, bootstrap);
   expect(await deliverApproval(app, bootstrapUrl, bootstrap)).toEqual({ status: "stored" });
 
-  const required = record((await client.callTool({ name: "tinycloud_apps_context", arguments: namedApp ? { app: "fitness" } : {} })).structuredContent);
+  const required = record((await client.callTool({ name: t("get_apps_context", "tinycloud_apps_context"), arguments: namedApp ? { app: "fitness" } : {} })).structuredContent);
   expect(required).toMatchObject({ status: "authority_required" });
   const recordsUrl = String(record(required.approval).url);
   const approval = await openKeyApprovalBody({
@@ -1622,7 +1621,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
     }
     throw new Error(`${name} kept asking for approval.`);
   };
-  expect(await approved("tinycloud_apps_context", { timezone: "Europe/Berlin" })).toMatchObject({
+  expect(await approved(t("write_app_records", "tinycloud_apps_context"), { timezone: "Europe/Berlin" })).toMatchObject({
     status: "ok", output: { timezone: "Europe/Berlin", apps: [] },
   });
 
@@ -1641,7 +1640,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
     } },
     { op: "put", key, value: { at: "2026-10-14T09:00", data: { kg: 80.5 } } },
   ];
-  const written = await approved("tinycloud_apps_write", { ops });
+  const written = await approved(t("write_app_records", "tinycloud_apps_write"), { ops });
   expect(approvalCount).toBe(namedApp ? 2 : 3);
   expect(written).toMatchObject({
     status: "ok", output: { ops: [
@@ -1649,12 +1648,12 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
       { outcome: "ok", key, value: { v: 1, by: "tinycloud-mcp", at: "2026-10-14T09:00+02:00", data: { kg: 80.5 } } },
     ] },
   });
-  expect(await approved("tinycloud_apps_context", {})).toMatchObject({
+  expect(await approved(t("get_apps_context", "tinycloud_apps_context"), {})).toMatchObject({
     status: "ok", output: { apps: [{ app: "fitness", title: "Fitness" }] },
   });
   // Two keys exercise the SDK batch response rather than its one-key get fallback.
   const read = await client.callTool({
-    name: "tinycloud_apps_read", arguments: { keys: [key, `${root}catalog/weight`] },
+    name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: [key, `${root}catalog/weight`] },
   });
   expect(read.structuredContent).toMatchObject({ status: "ok", output: { records: [
     { key, value: { data: { kg: 80.5 }, by: "tinycloud-mcp" }, etag: expect.any(String) },
@@ -1662,14 +1661,14 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
   ] } });
   expect(JSON.stringify(read.content)).toContain("80.5");
   const range = { app: "fitness", kind: "weight", from: "2026-10-14", to: "2026-10-14" };
-  expect((await client.callTool({ name: "tinycloud_apps_read", arguments: range })).structuredContent)
+  expect((await client.callTool({ name: t("read_app_records", "tinycloud_apps_read"), arguments: range })).structuredContent)
     .toMatchObject({ status: "ok", output: {
       coverage: { ...range, layout: "new", complete: true }, records: [{ key, value: { data: { kg: 80.5 } } }],
     } });
   expect(approvalCount).toBe(namedApp ? 2 : 3);
   const beforeLaterApp = approvalCount;
-  expect(await approved("tinycloud_apps_context", { app: "books" })).toMatchObject({ status: "ok" });
-  const later = await approved("tinycloud_apps_write", { ops: ops.map((op) => ({
+  expect(await approved(t("get_apps_context", "tinycloud_apps_context"), { app: "books" })).toMatchObject({ status: "ok" });
+  const later = await approved(t("write_app_records", "tinycloud_apps_write"), { ops: ops.map((op) => ({
     ...op, key: op.key.replaceAll("fitness", "books"),
     value: { ...op.value, ...("app" in op.value ? { app: "books" } : {}), ...("id" in op.value ? { id: "xyz.tinycloud.tinyapps.books" } : {}) },
   })) });
@@ -1677,7 +1676,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
   expect(approvalCount - beforeLaterApp).toBe(1);
 
   const outsideRecords = await client.callTool({
-    name: "tinycloud_apps_read", arguments: { keys: ["xyz.tinycloud.secrets/private-key"] },
+    name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: ["xyz.tinycloud.secrets/private-key"] },
   });
   expect(outsideRecords.structuredContent).toMatchObject({ status: "error", error: { code: "INPUT_INVALID" } });
 
@@ -1692,7 +1691,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
     issuedAt: new Date(Date.now() - 120_000), expiresAt: new Date(Date.now() - 60_000),
   });
   await writeFile(sessionPath, JSON.stringify({ ...stored, ...expired }));
-  const relogin = record((await client.callTool({ name: "tinycloud_apps_read", arguments: { keys: [key] } })).structuredContent);
+  const relogin = record((await client.callTool({ name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: [key] } })).structuredContent);
   expect(relogin).toMatchObject({ status: "error", error: { code: "AUTH_REQUIRED", retryable: false } });
   const reloginUrl = String(record(record(relogin.error).details).approvalUrl);
   const renewed = await openKeyApprovalBody({
@@ -1700,7 +1699,7 @@ test(`${resourcePath} apps approvals ${namedApp ? "bundled" : "per-call"} persis
   });
   await activateOnNode(hermetic.host, renewed);
   expect(await deliverApproval(app, reloginUrl, renewed)).toEqual({ status: "stored" });
-  expect((await client.callTool({ name: "tinycloud_apps_read", arguments: { keys: [key] } })).structuredContent)
+  expect((await client.callTool({ name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: [key] } })).structuredContent)
     .toMatchObject({ status: "ok", output: { records: [{ key, value: { data: { kg: 80.5 } } }] } });
 }, 60_000);
 }
@@ -1728,7 +1727,8 @@ test(`${resourcePath} keeps a persisted legacy-only connection readable and writ
   const { app, client, stateDir } = await startHostedMcp({
     nodeHost: hermetic.host, ownerDids: [hermetic.ownerDid], resourcePath,
   });
-  const first = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const t = (hosted: string, pub: string) => (resourcePath === "/mcp" ? hosted : pub);
+  const first = record((await client.callTool({ name: t("connect_account", "tinycloud_connect"), arguments: {} })).structuredContent);
   const tenantsDir = join(stateDir, ...(resourcePath === "/chatgpt/mcp" ? ["chatgpt"] : []), "tenants");
   const [tenantId] = await readdir(tenantsDir);
   const tenantStateRoot = join(tenantsDir, tenantId!);
@@ -1749,16 +1749,20 @@ test(`${resourcePath} keeps a persisted legacy-only connection readable and writ
   await activateOnNode(hermetic.host, legacySession);
   await writeFile(sessionPath, JSON.stringify({ ...stored, ...legacySession }));
 
+  if (resourcePath === "/mcp") {
+    expect((await client.callTool({ name: "write_app_records", arguments: { timezone: "UTC" } })).structuredContent).toMatchObject({ status: "ok" });
+  }
   expect((await client.callTool({
-    name: "tinycloud_apps_context", arguments: { timezone: "UTC", access: "read" },
+    name: t("get_apps_context", "tinycloud_apps_context"),
+    arguments: resourcePath === "/mcp" ? { access: "read" } : { timezone: "UTC", access: "read" },
   })).structuredContent).toMatchObject({
     status: "ok", output: { apps: [{ app: "books", layout: "legacy", title: "Books" }] },
   });
   expect((await client.callTool({
-    name: "tinycloud_apps_context", arguments: { app: "books", access: "read" },
+    name: t("get_apps_context", "tinycloud_apps_context"), arguments: { app: "books", access: "read" },
   })).structuredContent).toMatchObject({ status: "ok" });
   const before = record((await client.callTool({
-    name: "tinycloud_apps_read", arguments: { prefixes: [`${legacy}catalog/`], keys: [key] },
+    name: t("read_app_records", "tinycloud_apps_read"), arguments: { prefixes: [`${legacy}catalog/`], keys: [key] },
   })).structuredContent);
   expect(before).toMatchObject({
     status: "ok", output: {
@@ -1767,19 +1771,19 @@ test(`${resourcePath} keeps a persisted legacy-only connection readable and writ
     },
   });
   const range = { app: "books", kind: "note", from: "2026-11-01", to: "2026-11-01" };
-  expect((await client.callTool({ name: "tinycloud_apps_read", arguments: range })).structuredContent)
+  expect((await client.callTool({ name: t("read_app_records", "tinycloud_apps_read"), arguments: range })).structuredContent)
     .toMatchObject({ status: "ok", output: {
       coverage: { ...range, layout: "legacy", complete: false, undated: 1 }, records: [],
     } });
   const addedKey = `${legacy}books/note/saved/recovered`;
   const update = { op: "put", key: addedKey, value: { v: 1, data: { text: "Written in the existing app" } } };
   expect((await client.callTool({
-    name: "tinycloud_apps_write", arguments: { ops: [update] },
+    name: t("write_app_records", "tinycloud_apps_write"), arguments: { ops: [update] },
   })).structuredContent).toMatchObject({
     status: "ok", output: { ops: [{ key: addedKey, outcome: "ok", value: { data: { text: "Written in the existing app" }, by: "tinycloud-mcp" } }] },
   });
   expect((await client.callTool({
-    name: "tinycloud_apps_read", arguments: { keys: [addedKey, key] },
+    name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: [addedKey, key] },
   })).structuredContent).toMatchObject({
     status: "ok", output: { records: [
       { key: addedKey, value: { data: { text: "Written in the existing app" } } },
@@ -1787,7 +1791,7 @@ test(`${resourcePath} keeps a persisted legacy-only connection readable and writ
     ] },
   });
   expect((await client.callTool({
-    name: "tinycloud_apps_read", arguments: { keys: ["xyz.tinycloud.secrets/private-key"] },
+    name: t("read_app_records", "tinycloud_apps_read"), arguments: { keys: ["xyz.tinycloud.secrets/private-key"] },
   })).structuredContent).toMatchObject({ status: "error", error: { code: "INPUT_INVALID" } });
 }, 60_000);
 }
@@ -1804,7 +1808,7 @@ test("a refused delegation approval names its stage, code and reason, and never 
     nodeHost: hermetic.host,
     ownerDids: [hermetic.ownerDid],
   });
-  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await client.callTool({ name: "connect_account", arguments: {} });
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const tenantStateRoot = join(stateDir, "tenants", tenantId!);
   const bootstrapUrl = String(record(connect.structuredContent).approvalUrl);
@@ -1816,7 +1820,7 @@ test("a refused delegation approval names its stage, code and reason, and never 
   await activateOnNode(hermetic.host, bootstrap);
   expect(await deliverApproval(app, bootstrapUrl, bootstrap)).toEqual({ status: "stored" });
   const kvGet = { space: "applications", key: "agents/demo/profile", representation: "json" };
-  const required = record((await client.callTool({ name: "tinycloud_kv_get", arguments: kvGet })).structuredContent);
+  const required = record((await client.callTool({ name: "get_kv", arguments: kvGet })).structuredContent);
   const delegationUrl = String(record(required.approval).url);
   const redirect = await openKeyRedirect(app, delegationUrl);
   const approval = await openKeyApprovalBody({ redirect, tenantStateRoot, privateKey: hermetic.ownerPrivateKey });
@@ -1889,7 +1893,7 @@ test(`a tenant created on production name ${storedHost} is moved to TC_HOST, so 
     `[tinycloud-mcp-http] tenant node host migrated: from=${storedHost} to=${new URL(outcome.nodeHost).origin}`,
     expect.stringMatching(/^\[tinycloud-mcp-http\] approval stored: duration_ms=\d+$/),
   ]);
-  expect((await outcome.client.callTool({ name: "tinycloud_kv_get", arguments: outcome.kvGet })).structuredContent)
+  expect((await outcome.client.callTool({ name: "get_kv", arguments: outcome.kvGet })).structuredContent)
     .toMatchObject({ status: "ok", output: { value: { name: "Ada", role: "operator" } } });
 }, 60_000);
 
@@ -2022,7 +2026,7 @@ async function approveWithStoredHost(storedHost: string, configuredHost?: string
     nodeHost,
     ownerDids: [hermetic.ownerDid],
   });
-  const connect = await client.callTool({ name: "tinycloud_connect", arguments: {} });
+  const connect = await client.callTool({ name: "connect_account", arguments: {} });
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const tenantStateRoot = join(stateDir, "tenants", tenantId!);
   const profilePath = join(tenantStateRoot, ".tinycloud/profiles/agent/profile.json");
@@ -2040,7 +2044,7 @@ async function approveWithStoredHost(storedHost: string, configuredHost?: string
 
   const logged = fakeOpenKey().diagnostics.length;
   const kvGet = { space: "applications", key: "agents/demo/profile", representation: "json" };
-  const required = record((await client.callTool({ name: "tinycloud_kv_get", arguments: kvGet })).structuredContent);
+  const required = record((await client.callTool({ name: "get_kv", arguments: kvGet })).structuredContent);
   expect(required).toMatchObject({ status: "authority_required", approval: { kind: "openkey" } });
   const delegationUrl = String(record(required.approval).url);
   const approval = await openKeyApprovalBody({
@@ -2361,7 +2365,7 @@ async function setupProxiedSession(): Promise<{
   const { app, client, stateDir, createClient } = await startHostedMcp({
     nodeHost: proxy.host, ownerDids: [hermetic.ownerDid],
   });
-  const first = record((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent);
+  const first = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   const [tenantId] = await readdir(join(stateDir, "tenants"));
   const stateRoot = join(stateDir, "tenants", tenantId!);
   const approve = async (url: string) => {
@@ -2374,7 +2378,7 @@ async function setupProxiedSession(): Promise<{
     return body;
   };
   const bootstrap = await approve(String(first.approvalUrl));
-  expect((await client.callTool({ name: "tinycloud_connect", arguments: {} })).structuredContent)
+  expect((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent)
     .toMatchObject({ connected: true });
   return { hermetic, proxy, app, client, createClient, stateRoot, stateDir, bootstrap, approve };
 }

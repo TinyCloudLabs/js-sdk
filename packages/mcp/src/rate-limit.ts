@@ -160,7 +160,7 @@ export function rateLimitedToolResult(refusal: RateRefusal, operation: Record<st
 
 /** The tool class a call is charged to: the connect tool, a record or storage change, or anything else. */
 export function toolClass(name: string, destructive: boolean): RateLimitClass {
-  if (name === "tinycloud_connect") return "connect";
+  if (name === "tinycloud_connect" || name === "connect_account") return "connect";
   return destructive ? "write" : "read";
 }
 
