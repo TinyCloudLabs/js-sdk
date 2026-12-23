@@ -94,6 +94,10 @@ process.stdout.write(JSON.stringify(tools));
     { name: "publish_share", title: "Publish Share" },
     { name: "open_share", title: "Open Shared Artifact" },
     { name: "manage_shares", title: "Manage Shares" },
+    { name: "publish_feed_card", title: "Publish Feed Card" },
+    { name: "list_feed_responses", title: "List Feed Responses" },
+    { name: "record_feed_handling", title: "Record Feed Handling" },
+    { name: "reply_feed_card", title: "Reply on Feed Card" },
   ];
   for (const format of ["esm", "cjs"] as const) {
     const result = Bun.spawnSync([
