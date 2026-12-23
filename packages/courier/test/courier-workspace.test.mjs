@@ -5,7 +5,7 @@ import { base64urlnopad } from '@scure/base';
 import { device } from '../dist/mls/mls.js';
 import { openRooms } from '../dist/mls/v2/workspace.js';
 import { NodeError } from '../dist/mls/v2/node.js';
-import { wallet, memoryNode, emailIssuer, MANAGER, joinRooms } from './support-v2.mjs';
+import { wallet, memoryNode, emailIssuer, MANAGER, joinRooms, openLink } from './support-v2.mjs';
 
 const HOST = 'https://node.example';
 const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -102,15 +102,17 @@ test('a one-person invite needs the email proof, works once, and lets the same d
   const b = await member(node, { name: 'B', recipients });
   await assert.rejects(joinRooms(node, b.rooms, link.url), /email/);
   const recipient = { kind: 'email', identifier: 'bea@example.com', credential: issuer.issue('bea@example.com', b.key.did) };
+  const opened = await openLink(node, link.url); // read before the join: the link closes once a manager has seen it
   await joinRooms(node, b.rooms, link.url, { recipient });
   await a.rooms.refresh();
   assert.equal((await a.rooms.invites(room))[0].joined, 1);
-  // Someone else cannot use it again, not even with the proof.
+  // Someone else cannot use it again, not even with the proof: the link no longer opens, and an opened one is spent.
   const c = await member(node, { name: 'C', recipients });
-  await assert.rejects(joinRooms(node, c.rooms, link.url, { recipient: { ...recipient, credential: issuer.issue('bea@example.com', c.key.did) } }), /already used/);
+  await assert.rejects(openLink(node, link.url), (e) => e.problem === 'inactive');
+  await assert.rejects(c.rooms.join(opened, { recipient: { ...recipient, credential: issuer.issue('bea@example.com', c.key.did) } }), /already used/);
   // The vault was lost after the join: the same device takes its place again.
   const fresh = await member(node, { key: b.key, name: 'B', recipients });
-  await joinRooms(node, fresh.rooms, link.url, { recipient });
+  await fresh.rooms.join(opened, { recipient });
   await fresh.rooms.send(room, 'back');
   await a.rooms.refresh();
   assert.deepEqual(texts(a.rooms), ['back']);

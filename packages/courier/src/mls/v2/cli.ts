@@ -34,7 +34,7 @@ import { createEmailProofVerifier } from './email.js';
 import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
 import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
-import { openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
+import { findInvite, joinsAsOwner, openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
 
 export { AgentError } from '../agent-vault.js';
 
@@ -667,6 +667,11 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
 
 // ---------- join ----------
 
+/** What this profile saved of an invite it used or started to use; the invite's link may have closed since. */
+function savedInvite(dir: string, inviteId: string, now: number) {
+  try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), inviteId, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
+}
+
 async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   // The link's own marker is read first: nothing is fetched and no code or credential is used for a link this release cannot read.
   const problem = linkProblem(raw, undefined, deps.cliVersion);
@@ -687,24 +692,38 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {
     throw new AgentError('awaiting-grant', `Profile ${name} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name}\` first, or join with another --profile.`);
   }
+  const saved = savedInvite(dir, stub.inviteId, deps.now());
   let link: InviteLink;
-  try { link = await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
+  try { link = saved?.invite ?? await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
   writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
   return withRooms(name, deps, async (session) => {
     const guest = session.rooms.device;
-    // Read who the link is for, through this device's own ticket, before joining.
+    const enter = async (recipient?: RecipientProof) => {
+      const joined = await session.rooms.join(link, recipient ? { recipient } : {});
+      emit(deps, { joined: true, room: safeId(joined.room), name: safeText(joined.name).slice(0, 256), already: joined.already, profile: name });
+      return 0;
+    };
+    // The account's own approved device joins with that approval: the link is not used up, and there is no one to prove.
+    const { grant } = session;
+    if (session.profile.kind === 'manager' && grant && joinsAsOwner(`did:pkh:eip155:${grant.chainId}:${grant.address}`, link)) return enter();
+    // Already in the room, or a join that was cut short and whose saved proof is still valid.
+    if (saved?.state === 'joined' || (saved?.recipient?.ready && !flags['wallet-sig'])) return enter();
     const inviteId = inviteIdOfLink(link);
-    let policy: { mode?: string; recipient?: { kind?: string; value?: string } } | undefined;
-    try {
-      const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: await ticketForGuest(link, guest), via: 'invite' });
-      const text = await conn.node.get(invitePolicyKey(inviteId));
-      policy = text === undefined ? undefined : JSON.parse(text);
-    } catch (error) {
-      if (error instanceof NodeError || error instanceof AgentError) throw error;
-      policy = undefined;
+    let r: { kind?: string; value?: string } | undefined = saved?.recipient && { kind: saved.recipient.kind, value: saved.recipient.identifier };
+    if (!r) {
+      // Read who the link is for, through this device's own ticket, before joining.
+      let policy: { mode?: string; recipient?: { kind?: string; value?: string } } | undefined;
+      try {
+        const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: saved?.proof ?? await ticketForGuest(link, guest), via: 'invite' });
+        const text = await conn.node.get(invitePolicyKey(inviteId));
+        policy = text === undefined ? undefined : JSON.parse(text);
+      } catch (error) {
+        if (error instanceof NodeError || error instanceof AgentError) throw error;
+        policy = undefined;
+      }
+      r = policy?.mode === 'person' ? policy.recipient : undefined;
     }
     let recipient: RecipientProof | undefined;
-    const r = policy?.mode === 'person' ? policy.recipient : undefined;
     if (r?.kind === 'email' && typeof r.value === 'string') {
       const requirement = emailProofRequirement(r.value);
       const requirementDigest = await credentialRequirementDigest(requirement);
@@ -724,9 +743,7 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
       }
       recipient = { kind: 'wallet', identifier: wallet, sig: flags['wallet-sig'] };
     }
-    const joined = await session.rooms.join(link, recipient ? { recipient } : {});
-    emit(deps, { joined: true, room: safeId(joined.room), name: safeText(joined.name).slice(0, 256), already: joined.already, profile: name });
-    return 0;
+    return enter(recipient);
   }, prog, { refresh: false });
 }
 

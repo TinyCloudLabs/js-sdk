@@ -69,8 +69,10 @@ export interface InviteJoin{policy:InvitePolicyV3;recipient?:RecipientProof}
 export type EmailProofVerifier=(input:{record:unknown;email:string;holderDid:string;sessionDid:string;now:number})=>Promise<boolean>
 export interface RecipientVerifiers{email?:EmailProofVerifier}
 
-export class InviteFailure extends Error {constructor(message:string){super(`invite: ${message}`);this.name='InviteFailure'}}
-const fail=(message:string):never=>{throw new InviteFailure(message)}
+/** `proof`: the email or wallet proof is missing, ended or for someone else; another proof can still work. */
+export type InviteFailureCode='proof'
+export class InviteFailure extends Error {constructor(message:string,readonly code?:InviteFailureCode){super(`invite: ${message}`);this.name='InviteFailure'}}
+const fail=(message:string,code?:InviteFailureCode):never=>{throw new InviteFailure(message,code)}
 const isObj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x)
 
 let defaultEmailVerifier:EmailProofVerifier|undefined
@@ -90,7 +92,9 @@ export function isOffStatus(raw:string|undefined):boolean{
 
 export function parseRecipient(raw:string):Recipient{
   const t=raw.trim()
-  if(/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(t))return {kind:'did',value:t}
+  // A device is named by the one canonical form of its key, the form its records are signed under.
+  const key=ed25519KeyOfDid(t)
+  if(key&&didKeyOf(key)===t)return {kind:'did',value:t}
   const w=canonicalAccount(t)
   if(w)return {kind:'wallet',value:w}
   if(t.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t))return {kind:'email',value:t.toLowerCase()}
@@ -166,15 +170,15 @@ export async function verifyInviteJoin(join:InviteJoin,opts:{account:string;room
   const r=policy.recipient!
   if(r.kind==='did'){if(opts.guest!==r.value)fail('invite is for a different device');return}
   const proof=join.recipient
-  if(!isObj(proof)||proof.kind!==r.kind)return fail(r.kind==='email'?'invite needs an email proof':'invite needs a wallet proof')
+  if(!isObj(proof)||proof.kind!==r.kind)return fail(r.kind==='email'?'invite needs an email proof':'invite needs a wallet proof','proof')
   if(r.kind==='wallet'){
-    if(proof.identifier!==r.value||typeof proof.sig!=='string')fail('wallet proof is for a different wallet')
+    if(proof.identifier!==r.value||typeof proof.sig!=='string')fail('wallet proof is for a different wallet','proof')
     const msg=walletProofMessage({inviteId:policy.inviteId,room:policy.room,guest:opts.guest,wallet:r.value})
     const addr=r.value.slice(r.value.lastIndexOf(':')+1)
-    if(recoverEip191(msg,proof.sig!)!==addr)fail('wallet proof does not verify')
+    if(recoverEip191(msg,proof.sig!)!==addr)fail('wallet proof does not verify','proof')
     return
   }
-  if(proof.identifier.trim().toLowerCase()!==r.value)fail('email proof is for a different address')
+  if(proof.identifier.trim().toLowerCase()!==r.value)fail('email proof is for a different address','proof')
   const verifier=opts.recipients?.email??defaultEmailVerifier
   if(!verifier){const e=new InviteFailure('no email credential verifier is available') as InviteFailure&{fatal:boolean};e.fatal=true;throw e}
   let sessionDid=''
@@ -182,11 +186,17 @@ export async function verifyInviteJoin(join:InviteJoin,opts:{account:string;room
     const key=ed25519KeyOfDid(proof.holder)
     let bound=false
     try{bound=!!key&&typeof proof.binding==='string'&&ed25519.verify(base64urlnopad.decode(proof.binding),holderBindingMessage({inviteId:policy.inviteId,room:policy.room,guest:opts.guest}),key)}catch{bound=false}
-    if(!bound)fail('email proof holder binding does not verify')
+    if(!bound)fail('email proof holder binding does not verify','proof')
     sessionDid=proof.holder
   }
   const ok=await verifier!({record:proof.credential,email:r.value,holderDid:opts.guest,sessionDid,now:opts.at}).catch(()=>false)
-  if(!ok)fail('email proof does not verify')
+  if(!ok)fail('email proof does not verify','proof')
+}
+/** When an email credential ends (ms), as it says itself. A wallet signature has no end. */
+export function proofExpiry(proof:RecipientProof):number{
+  if(proof.kind!=='email'||!isObj(proof.credential))return Number.POSITIVE_INFINITY
+  const t=Date.parse(String(proof.credential.expiresAt??''))
+  return Number.isFinite(t)?t:Number.POSITIVE_INFINITY
 }
 
 // ---------- node access ----------

@@ -322,25 +322,55 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   const ranOut = await wire(() => resolveInviteLink(brief.url, { access }));
   assert.equal(ranOut.result.error?.problem, 'inactive', JSON.stringify(ranOut.seen.map((x) => [x.status, x.answer])));
   await client.inviteOff(accountNode, { account: ownerDid, room, state: { off: [brief.inviteId], members: [] }, proof, revoked: new Map() }, brief.inviteId);
-  // The sealed invites went with the links; the two that are left belong to live invites.
+  // The sealed invites went with the links: the ones that were turned off, and the person-only one that has been used.
   const keysOf = async () => (await web.invites(room), await ownerNode.kvForSpace(spaceId).list({ prefix: 'xyz.tinycloud.courier/invites/' })).data.keys.filter((x) => x.endsWith('/bundle.json'));
-  assert.deepEqual(await keysOf(), [inviteBundleKey(inviteIdOfLink(emailLink))]);
+  assert.deepEqual(await keysOf(), []);
   const late = await cli(['join', anyoneUrl, '--consent', '--profile', 'late']);
   assert.notEqual(late.code, 0, 'a turned-off link admits nobody new');
   assert.ok(late.stderr.includes(INVITE_PROBLEM_MESSAGES.inactive), late.stderr);
   await ok(['send', room, '--text', 'still here', '--profile', 'guest1']);
 
+  // A person-only invite is finished after its first use. The link's ticket works until the guest has its own one; then
+  // it ends at the node, and the guest reads and posts as before.
+  assert.equal(await ticketWorks(emailLink), true, 'before the guest answers, the person link reaches the node');
+  await until('the used person link ticket ended at the node', async () => {
+    await ok(['read', room, '--profile', 'guest2']);
+    await ok(['read', room, '--profile', 'owner']);
+    return !(await ticketWorks(emailLink));
+  }, 60000);
+  await ok(['send', room, '--text', 'my own ticket', '--profile', 'guest2']);
+  assert.ok(lines((await ok(['read', room, '--limit', '20', '--profile', 'guest2'])).stdout).some((p) => p.text === 'my own ticket'));
+
+  // Another manager can finish an invite it did not make: the owner's agent makes this one, and only the web device sees the join.
+  const thirdKey = JSON.parse(JSON.stringify((await import('../dist/mls/agent-grant.js')).newSessionKey()));
+  const thirdUrl = JSON.parse((await ok(['invite', 'Ops', '--person', thirdKey.did, '--profile', 'owner'])).stdout.trim()).url;
+  const thirdLink = await resolveInviteLink(thirdUrl, { access });
+  const third = await openRooms({
+    vault: memoryVault(), name: 'Third', role: 'agent', seed: Buffer.from(thirdKey.jwk.d, 'base64url'),
+    connect: (scope) => defaultConnectRoom(scope, undefined, thirdKey),
+    recipients: { email: createEmailProofVerifier(credentialDeps.verifyStored) },
+  });
+  t.after(() => third.close().catch(() => undefined));
+  await third.join(thirdLink);
+  await web.refresh();
+  assert.deepEqual(await keysOf(), []);
+  assert.equal(await ticketWorks(thirdLink), true, 'the link ticket stays until the guest has its own one');
+  await until('another manager ended the used link ticket', async () => {
+    await third.refresh();
+    await web.refresh();
+    return !(await ticketWorks(thirdLink));
+  }, 60000);
+  await third.send(room, 'from the third guest');
+  await third.refresh();
+  assert.deepEqual(third.snapshot().rooms.map((r) => [r.id, r.error]), [[room, undefined]]);
+
   // Removing a member ends their access: they can no longer post, and the link they came with admits nobody else.
   const members = lines((await ok(['list', '--profile', 'owner'])).stdout)[0].members;
   const emailer = members.find((m) => m.name === 'Emailer');
   assert.ok(emailer, 'the person-only guest is a member');
-  assert.equal(await ticketWorks(emailLink), true, 'before the removal, the person link reaches the node');
   await ok(['room', 'remove', room, emailer.id, '--profile', 'owner']);
-  await until('the person link ticket ended at the node', async () => {
-    await ok(['read', room, '--profile', 'owner']);
-    return !(await ticketWorks(emailLink));
-  }, 60000);
-  assert.deepEqual(await keysOf(), [], 'removing the member deleted the invite they came by');
+  assert.equal(await ticketWorks(emailLink), false);
+  assert.deepEqual(await keysOf(), []);
   const afterRemove = await cli(['send', room, '--text', 'should not post', '--profile', 'guest2']);
   assert.notEqual(afterRemove.code, 0, 'the removed member cannot post');
   const final = lines((await ok(['read', room, '--limit', '50', '--profile', 'owner'])).stdout).map((p) => p.text);
