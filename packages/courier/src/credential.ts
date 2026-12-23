@@ -145,11 +145,6 @@ async function acquireX(args: ParsedArgs, deps: Resolved): Promise<void> {
   const who = xOf(args, `Usage: ${xUsage()}`);
   if (!('handle' in who)) throw new CourierError('usage', `Type the X account as @handle. Usage: ${xUsage()}`);
   const { handle } = who;
-  const method = args.get('method') ?? 'public_post';
-  if (method === 'oauth2') {
-    throw new CourierError('credential.request.METHOD_NEEDS_BROWSER', `Signing in with X takes place in a browser: open the invite link there. To prove @${handle} from this terminal, run \`${deps.cmd(`credential acquire --x @${handle}`)}\` and publish one post.`);
-  }
-  if (method !== 'public_post') throw new CourierError('usage', `--method is public_post or oauth2. Usage: ${xUsage()}`);
   const holder = holderFor(deps.loadKey(deps.home));
   const store = new StoredXCredentials(deps.home, deps.verifyX);
   const acquireAgain = `credential acquire --x @${handle}`;
@@ -178,7 +173,7 @@ async function acquireX(args: ParsedArgs, deps: Resolved): Promise<void> {
   }
   let result: XProofResult;
   try {
-    result = await completeXProof({ pending, postUrl: url, holder, fetch: deps.fetch });
+    result = await completeXProof({ pending, postUrl: url, holder, fetch: deps.fetch, verify: deps.verifyX });
   } catch (error) {
     if (!(error instanceof XProofError && error.retry)) store.removePending(handle);
     throw error;

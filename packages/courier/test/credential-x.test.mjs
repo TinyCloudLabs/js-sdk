@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
+import { selectDisclosures } from '@tinycloud/sdk-core/held-credentials';
 import { parseArgs } from '../dist/args.js';
 import { cmdCredential } from '../dist/credential.js';
 import { StoredXCredentials } from '../dist/credential-source.js';
@@ -145,22 +146,34 @@ test('an answer that is not what was asked for is refused, and nothing is signed
     assert.ok(!x.w.calls.includes('holder_signature'), name);
     assert.equal(x.files('x-credential-').length, 0);
   }
-  const results = {
-    subject: change((a) => { a.subject = generateHolderKey().bare; }), account: change((a) => { a.claims.xAccountId = '01'; }), handle: change((a) => { a.claims.xHandle = 'mallory'; }),
+  // The credential is checked as a room checks it, and it has to be for the account and handle of this request.
+  const signed = (id, claims) => (x) => x.w.issuer.x(xClaims(id, claims), x.did), another = xWitness().issuer;
+  const answers = {
+    subject: change((a) => { a.subject = generateHolderKey().bare; }), profile: change((a) => { a.profile = 'tinycloud.email-proof/v1'; }), 'no credential': change((a) => { delete a.credential; }),
   };
-  for (const [name, fn] of Object.entries(results)) {
+  const credentials = {
+    'another account than the one signed for': signed('99'), 'another handle': signed('4422', { handle: 'mallory' }), 'an ID that is not one': signed('01'),
+    'another holder': (x) => x.w.issuer.x(xClaims('4422'), generateHolderKey().bare), 'another issuer': (x) => another.x(xClaims('4422'), x.did),
+    'fewer claims': (x) => selectDisclosures(x.w.issuer.x(xClaims('4422'), x.did), ['xAccountId']),
+  };
+  for (const [name, fn] of [...Object.entries(answers).map(([n, f]) => [n, () => f]), ...Object.entries(credentials).map(([n, f]) => [n, (x) => change((a) => { a.credential = f(x); })])]) {
     const x = setup(t);
     await posted(x);
-    x.w.over.result = fn;
+    x.w.over.result = fn(x);
     await assert.rejects(x.acquire('--post-url', POST), code('credential.credential.VERIFICATION_FAILED'), name);
-    assert.equal(x.files('x-credential-').length, 0);
+    assert.deepEqual([x.files('x-credential-').length, x.files('x-pending-').length], [0, 0], name);
   }
-  // The credential itself is checked as a room checks it.
-  const x = setup(t), another = xWitness();
+});
+
+test('the account and the handle come from the signed credential, with the handle as X writes it', async (t) => {
+  const x = setup(t, xWitness({ spelling: { alice: 'Alice' } }));
+  let answer;
+  x.w.over.result = (a) => { answer = a; return { ...a, claims: { handle: 'mallory', xAccountId: '99', xHandle: 'mallory' } }; };
   await posted(x);
-  x.w.over.result = change((a) => { a.credential = another.issuer.x(xClaims('4422'), x.did); });
-  await assert.rejects(x.acquire('--post-url', POST), code('credential-record-invalid'));
-  assert.equal(x.files('x-credential-').length, 0);
+  const { out } = await x.acquire('--post-url', POST);
+  assert.deepEqual(answer.claims, { handle: 'alice', method: 'public_post' });
+  assert.deepEqual([out.handle, out.xAccountId], ['Alice', '4422']);
+  assert.equal(x.store.find({ holderDid: x.did, xAccountId: '4422' }).handle, 'Alice');
 });
 
 test('a refusal of the service says what to do, without the words of the service', async (t) => {
@@ -176,15 +189,12 @@ test('a refusal of the service says what to do, without the words of the service
   }
 });
 
-test('signing in with X belongs to a browser, and other methods and an ID are usage errors', async (t) => {
+test('an ID, something that is not a handle, or two kinds at once are usage errors', async (t) => {
   const x = setup(t);
-  await assert.rejects(x.acquire('--method', 'oauth2'), (e) => code('credential.request.METHOD_NEEDS_BROWSER')(e) && /credential acquire --x @alice --profile me/.test(e.message));
-  await assert.rejects(x.acquire('--method', 'carrier'), code('usage'));
   await assert.rejects(x.run('acquire', '--x', 'x:4422'), code('usage'));
   await assert.rejects(x.run('acquire', '--x', 'not a handle'), code('usage'));
   await assert.rejects(x.acquire('--email', 'a@example.test'), code('usage'));
   assert.deepEqual(x.w.calls, []);
-  assert.equal((await x.acquire('--method', 'public_post')).out.status, 'post-needed');
 });
 
 test('show lists what this profile can use now, by handle or by ID', async (t) => {

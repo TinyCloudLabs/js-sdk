@@ -11,7 +11,7 @@ import {
 } from '@tinycloud/sdk-core';
 import type { HolderSigner } from '@tinycloud/node-sdk/credentials';
 import { CourierError } from './errors.js';
-import { CREDENTIAL_ISSUER, X_VERIFICATION_PROFILE } from './mls/v2/proof.js';
+import { CREDENTIAL_ISSUER, RECIPIENT_VERIFIERS, X_VERIFICATION_PROFILE, type CredentialVerifier } from './mls/v2/proof.js';
 import { canonicalXAccountId } from './mls/v2/recipient.js';
 
 const ORIGIN = 'https://witness.credentials.org';
@@ -39,6 +39,15 @@ export interface XProofResult {
   readonly credential: string;
   readonly xAccountId: string;
   readonly handle: string;
+}
+/** An X credential of a profile, as read from the credential. `credential` is the SD-JWT. */
+export interface XCredential {
+  readonly xAccountId: string;
+  readonly handle: string;
+  readonly credentialId: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly credential: string;
 }
 type Step = 'request' | 'post' | 'credential';
 /** `retry`: the same request can be finished with another try. */
@@ -133,7 +142,7 @@ export async function requestXProof(input: { handle: string; holderDid: string; 
 }
 
 /** Step 2: check the post, sign the holder binding and fetch the credential. `postUrl` is a `postLink`. */
-export async function completeXProof(input: { pending: XProofPending; postUrl: string; holder: HolderSigner; fetch?: typeof fetch }): Promise<XProofResult> {
+export async function completeXProof(input: { pending: XProofPending; postUrl: string; holder: HolderSigner; fetch?: typeof fetch; verify?: CredentialVerifier }): Promise<XProofResult> {
   const { pending, postUrl, holder } = input;
   const { requestId: id, verifier, handle } = pending;
   const nonce = pending.statement.slice(pending.statement.lastIndexOf(' ') + 1);
@@ -141,6 +150,8 @@ export async function completeXProof(input: { pending: XProofPending; postUrl: s
   const at = await call('post', 'state', { id, verifier });
   if (at.requestId !== id || at.profile !== X_VERIFICATION_PROFILE.profile) return unexpected('post');
   let state = at.state;
+  /** The account ID in the binding this call signed. */
+  let signedFor: string | undefined;
   if (state === 'proof_required') {
     const proven = await call('post', 'proof', { id, verifier, body: { step: METHOD, stepVersion: 1, challengeNonce: nonce, proof: { postUrl } } });
     if (proven.verified !== true) return unexpected('post');
@@ -148,8 +159,9 @@ export async function completeXProof(input: { pending: XProofPending; postUrl: s
   }
   if (state === 'holder_binding_required' || state === 'holder_signature_required') {
     const request = await call('credential', 'holder_binding', { id, verifier });
-    const signing = await bindingBytes(request, { pending, nonce });
-    const signature = encodeBase64Url(await holder.sign(signing));
+    const { bytes, xAccountId } = await bindingBytes(request, { pending, nonce });
+    signedFor = xAccountId;
+    const signature = encodeBase64Url(await holder.sign(bytes));
     await call('credential', 'holder_signature', { id, verifier, body: { alg: 'EdDSA', kid: `${holder.did}#${holder.did.slice('did:key:'.length)}`, signature } });
     state = 'ready_to_issue';
   }
@@ -160,15 +172,29 @@ export async function completeXProof(input: { pending: XProofPending; postUrl: s
   if (state === 'issuer_unready') throw new XProofError('post', 'ISSUER_UNREADY', 'X could not be reached for this request. Start again to get a new text.', false);
   if (state !== 'issued') return unexpected('credential');
   const result = await call('credential', 'result', { id, verifier });
-  const claims = isObject(result.claims) ? result.claims : {};
-  const xAccountId = canonicalXAccountId(claims.xAccountId);
-  if (typeof result.credential !== 'string' || result.profile !== X_VERIFICATION_PROFILE.profile || result.subject !== holder.did || !xAccountId
-    || typeof claims.xHandle !== 'string' || claims.xHandle.toLowerCase() !== handle.toLowerCase()) return unexpected('credential');
-  return { credential: result.credential, xAccountId, handle: claims.xHandle };
+  if (typeof result.credential !== 'string' || result.profile !== X_VERIFICATION_PROFILE.profile || result.subject !== holder.did) return unexpected('credential');
+  // `result.claims` repeats the request. The account and its handle are in the credential, under the issuer's signature.
+  let found: XCredential;
+  try { found = readXCredential(result.credential, holder.did, input.verify); } catch { return unexpected('credential'); }
+  if (found.handle.toLowerCase() !== handle.toLowerCase() || (signedFor !== undefined && found.xAccountId !== signedFor)) return unexpected('credential');
+  return { credential: found.credential, xAccountId: found.xAccountId, handle: found.handle };
 }
 
-/** The bytes to sign, once every field of the binding is what this request asked for. */
-async function bindingBytes(request: Json, { pending, nonce }: { pending: XProofPending; nonce: string }): Promise<Uint8Array> {
+const segment = (raw: string | undefined): unknown => JSON.parse(Buffer.from(raw ?? '', 'base64url').toString('utf8'));
+
+/** What an X credential says, once it verified against the pinned issuer key for `holder`. Throws when it did not. */
+export function readXCredential(credential: string, holder: string, verify: CredentialVerifier = RECIPIENT_VERIFIERS['tinycloud.x-verification/v2']): XCredential {
+  const [jwt, ...disclosures] = credential.split('~');
+  const { iat, exp, jti } = segment(jwt!.split('.')[1]) as { iat: number; exp: number; jti: string };
+  // Checked at the time it was issued, so one that has expired since is told apart from one that is not genuine.
+  const xAccountId = verify({ credential, holder, at: iat * 1000 });
+  const handle = disclosures.filter(Boolean).map((d) => segment(d) as unknown[]).find((d) => d[1] === 'xHandle')?.[2];
+  if (typeof handle !== 'string' || !X_HANDLE.test(handle)) throw new Error('no handle');
+  return { xAccountId, handle, credentialId: jti, issuedAt: new Date(iat * 1000).toISOString(), expiresAt: new Date(exp * 1000).toISOString(), credential };
+}
+
+/** The bytes to sign and the X account they name, once every field of the binding is what this request asked for. */
+async function bindingBytes(request: Json, { pending, nonce }: { pending: XProofPending; nonce: string }): Promise<{ bytes: Uint8Array; xAccountId: string }> {
   const no = () => unexpected('credential');
   if (request.type !== 'tinycloud.credentials/holder-binding-request/v1' || request.signingDomain !== SIGNING_DOMAIN || request.alg !== 'EdDSA' || !isObject(request.binding)) return no();
   const { x, ...rest } = request.binding;
@@ -180,9 +206,10 @@ async function bindingBytes(request: Json, { pending, nonce }: { pending: XProof
     holderDid: pending.holderDid, normalizedClaimsDigest: await canonicalDigest(inputsOf(pending.handle)), challengeNonce: nonce, ...REQUESTER,
   };
   if (Object.entries(expected).some(([key, value]) => (binding as unknown as Json)[key] !== value)) return no();
-  if (!isObject(x) || Object.keys(x).sort().join() !== 'accountId,handle,postUrl,verificationMethod' || !canonicalXAccountId(x.accountId) || x.verificationMethod !== METHOD
+  const xAccountId = isObject(x) ? canonicalXAccountId(x.accountId) : undefined;
+  if (!isObject(x) || Object.keys(x).sort().join() !== 'accountId,handle,postUrl,verificationMethod' || !xAccountId || x.verificationMethod !== METHOD
     || typeof x.handle !== 'string' || x.handle.toLowerCase() !== pending.handle.toLowerCase() || typeof x.postUrl !== 'string') return no();
   const canonical = jcsCanonicalize(request.binding);
   if (encodeBase64Url(new TextEncoder().encode(canonical)) !== request.canonical) return no();
-  return new TextEncoder().encode(`${SIGNING_DOMAIN}\0${canonical}`);
+  return { bytes: new TextEncoder().encode(`${SIGNING_DOMAIN}\0${canonical}`), xAccountId };
 }

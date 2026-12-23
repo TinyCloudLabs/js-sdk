@@ -32,7 +32,7 @@ import {
 import { CourierError } from './errors.js';
 import { RECIPIENT_VERIFIERS, type CredentialVerifier } from './mls/v2/proof.js';
 import { profileDir } from './profile.js';
-import { X_HANDLE, type XProofPending, type XProofResult } from './x-proof.js';
+import { readXCredential, type XCredential, type XProofPending, type XProofResult } from './x-proof.js';
 
 const DIR_NAME = 'credentials';
 
@@ -236,17 +236,7 @@ export class StoredCredentialSource {
   }
 }
 
-/** An X credential of this profile. `credential` is the SD-JWT. */
-export interface StoredXCredential {
-  readonly xAccountId: string;
-  readonly handle: string;
-  readonly credentialId: string;
-  readonly issuedAt: string;
-  readonly expiresAt: string;
-  readonly credential: string;
-}
-
-const segment = (raw: string | undefined): unknown => JSON.parse(Buffer.from(raw ?? '', 'base64url').toString('utf8'));
+export type StoredXCredential = XCredential;
 
 /**
  * Stored X credentials (`tinycloud.x-verification/v2`) of a Courier profile, and the request that is still waiting for its
@@ -266,13 +256,7 @@ export class StoredXCredentials {
   private read(credential: unknown, holder: string): StoredXCredential {
     try {
       if (typeof credential !== 'string') throw new Error('no credential');
-      const [jwt, ...disclosures] = credential.split('~');
-      const { iat, exp, jti } = segment(jwt!.split('.')[1]) as { iat: number; exp: number; jti: string };
-      // Checked at the time it was issued, so one that has expired since is told apart from one that is not genuine.
-      const xAccountId = this.verify({ credential, holder, at: iat * 1000 });
-      const handle = disclosures.filter(Boolean).map((d) => segment(d) as unknown[]).find((d) => d[1] === 'xHandle')?.[2];
-      if (typeof handle !== 'string' || !X_HANDLE.test(handle)) throw new Error('no handle');
-      return { xAccountId, handle, credentialId: jti, issuedAt: new Date(iat * 1000).toISOString(), expiresAt: new Date(exp * 1000).toISOString(), credential };
+      return readXCredential(credential, holder, this.verify);
     } catch (cause) {
       throw new CourierError('credential-record-invalid', 'Stored credential failed offline verification and was not returned. Run `credential acquire` again.', { cause });
     }
