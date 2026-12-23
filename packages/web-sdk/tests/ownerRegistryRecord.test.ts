@@ -260,3 +260,64 @@ test("a signer supplied by a third-party origin is not called", async () => {
   expect(signer).not.toHaveBeenCalled();
   expect(puts).toHaveLength(0);
 });
+
+/** The two calls that replace an existing record, each on the record it acts on: an incomplete one. */
+const REPLACING_CALLS = [
+  { name: "repair", call: "repairOwnerRegistryRecord", done: "repaired", spaces: 9 },
+  { name: "clear", call: "clearOwnerRegistryRecord", done: "cleared", spaces: 0 },
+] as const;
+
+for (const { name, call, done, spaces } of REPLACING_CALLS) {
+  test(`${name}: a restored owner signs with a signer for this call and keeps the same session`, async () => {
+    const { tcw, account, request, save } = await restoredAtOne();
+    registered = await incidentRecord(account, `did:pkh:eip155:1:${account.address}`);
+    const session = tcw.session();
+    const signer = mock((message: string) => account.signMessage({ message }));
+
+    expect(await tcw[call]({ signer })).toBe(done);
+    expect(signer).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.sequence).toBe(1);
+    expect(puts[0]!.spaces).toHaveLength(spaces);
+    expect(await verifyLocationRecordV2(puts[0]!)).toBe(true);
+    expect(tcw.session()).toEqual(session);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  test(`${name}: a refused signature writes nothing and does not fall back to the wallet; a new call can write`, async () => {
+    const { tcw, account, request, onRegistryPublishError } = await restoredAtOne();
+    registered = await incidentRecord(account, `did:pkh:eip155:1:${account.address}`);
+    const refused = Object.assign(new Error("User rejected the request"), { code: 4001 });
+    const signer = mock((message: string) => account.signMessage({ message })).mockRejectedValueOnce(refused);
+
+    expect(await tcw[call]({ signer })).toBe("unavailable");
+    expect(onRegistryPublishError.mock.calls[0]?.[0]).toBe(refused);
+    expect(request).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(0);
+
+    expect(await tcw[call]({ signer })).toBe(done);
+    expect(signer).toHaveBeenCalledTimes(2);
+    expect(puts).toHaveLength(1);
+  });
+
+  test(`${name}: without a signer the restored read-only provider is asked, and nothing is written`, async () => {
+    const { tcw, account, onRegistryPublishError } = await restoredAtOne();
+    registered = await incidentRecord(account, `did:pkh:eip155:1:${account.address}`);
+
+    expect(await tcw[call]()).toBe("unavailable");
+    expect(onRegistryPublishError.mock.calls[0]?.[0]).toMatchObject({ code: 4200 });
+    expect(puts).toHaveLength(0);
+  });
+
+  test(`${name}: a signer supplied by a third-party origin is not called`, async () => {
+    const { tcw, account } = await restoredAtOne();
+    registered = await incidentRecord(account, `did:pkh:eip155:1:${account.address}`);
+    globals.window = { location: { origin: "https://chat.example.com" } };
+    const signer = mock((message: string) => account.signMessage({ message }));
+
+    expect(await tcw[call]({ signer })).toBe("needs-one");
+    expect(signer).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(0);
+  });
+}
