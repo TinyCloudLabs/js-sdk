@@ -93,7 +93,6 @@
     "@multiformats/multiaddr-to-uri": "^12.0.0",
     "@multiformats/uri-to-multiaddr": "^10.0.0",
     "@noble/curves": "^1.9.7",
-    "@spruceid/siwe-parser": "^3.0.0",
     "@tinycloud/share-envelope": "1.8.0",
     "@tinycloud/share-sdk": "1.9.0",
     "@tinycloud/bootstrap": "2.13.0",
@@ -109,7 +108,8 @@
     "siwe": "^3.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.9.3",
-    "viem": "^2.21.53"
+    "viem": "^2.21.53",
+    "vite": "^8.0.0"
   },
   "repository": {
     "type": "git",
