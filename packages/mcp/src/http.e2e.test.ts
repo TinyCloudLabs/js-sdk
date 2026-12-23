@@ -129,7 +129,7 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
     ["query_app_records", false, false, true, false],
     ["connect_account", false, false, true, false],
   ]);
-  expect(tools.tools).toHaveLength(18);
+  expect(tools.tools).toHaveLength(22);
   expect(tools.tools.map((tool) => tool.name)).toContain("connect_account");
   // TC-834 scopes secrets status to local/stdio; hosted lacks a persistent
   // reauthorization path for a server-revoked session (TC-896).
