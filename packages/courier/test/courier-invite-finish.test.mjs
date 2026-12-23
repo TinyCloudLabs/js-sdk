@@ -283,12 +283,50 @@ test('an invite kept for a join is dropped when it is refused for good and stays
   await x.a.rooms.inviteOff(x.inv.inviteId);
   x.g.on = undefined; await x.g.open();
   const { invite } = await x.g.rooms.savedInvite(x.inv.inviteId);
-  await assert.rejects(x.g.rooms.join(invite), (e) => e.problem === 'inactive' || /revoked/.test(e.message));
+  await assert.rejects(x.g.rooms.join(invite), (e) => e.problem === 'inactive');
+  assert.equal(x.g.saved().joining, undefined);
+  await x.g.open();
+  assert.equal(await x.g.rooms.savedInvite(x.inv.inviteId), undefined);
   // Used by another device.
   const w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), one = await person(x.node, { name: 'One' }), two = await openLink(x.node, inv.url);
   await one.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, one.key.did) });
   await assert.rejects(x.g.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, x.g.key.did) }), /already used/);
   assert.equal(x.g.saved().joining?.[inv.inviteId], undefined);
+});
+
+/** A guest whose join for `w` did not reach the node, so its proof is saved; `edit` changes what was saved of the proof. */
+async function savedProof(edit) {
+  const x = await setup(), w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), link = await openLink(x.node, inv.url);
+  x.g.on = wrap(() => ({ create: async () => { throw down(); } })); await x.g.open();
+  await assert.rejects(x.g.rooms.join(link, { recipient: await walletProof(w, inv.inviteId, x.room, x.g.key.did) }), (e) => e.code === 'unavailable');
+  await x.g.rooms.close();
+  const s = x.g.saved(); edit(s.joining[inv.inviteId].recipient); x.g.vault.value = JSON.stringify(s);
+  x.g.on = undefined; await x.g.open();
+  return { ...x, w, inv, invite: (await x.g.rooms.savedInvite(inv.inviteId)).invite, kept: () => x.g.saved().joining?.[inv.inviteId] };
+}
+
+for (const [problem, end] of [
+  ['off', (x) => x.node.store.set(inviteStatusKey(x.inv.inviteId), JSON.stringify({ v: 1, status: 'off', at: 1 }))],
+  ['inactive', (x) => x.a.rooms.inviteOff(x.inv.inviteId)],
+  ['damaged', (x) => x.node.store.set(invitePolicyKey(x.inv.inviteId), '{}')],
+]) test(`a join with a saved proof that ended says that the invite is over (${problem}), and asks for no proof`, async () => {
+  const x = await savedProof((r) => { delete r.evidence; });
+  await assert.rejects(x.g.rooms.join(x.invite), (e) => e.code === 'needs-proof');
+  assert.ok(x.kept(), 'kept while the invite can be used');
+  await end(x);
+  const writes = x.node.writes.length;
+  await assert.rejects(x.g.rooms.join(x.invite), (e) => e.problem === problem);
+  assert.equal(x.kept(), undefined);
+  assert.equal(x.node.writes.length, writes);
+});
+
+for (const [what, edit] of [
+  ['another wallet', (r) => { r.identifier = wallet().account; }],
+  ['another kind', (r) => { r.kind = 'email'; r.identifier = 'bob@example.com'; }],
+]) test(`an invite that is not for whom the saved proof names is refused (${what})`, async () => {
+  const x = await savedProof(edit);
+  await assert.rejects(x.g.rooms.checkInvite(x.invite), (e) => e.problem === 'damaged');
+  assert.equal(x.kept(), undefined);
 });
 
 test('a wallet guest that lost its place comes back with its saved proof', async () => {

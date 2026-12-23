@@ -716,10 +716,6 @@ function savedInvite(dir: string, inviteId: string, now: number) {
   try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), inviteId, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
 }
 
-/**
- * The proof that this profile may use an invite for one recipient, from what it already holds. A device that is named
- * itself needs none. Otherwise the error names the one command that gets the proof.
- */
 /** What went wrong, with the real time to wait when the service gave one. */
 function withWait(error: Error): string {
   const seconds = error instanceof RecipientError ? error.retryAfterSeconds : undefined;
@@ -728,6 +724,10 @@ function withWait(error: Error): string {
   return error.message.replace(/Try again (in an hour|in a moment|tomorrow)/, `Try again in ${n} ${unit}${n === 1 ? '' : 's'}`);
 }
 
+/**
+ * The proof that this profile may use an invite for one recipient, from what it already holds. A device that is named
+ * itself needs none. Otherwise the error names the one command that gets the proof.
+ */
 async function proofFor(binding: JoinBinding, { dir, name, key, flags, deps, prog }: { dir: string; name: string; key: SessionKey; flags: Flags; deps: AgentDeps; prog: string }): Promise<RecipientProof | undefined> {
   const { kind, value } = binding.recipient;
   const holderSeed = Buffer.from(key.jwk.d, 'base64url');

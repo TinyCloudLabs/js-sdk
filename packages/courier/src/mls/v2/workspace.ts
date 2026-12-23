@@ -606,6 +606,8 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   }
   /** The invite can't be used again. One that is `newer`, or whose node was away, may still be. */
   const over=(e:unknown)=>(e instanceof RoomFailure&&e.code!==undefined)||(e instanceof InviteLinkProblem&&['expired','used','off','inactive','damaged'].includes(e.problem))
+  /** What a failed call under an invite's own ticket means: the node no longer takes that ticket. */
+  const ofTicket=(e:unknown)=>e instanceof NodeError&&e.code==='refused'?new InviteLinkProblem('inactive'):e
   async function checkInvite(link:InviteLink){
     const id=inviteIdOfLink(link),r=rooms.get(link.room)
     // A device that joined with this invite reads it with its own ticket, since the invite's may have ended.
@@ -623,8 +625,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       if(saved&&!(policy.mode==='for'&&policy.recipient.kind===saved.kind&&policy.recipient.value===saved.identifier))throw new InviteLinkProblem('damaged')
       return policy
     }catch(e){
-      // The node no longer takes the invite's own ticket.
-      const problem=!mine&&e instanceof NodeError&&e.code==='refused'?new InviteLinkProblem('inactive'):e
+      const problem=mine?e:ofTicket(e)
       if(!mine&&s.joining?.[id]&&over(problem)){settled(id);await save()}
       throw problem
     }
@@ -643,15 +644,17 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       const node=(await connection(scope,await ticketForGuest(link,me),link.room)).node
       return await enter(link.room,{...scope,...saved},resync=>client.joinByLink(node,s.device,link,{...(recipient?{recipient}:{}),...recipients,...(resync?{resync:true}:{})}))
     }catch(e){
+      // The device is in the room by now, so the invite did its work.
       if(rooms.has(link.room)&&!s.joining?.[id])throw e
-      if(over(e)||(await lastLink(link.inviteTicket)).expiresAt<=now())settled(id)
+      const problem=ofTicket(e)
+      if(over(problem)||(await lastLink(link.inviteTicket)).expiresAt<=now())settled(id)
       else if(badProof(e)){
         // A proof that was refused is not kept. One saved earlier stays, unless it was the one that was refused.
         if(before&&!given)usable(before,true)
         settled(id,before)
       }else return Promise.reject(e)
       await save()
-      throw e
+      throw problem
     }
   }
   async function joinOwn(id:string,metaKey?:Uint8Array,unused?:string[]){

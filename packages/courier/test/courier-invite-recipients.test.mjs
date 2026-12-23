@@ -312,6 +312,13 @@ test('a presentation that shows more than the recipient is refused where it is m
     assert.throws(() => presentedProof(x.binding, { sdJwt, siwe }), ONLY);
     await assert.rejects(x.check({ kind: 'x', identifier: X_ID, evidence: { type: 'tinycloud.x-held/v1', credential: sdJwt, siwe } }, o), ONLY);
   }
+  // It ends after the recipient: nothing follows, and it is not cut off.
+  const { sdJwt, siwe } = await present(w, x.binding, credential);
+  assert.ok(sdJwt.endsWith('~'));
+  for (const other of [`${sdJwt}e30.e30.c2ln`, `${sdJwt}~`, sdJwt.slice(0, -1)]) {
+    assert.throws(() => presentedProof(x.binding, { sdJwt: other, siwe }), ONLY);
+    await assert.rejects(x.check({ kind: 'x', identifier: X_ID, evidence: { type: 'tinycloud.x-held/v1', credential: other, siwe } }, o));
+  }
 });
 
 test('an email credential a key holds counts for its year, for that key, as the pinned issuer makes it', async () => {

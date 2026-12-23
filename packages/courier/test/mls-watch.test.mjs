@@ -147,7 +147,7 @@ test('webhook URLs are HTTPS (or this machine) without credentials or fragments;
 
 test('webhook delivery retries server errors with the same id, never retries a refusal, and logs only the origin', async () => {
   const v = deviceVault();
-  const target = { url: 'https://hooks.test/private/path?token=abc', secret: webhookLib.parseWebhookSecret(SECRET), signer: webhookLib.deviceSigner(v.json) };
+  const target = { url: 'https://hooks.test/private/path?token=not-in-the-log', secret: webhookLib.parseWebhookSecret(SECRET), signer: webhookLib.deviceSigner(v.json) };
   const calls = [], sleeps = [], logs = [];
   const statuses = [503, 500, 204];
   const deps = {
@@ -168,7 +168,7 @@ test('webhook delivery retries server errors with the same id, never retries a r
   assert.equal(calls.length, 1);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /https:\/\/hooks\.test/);
-  assert.doesNotMatch(logs[0], /private|token|abc/);
+  assert.doesNotMatch(logs[0], /private|token|not-in-the-log/);
 });
 
 test('watch --webhook delivers every event signed, with the room named room', async (t) => {

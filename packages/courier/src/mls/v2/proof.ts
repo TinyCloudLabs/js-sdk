@@ -103,10 +103,10 @@ function forBinding(b:JoinBinding,type:CredentialType){
   if(b.recipient.kind!==kind)refuse(`this invite needs ${b.recipient.kind==='x'?'an X':`a ${b.recipient.kind}`} proof`)
   return {kind,claim}
 }
-/** True when `credential` shows `claim` and nothing else that its issuer said. */
+/** True when `credential` shows `claim`, nothing else that its issuer said, and has nothing after it. */
 function showsOnly(credential:string,claim:string):boolean{
-  const shown=credential.split('~').slice(1,-1)
-  try{const d=shown.length===1?segment(shown[0]!):undefined;return Array.isArray(d)&&d[1]===claim}catch{return false}
+  const [,...shown]=credential.split('~')
+  try{const d=shown.length===2&&shown[1]===''?segment(shown[0]!):undefined;return Array.isArray(d)&&d[1]===claim}catch{return false}
 }
 const SHOWS_MORE='the credential must show who the invite is for, and nothing else'
 /** A proof from a credential bound to a did:key: `holderSeed` is that key's seed. Discloses only the claim that is matched. */
