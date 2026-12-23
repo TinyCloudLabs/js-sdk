@@ -1,5 +1,18 @@
 # @tinycloud/mcp
 
+## 0.21.0
+
+### Minor Changes
+
+- 4761138: Add TinyCloud One Feed tools to `@tinycloud/operations` and `@tinycloud/mcp` (`publish_feed_card`, `list_feed_responses`, `record_feed_handling`, and `reply_feed_card`) under the new `feed` toolset on hosted `/mcp` and local `stdio`.
+
+  Details: TC-3127
+
+### Patch Changes
+
+- Updated dependencies [4761138]
+  - @tinycloud/operations@0.17.0
+
 ## 0.20.0
 
 ### Minor Changes
