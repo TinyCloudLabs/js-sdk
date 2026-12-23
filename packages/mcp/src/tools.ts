@@ -493,7 +493,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
     operationId: "tinycloud.feed.reply",
     operationVersion: 1,
     readOnlyHint: false,
-    idempotentHint: true,
+    idempotentHint: false,
     destructiveHint: false,
     openWorldHint: true,
     surfaces: ["local", "hosted"],

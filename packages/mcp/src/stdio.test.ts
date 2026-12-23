@@ -73,6 +73,11 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
       ["execute_sql", false, true, false, true],
       ["get_secret", false, false, true, true],
       ["check_secrets_status", true, false, true, true],
+      ["publish_feed_card", false, false, true, true],
+      ["list_feed_responses", true, false, true, true],
+      ["record_feed_handling", false, false, true, true],
+      // Every call without an issuanceId adds another reply.
+      ["reply_feed_card", false, false, false, true],
       ["share_email", false, false, false, true],
     ]);
 

@@ -127,6 +127,11 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
     ["write_app_records", false, true, false, false],
     // A query rewrites only its own rebuildable derived copy: it does not delete a record.
     ["query_app_records", false, false, true, false],
+    ["publish_feed_card", false, false, true, true],
+    ["list_feed_responses", true, false, true, true],
+    ["record_feed_handling", false, false, true, true],
+    // Every call without an issuanceId adds another reply.
+    ["reply_feed_card", false, false, false, true],
     ["connect_account", false, false, true, false],
   ]);
   expect(tools.tools).toHaveLength(22);

@@ -133,7 +133,7 @@ const SAFE_ERROR_DETAIL_POLICIES: Readonly<
     issues: (value) =>
       Array.isArray(value) ? safeIssueCodes(value) : undefined,
     reason: (value) =>
-      value === "OWNER_MISMATCH" || value === "OWNER_DID_UNKNOWN" ? value : undefined,
+      value === "OWNER_MISMATCH" || value === "OWNER_DID_UNKNOWN" || value === "feed_card_not_found" ? value : undefined,
   },
   AUTH_REQUIRED: {
     recovery: (value) => isSafeRecovery(value, "sign_in") ? { ...value } : undefined,

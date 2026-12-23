@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import {
+  FEED_EDIT_TEXT_MAX,
+  feedCardSchema,
+  feedPayloadEditSchema,
   feedResourceNames,
-  listFeedCards,
   listFeedResponses,
-  publishFeedCard,
   recordFeedHandling,
   type FeedCard,
-  type FeedChoice,
+  type FeedDatabase,
   type FeedHandling,
   type FeedResponse,
 } from "@tinycloud/sdk-services/feed";
@@ -22,19 +23,31 @@ import type {
   RuntimeOperationContext,
   TinyCloudPosture,
 } from "../contract.js";
-import { OperationInvocationError, operationError } from "../errors.js";
+import {
+  OperationInvocationError,
+  nodeRetryOperationError,
+  operationError,
+  routingOperationError,
+  storageFullOperationError,
+} from "../errors.js";
 import { authorizationFailure } from "../kv-failure.js";
 import { operationSpaceResolver } from "../secrets.js";
-import { ObjectSchema } from "../tc-apps/records.js";
+import { JsonSchema, ObjectSchema, type Json } from "../tc-apps/records.js";
 
 const FeedPayloadInputSchema = z.record(z.unknown());
 const FEED_PREFIX = "xyz.tinycloud.tinychat/feed";
 const AGENT_TOKEN_RE = /^[A-Za-z0-9_-]{1,128}$/;
+/** card.md, the writing rules each Feed gives its agents, sets this limit for one reply. */
+const REPLY_TEXT_MAX = 2500;
+/** The largest stored card or handling record, counted as UTF-8 JSON. It leaves room for a full brief and its replies. */
+const RECORD_MAX_BYTES = 256 * 1024;
+/** Each lost round means another writer's card was stored, so this many writers can finish at the same time. */
+const CARD_WRITE_ATTEMPTS = 10;
+const RESPONSES_PAGE_SIZE = 50;
 
-const SpaceSchema = z.string().min(1).refine(
-  (space) =>
-    (/^[A-Za-z0-9_-]+$/.test(space) || space.startsWith("tinycloud:")) &&
-    !space.includes("*"),
+/** A space name, or a full space URI whose name is its last segment: no path, query or fragment may follow it. */
+const SpaceSchema = z.string().refine(
+  (space) => /^(?:[A-Za-z0-9_-]+|tinycloud:[^\s/?#*]+)$/.test(space),
   "Invalid TinyCloud space.",
 );
 
@@ -44,8 +57,8 @@ const AgentTokenSchema = z.string().regex(
 );
 
 const FeedChoiceEditSchema = z.object({
-  prefill: z.string().max(4000).optional(),
-  maxLength: z.number().int().positive().max(4000).optional(),
+  prefill: z.string().max(FEED_EDIT_TEXT_MAX).optional(),
+  maxLength: z.number().int().positive().max(FEED_EDIT_TEXT_MAX).optional(),
   placeholder: z.string().max(200).optional(),
 }).strict();
 
@@ -59,8 +72,8 @@ const FeedPublishInputSchema = z.object({
   agent: AgentTokenSchema.describe("Feed agent token."),
   space: SpaceSchema.optional(),
   cardId: z.string().min(1).max(256),
-  revision: z.number().int().positive().optional(),
-  issuanceId: z.string().min(1).max(256),
+  revision: z.number().int().positive().optional().describe("1 for a new card; to revise, one above the newest."),
+  issuanceId: z.string().min(1).max(256).describe("New value for each revision."),
   kind: z.string().min(1).max(64).describe("decision, update, or page."),
   needsResponse: z.boolean(),
   title: z.string().min(1).max(300),
@@ -96,9 +109,9 @@ const FeedReplyInputSchema = z.object({
   agent: AgentTokenSchema.describe("Feed agent token."),
   space: SpaceSchema.optional(),
   cardId: z.string().min(1).max(256),
-  text: z.string().min(1).max(8192),
+  text: z.string().min(1).max(REPLY_TEXT_MAX),
   replyTo: z.string().min(1).max(256).optional().describe("Owner responseId answered."),
-  issuanceId: z.string().min(1).max(256).optional(),
+  issuanceId: z.string().min(1).max(256).optional().describe("Reuse the same value to retry safely."),
   createdAt: z.string().min(1).max(64).optional(),
 }).strict();
 
@@ -107,17 +120,18 @@ type FeedResponsesInput = z.infer<typeof FeedResponsesInputSchema>;
 type FeedHandlingInput = z.infer<typeof FeedHandlingInputSchema>;
 type FeedReplyInput = z.infer<typeof FeedReplyInputSchema>;
 
+// Cards already in the Feed follow the SDK's card shape, which is wider than this tool's input.
 const FeedCardOutputSchema = z.object({
   cardId: z.string().min(1),
   revision: z.number().int().positive(),
   issuanceId: z.string().min(1),
   kind: z.string().min(1),
   needsResponse: z.boolean(),
-  title: z.string().min(1),
+  title: z.string(),
   body: z.string(),
-  urgency: z.number().int().min(0).max(3),
+  urgency: z.number(),
   createdAt: z.string().min(1),
-  choices: z.array(FeedChoiceSchema).optional(),
+  choices: z.array(z.object({ id: z.string().min(1), label: z.string(), edit: JsonSchema.optional() }).strict()).optional(),
   payload: ObjectSchema.optional(),
 }).strict();
 
@@ -148,6 +162,7 @@ const FeedResponsesOutputSchema = z.object({
   responses: z.array(FeedResponseOutputSchema),
   count: z.number().int().nonnegative(),
   lastSequence: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
 }).strict();
 
 const FeedHandlingOutputSchema = z.object({
@@ -264,25 +279,38 @@ function feedServiceFailure(error: unknown, action: string): OperationExecutionO
   }
   const auth = authorizationFailure(error, action);
   if (auth !== undefined) return auth;
-  if (error !== null && typeof error === "object" && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    const message = (error as { message?: unknown }).message;
-    if (code === "INVALID_INPUT") {
-      return {
-        status: "error",
-        error: operationError("INPUT_INVALID", typeof message === "string" ? message : `Invalid input while attempting to ${action}.`),
-      };
-    }
-    if (code === "NOT_FOUND") {
-      return {
-        status: "error",
-        error: operationError(
-          "INPUT_INVALID",
-          typeof message === "string" ? message : `Feed record not found while attempting to ${action}.`,
-          { details: { reason: "feed_not_found" } },
-        ),
-      };
-    }
+  const known = storageFullOperationError(error) ?? nodeRetryOperationError(error) ?? routingOperationError(error);
+  if (known !== undefined) return { status: "error", error: known };
+  const { code, message, service } = (error ?? {}) as { code?: unknown; message?: unknown; service?: unknown };
+  const text = typeof message === "string" ? message : "";
+  // Only the Feed store's own messages are fixed text; a node message may quote the request.
+  if (code === "INVALID_INPUT" && service === "feed") {
+    return { status: "error", error: operationError("INPUT_INVALID", text) };
+  }
+  if (code === "SQL_REQUEST_TOO_LARGE") {
+    return { status: "error", error: operationError("INPUT_INVALID", "The Feed record is too large to store.") };
+  }
+  if (code === "SQL_RESPONSE_TOO_LARGE") {
+    return {
+      status: "error",
+      error: operationError("SQL_RESULT_LIMIT_EXCEEDED", "The Feed result is too large; use a smaller limit."),
+    };
+  }
+  if (/space not found/i.test(text)) {
+    return {
+      status: "error",
+      error: operationError("NODE_ERROR", "The TinyCloud space for this Feed is not set up.", {
+        details: { reason: "space_not_hosted" },
+      }),
+    };
+  }
+  if (code === "SQL_DATABASE_NOT_FOUND" || /no such table/i.test(text)) {
+    return {
+      status: "error",
+      error: operationError("NODE_ERROR", "This agent has no Feed database yet. Check the agent token, or connect the agent to the Feed first.", {
+        details: { reason: "sql_database_missing" },
+      }),
+    };
   }
   return {
     status: "error",
@@ -290,7 +318,93 @@ function feedServiceFailure(error: unknown, action: string): OperationExecutionO
   };
 }
 
+function invalidInput(message: string, reason?: string): OperationInvocationError {
+  return new OperationInvocationError(operationError("INPUT_INVALID", message,
+    reason === undefined ? {} : { details: { reason } }));
+}
+
+/** Key order never matters, so equal content compares equal and is stored the way the Feed SDK stores it. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (!isPlainObject(item)) return item;
+    const sorted: Record<string, unknown> = Object.create(null);
+    for (const key of Object.keys(item).sort()) sorted[key] = item[key];
+    return sorted;
+  });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function encodeRecord(value: unknown, name: string): string {
+  const encoded = canonicalJson(value);
+  if (Buffer.byteLength(encoded, "utf8") > RECORD_MAX_BYTES) {
+    throw invalidInput(`${name} is larger than ${RECORD_MAX_BYTES} bytes.`);
+  }
+  return encoded;
+}
+
+interface StoredCard {
+  readonly sequence: number;
+  readonly card: FeedCard;
+}
+
+type CardKey =
+  | { readonly cardId: string; readonly issuanceId?: string }
+  | { readonly cardId: string; readonly issuanceId: string; readonly revision: number };
+
+/** The newest stored card that matches every given part of `key`. The last publication wins, as it does in the Feed. */
+async function readStoredCard(db: FeedDatabase, key: CardKey): Promise<StoredCard | undefined> {
+  const issuanceId = key.issuanceId;
+  const revision = "revision" in key ? key.revision : undefined;
+  const result = await db.query<unknown>(
+    `SELECT sequence, card_json FROM feed_cards WHERE card_id = ?${
+      issuanceId === undefined ? "" : " AND issuance_id = ?"}${
+      revision === undefined ? "" : " AND revision = ?"} ORDER BY sequence DESC LIMIT 1`,
+    [key.cardId, ...(issuanceId === undefined ? [] : [issuanceId]), ...(revision === undefined ? [] : [revision])],
+  );
+  if (!result.ok) throw result.error;
+  const row = result.data.rows[0];
+  if (row === undefined) return undefined;
+  try {
+    const card = JSON.parse(String(row[1])) as FeedCard;
+    // Checked before anything is written, so a card this tool cannot return is never revised.
+    if (FeedCardOutputSchema.parse(projectCard(card)).cardId === key.cardId) return { sequence: Number(row[0]), card };
+  } catch {
+    // Reported below without the stored text.
+  }
+  throw new OperationInvocationError(operationError("NODE_ERROR", "The stored Feed card is not readable."));
+}
+
+/**
+ * Store `card` only while `after` is still the newest entry for its card ID. The condition is part of the insert, so two
+ * writers that read the same card cannot both build on it. The caller reads the card back to learn whether it was stored.
+ */
+async function insertCardAfter(db: FeedDatabase, card: FeedCard, after: number): Promise<void> {
+  const inserted = await db.execute(
+    `INSERT INTO feed_cards (card_id, revision, issuance_id, card_json)
+     SELECT ?, ?, ?, ?
+     WHERE (SELECT COALESCE(MAX(sequence), 0) FROM feed_cards WHERE card_id = ?) = ?
+     ON CONFLICT (card_id, revision, issuance_id) DO NOTHING`,
+    [card.cardId, card.revision, card.issuanceId, encodeRecord(card, "The Feed card"), card.cardId, after],
+  );
+  if (!inserted.ok) throw inserted.error;
+}
+
+function cardBusy(): OperationExecutionOutcome<never> {
+  return {
+    status: "error",
+    error: operationError("NODE_ERROR", "Other writers kept changing this Feed card, so nothing was written. Try again.", { retryable: true }),
+  };
+}
+
+function cardReplies(card: FeedCard | undefined): readonly unknown[] {
+  return isPlainObject(card?.payload) && Array.isArray(card.payload.replies) ? card.payload.replies : [];
+}
+
 function projectCard(card: FeedCard): FeedPublishOutput["card"] {
+  const choices = Array.isArray(card.choices) ? card.choices : undefined;
   return {
     cardId: card.cardId,
     revision: card.revision,
@@ -301,7 +415,13 @@ function projectCard(card: FeedCard): FeedPublishOutput["card"] {
     body: card.body,
     urgency: card.urgency,
     createdAt: card.createdAt,
-    ...(card.choices === undefined ? {} : { choices: card.choices as FeedChoice[] }),
+    ...(choices === undefined ? {} : {
+      choices: choices.map((choice) => ({
+        id: choice.id,
+        label: choice.label,
+        ...(choice.edit === undefined ? {} : { edit: choice.edit as Json }),
+      })),
+    }),
     ...(card.payload === undefined ? {} : { payload: card.payload as FeedPublishOutput["card"]["payload"] }),
   };
 }
@@ -323,6 +443,37 @@ function projectResponse(response: FeedResponse): FeedResponsesOutput["responses
   };
 }
 
+function buildCard(input: FeedPublishInput, createdAt: string, previous: FeedCard | undefined): FeedCard {
+  // The Feed shows only the newest revision, so a revision that says nothing about replies keeps the ones already there.
+  const replies = input.payload !== undefined && "replies" in input.payload ? [] : cardReplies(previous);
+  const payload = replies.length === 0 ? input.payload : { ...input.payload, replies };
+  return {
+    cardId: input.cardId,
+    revision: input.revision ?? 1,
+    issuanceId: input.issuanceId,
+    kind: input.kind,
+    needsResponse: input.needsResponse,
+    title: input.title,
+    body: input.body,
+    urgency: input.urgency ?? 1,
+    createdAt,
+    ...(input.choices === undefined ? {} : { choices: input.choices }),
+    ...(payload === undefined ? {} : { payload }),
+  };
+}
+
+/** The same edit rules the Feed SDK applies when it publishes a card. */
+function assertPublishableCard(card: FeedCard): void {
+  if (!feedCardSchema.safeParse(card).success) {
+    throw invalidInput("An editable choice needs a prefill that fits within its maxLength.");
+  }
+  if (card.payload?.edit === undefined) return;
+  const edit = feedPayloadEditSchema.safeParse(card.payload.edit);
+  if (!edit.success || !card.choices?.some((choice) => choice.id === edit.data.choiceId)) {
+    throw invalidInput("payload.edit must name one of the card's choices and carry a valid prefill, maxLength and placeholder.");
+  }
+}
+
 async function executeFeedPublish(
   context: OperationContext,
   input: FeedPublishInput,
@@ -332,25 +483,24 @@ async function executeFeedPublish(
     const space = resolveFeedSpace(runtime, input.space);
     const { outputResource } = resolveFeedResources(input.agent);
     const db = runtimeNode(runtime).sqlForSpace(space).db(outputResource);
-    const card: FeedCard = {
-      cardId: input.cardId,
-      revision: input.revision ?? 1,
-      issuanceId: input.issuanceId,
-      kind: input.kind,
-      needsResponse: input.needsResponse,
-      title: input.title,
-      body: input.body,
-      urgency: input.urgency ?? 1,
-      createdAt: input.createdAt ?? new Date().toISOString(),
-      ...(input.choices === undefined ? {} : { choices: input.choices }),
-      ...(input.payload === undefined ? {} : { payload: input.payload }),
-    };
-    const published = await publishFeedCard(db, card);
-    if (!published.ok) return feedServiceFailure(published.error, "publish the Feed card");
-    return {
-      status: "ok",
-      output: { space, database: outputResource, card: projectCard(published.data) },
-    };
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const identity = { cardId: input.cardId, revision: input.revision ?? 1, issuanceId: input.issuanceId };
+    assertPublishableCard(buildCard(input, createdAt, undefined));
+    for (let attempt = 0; ; attempt += 1) {
+      const stored = (await readStoredCard(db, identity))?.card;
+      if (stored !== undefined) {
+        if (canonicalJson(buildCard(input, input.createdAt ?? stored.createdAt, stored)) !== canonicalJson(stored)) {
+          throw invalidInput("A published card identity cannot be changed; publish the next revision with a new issuanceId.");
+        }
+        return { status: "ok", output: { space, database: outputResource, card: projectCard(stored) } };
+      }
+      if (attempt === CARD_WRITE_ATTEMPTS) return cardBusy();
+      const latest = await readStoredCard(db, { cardId: input.cardId });
+      if (latest !== undefined && latest.card.revision >= identity.revision) {
+        throw invalidInput(`This card is already at revision ${latest.card.revision}; publish a higher revision.`);
+      }
+      await insertCardAfter(db, buildCard(input, createdAt, latest?.card), latest?.sequence ?? 0);
+    }
   } catch (error) {
     return feedServiceFailure(error, "publish the Feed card");
   }
@@ -366,7 +516,7 @@ async function executeFeedResponses(
     const { responseResource } = resolveFeedResources(input.agent);
     const db = runtimeNode(runtime).sqlForSpace(space).db(responseResource);
     const afterSequence = input.afterSequence ?? 0;
-    const limit = input.limit ?? 50;
+    const limit = input.limit ?? RESPONSES_PAGE_SIZE;
     const listed = await listFeedResponses(db, {
       afterSequence,
       limit,
@@ -388,10 +538,26 @@ async function executeFeedResponses(
         responses,
         count: responses.length,
         lastSequence,
+        // Counted before the card filter: a page with no match for one card can still have more after it.
+        hasMore: listed.data.length === limit,
       },
     };
   } catch (error) {
     return feedServiceFailure(error, "list Feed responses");
+  }
+}
+
+/** When a handling record was first saved, so repeating a call that gave no `createdAt` matches it. */
+async function storedHandlingTime(db: FeedDatabase, handlingId: string): Promise<string | undefined> {
+  const result = await db.query<unknown>("SELECT handling_json FROM feed_handling WHERE handling_id = ?", [handlingId]);
+  if (!result.ok) throw result.error;
+  const row = result.data.rows[0];
+  if (row === undefined) return undefined;
+  try {
+    const { createdAt } = JSON.parse(String(row[0])) as { createdAt?: unknown };
+    return typeof createdAt === "string" ? createdAt : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -411,9 +577,10 @@ async function executeFeedHandling(
       responseId: input.responseId,
       handlingId: input.handlingId,
       phase: input.phase,
-      createdAt: input.createdAt ?? new Date().toISOString(),
+      createdAt: input.createdAt ?? await storedHandlingTime(db, input.handlingId) ?? new Date().toISOString(),
       ...(input.detail === undefined ? {} : { detail: input.detail }),
     };
+    encodeRecord(handling, "The Feed handling record");
     const recorded = await recordFeedHandling(db, handling);
     if (!recorded.ok) return feedServiceFailure(recorded.error, "record Feed handling");
     return {
@@ -444,59 +611,80 @@ async function executeFeedReply(
   context: OperationContext,
   input: FeedReplyInput,
 ): Promise<OperationExecutionOutcome<FeedReplyOutput>> {
+  const issuanceId = input.issuanceId ?? `reply-${randomUUID()}`;
+  let writing = false;
   try {
     const runtime = runtimeContext(context);
     const space = resolveFeedSpace(runtime, input.space);
     const { outputResource } = resolveFeedResources(input.agent);
     const db = runtimeNode(runtime).sqlForSpace(space).db(outputResource);
-    const listed = await listFeedCards(db);
-    if (!listed.ok) return feedServiceFailure(listed.error, "read existing Feed cards");
-    const latest = listed.data.find((candidate) => candidate.cardId === input.cardId);
-    if (latest === undefined) {
-      return {
-        status: "error",
-        error: operationError(
-          "INPUT_INVALID",
-          `No published Feed card found with cardId "${input.cardId}".`,
-          { details: { reason: "feed_card_not_found" } },
-        ),
-      };
-    }
-    const existingPayload = latest.payload !== undefined && typeof latest.payload === "object" && !Array.isArray(latest.payload)
-      ? latest.payload
-      : {};
-    const existingReplies = Array.isArray(existingPayload.replies) ? [...existingPayload.replies] : [];
     const at = input.createdAt ?? new Date().toISOString();
-    const nextReply = {
-      text: input.text,
-      at,
-      ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
-    };
-    const replies = [...existingReplies, nextReply];
-    const nextCard: FeedCard = {
-      ...latest,
-      revision: latest.revision + 1,
-      issuanceId: input.issuanceId ?? `reply-${randomUUID()}`,
-      createdAt: at,
-      payload: {
-        ...existingPayload,
-        replies,
-      },
-    };
-    const published = await publishFeedCard(db, nextCard);
-    if (!published.ok) return feedServiceFailure(published.error, "publish the Feed card reply");
-    return {
-      status: "ok",
-      output: {
-        space,
-        database: outputResource,
-        card: projectCard(published.data),
-        replyCount: replies.length,
-      },
-    };
+    for (let attempt = 0; ; attempt += 1) {
+      const stored = (await readStoredCard(db, { cardId: input.cardId, issuanceId }))?.card;
+      if (stored !== undefined) {
+        const replies = cardReplies(stored);
+        if (!isSameReply(replies.at(-1), input)) {
+          throw invalidInput("This issuanceId already belongs to other content on this card; use a new one.");
+        }
+        return {
+          status: "ok",
+          output: { space, database: outputResource, card: projectCard(stored), replyCount: replies.length },
+        };
+      }
+      writing = false;
+      if (attempt === CARD_WRITE_ATTEMPTS) return cardBusy();
+      const latest = await readStoredCard(db, { cardId: input.cardId });
+      if (latest === undefined) {
+        throw invalidInput(`No published Feed card found with cardId "${input.cardId}".`, "feed_card_not_found");
+      }
+      const next: FeedCard = {
+        ...latest.card,
+        revision: latest.card.revision + 1,
+        issuanceId,
+        createdAt: at,
+        payload: {
+          ...(isPlainObject(latest.card.payload) ? latest.card.payload : {}),
+          replies: [
+            ...cardReplies(latest.card),
+            { text: input.text, at, ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) },
+          ],
+        },
+      };
+      encodeRecord(next, "The Feed card");
+      writing = true;
+      await insertCardAfter(db, next, latest.sequence);
+    }
   } catch (error) {
-    return feedServiceFailure(error, "publish the Feed card reply");
+    const failure = feedServiceFailure(error, "publish the Feed card reply");
+    return writing ? replyOutcomeUnknown(failure, issuanceId) : failure;
   }
+}
+
+function isSameReply(reply: unknown, input: FeedReplyInput): boolean {
+  return isPlainObject(reply) && reply.text === input.text && reply.replyTo === input.replyTo &&
+    (input.createdAt === undefined || reply.at === input.createdAt);
+}
+
+/** These answers mean the node stored nothing. */
+const REFUSED_WRITE_CODES: ReadonlySet<string> = new Set([
+  "INPUT_INVALID", "AUTH_REQUIRED", "PERMISSION_DENIED", "STORAGE_QUOTA_EXCEEDED",
+]);
+
+/** A reply is only safe to repeat under the same issuance ID, so a failure that may have stored it names that ID. */
+function replyOutcomeUnknown(
+  failure: OperationExecutionOutcome<never>,
+  issuanceId: string,
+): OperationExecutionOutcome<never> {
+  if (failure.status !== "error" || REFUSED_WRITE_CODES.has(failure.error.code) || failure.error.details?.reason !== undefined) {
+    return failure;
+  }
+  return {
+    status: "error",
+    error: operationError(
+      failure.error.code,
+      `The reply may have been saved. To finish without adding it twice, repeat the call with issuanceId "${issuanceId}".`,
+    ),
+  };
 }
 
 type FeedDefinition =

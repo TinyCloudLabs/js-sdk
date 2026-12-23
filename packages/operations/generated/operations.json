@@ -15761,8 +15761,7 @@
             "description": "Feed agent token."
           },
           "space": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
           },
           "cardId": {
             "type": "string",
@@ -17172,8 +17171,7 @@
             "description": "Feed agent token."
           },
           "space": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
           },
           "cardId": {
             "type": "string",
@@ -17182,12 +17180,14 @@
           },
           "revision": {
             "type": "integer",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "description": "1 for a new card; to revise, one above the newest."
           },
           "issuanceId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "New value for each revision."
           },
           "kind": {
             "type": "string",
@@ -17233,12 +17233,12 @@
                   "properties": {
                     "prefill": {
                       "type": "string",
-                      "maxLength": 4000
+                      "maxLength": 10000
                     },
                     "maxLength": {
                       "type": "integer",
                       "exclusiveMinimum": 0,
-                      "maximum": 4000
+                      "maximum": 10000
                     },
                     "placeholder": {
                       "type": "string",
@@ -17312,16 +17312,13 @@
                 "type": "boolean"
               },
               "title": {
-                "type": "string",
-                "minLength": 1
+                "type": "string"
               },
               "body": {
                 "type": "string"
               },
               "urgency": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3
+                "type": "number"
               },
               "createdAt": {
                 "type": "string",
@@ -17334,32 +17331,38 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128
+                      "minLength": 1
                     },
                     "label": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 200
+                      "type": "string"
                     },
                     "edit": {
-                      "type": "object",
-                      "properties": {
-                        "prefill": {
-                          "type": "string",
-                          "maxLength": 4000
+                      "anyOf": [
+                        {
+                          "type": "null"
                         },
-                        "maxLength": {
-                          "type": "integer",
-                          "exclusiveMinimum": 0,
-                          "maximum": 4000
+                        {
+                          "type": "boolean"
                         },
-                        "placeholder": {
-                          "type": "string",
-                          "maxLength": 200
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/properties/card/properties/choices/items/properties/edit"
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": {
+                            "$ref": "#/properties/card/properties/choices/items/properties/edit"
+                          }
                         }
-                      },
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "required": [
@@ -17372,32 +17375,7 @@
               "payload": {
                 "type": "object",
                 "additionalProperties": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    },
-                    {
-                      "type": "number"
-                    },
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/properties/card/properties/payload/additionalProperties"
-                      }
-                    },
-                    {
-                      "type": "object",
-                      "additionalProperties": {
-                        "$ref": "#/properties/card/properties/payload/additionalProperties"
-                      }
-                    }
-                  ]
+                  "$ref": "#/properties/card/properties/choices/items/properties/edit"
                 }
               }
             },
@@ -18519,16 +18497,13 @@
                     "type": "boolean"
                   },
                   "title": {
-                    "type": "string",
-                    "minLength": 1
+                    "type": "string"
                   },
                   "body": {
                     "type": "string"
                   },
                   "urgency": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 3
+                    "type": "number"
                   },
                   "createdAt": {
                     "type": "string",
@@ -18541,32 +18516,38 @@
                       "properties": {
                         "id": {
                           "type": "string",
-                          "minLength": 1,
-                          "maxLength": 128
+                          "minLength": 1
                         },
                         "label": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 200
+                          "type": "string"
                         },
                         "edit": {
-                          "type": "object",
-                          "properties": {
-                            "prefill": {
-                              "type": "string",
-                              "maxLength": 4000
+                          "anyOf": [
+                            {
+                              "type": "null"
                             },
-                            "maxLength": {
-                              "type": "integer",
-                              "exclusiveMinimum": 0,
-                              "maximum": 4000
+                            {
+                              "type": "boolean"
                             },
-                            "placeholder": {
-                              "type": "string",
-                              "maxLength": 200
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": {
+                                "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
+                              }
                             }
-                          },
-                          "additionalProperties": false
+                          ]
                         }
                       },
                       "required": [
@@ -18579,32 +18560,7 @@
                   "payload": {
                     "type": "object",
                     "additionalProperties": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        },
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "array",
-                          "items": {
-                            "$ref": "#/$defs/output/properties/card/properties/payload/additionalProperties"
-                          }
-                        },
-                        {
-                          "type": "object",
-                          "additionalProperties": {
-                            "$ref": "#/$defs/output/properties/card/properties/payload/additionalProperties"
-                          }
-                        }
-                      ]
+                      "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
                     }
                   }
                 },
@@ -18726,8 +18682,7 @@
             "description": "Feed agent token."
           },
           "space": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
           },
           "cardId": {
             "type": "string",
@@ -18737,7 +18692,7 @@
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 2500
           },
           "replyTo": {
             "type": "string",
@@ -18748,7 +18703,8 @@
           "issuanceId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "Reuse the same value to retry safely."
           },
           "createdAt": {
             "type": "string",
@@ -18798,16 +18754,13 @@
                 "type": "boolean"
               },
               "title": {
-                "type": "string",
-                "minLength": 1
+                "type": "string"
               },
               "body": {
                 "type": "string"
               },
               "urgency": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3
+                "type": "number"
               },
               "createdAt": {
                 "type": "string",
@@ -18820,32 +18773,38 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128
+                      "minLength": 1
                     },
                     "label": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 200
+                      "type": "string"
                     },
                     "edit": {
-                      "type": "object",
-                      "properties": {
-                        "prefill": {
-                          "type": "string",
-                          "maxLength": 4000
+                      "anyOf": [
+                        {
+                          "type": "null"
                         },
-                        "maxLength": {
-                          "type": "integer",
-                          "exclusiveMinimum": 0,
-                          "maximum": 4000
+                        {
+                          "type": "boolean"
                         },
-                        "placeholder": {
-                          "type": "string",
-                          "maxLength": 200
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/properties/card/properties/choices/items/properties/edit"
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": {
+                            "$ref": "#/properties/card/properties/choices/items/properties/edit"
+                          }
                         }
-                      },
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "required": [
@@ -18858,32 +18817,7 @@
               "payload": {
                 "type": "object",
                 "additionalProperties": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "boolean"
-                    },
-                    {
-                      "type": "number"
-                    },
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/properties/card/properties/payload/additionalProperties"
-                      }
-                    },
-                    {
-                      "type": "object",
-                      "additionalProperties": {
-                        "$ref": "#/properties/card/properties/payload/additionalProperties"
-                      }
-                    }
-                  ]
+                  "$ref": "#/properties/card/properties/choices/items/properties/edit"
                 }
               }
             },
@@ -20010,16 +19944,13 @@
                     "type": "boolean"
                   },
                   "title": {
-                    "type": "string",
-                    "minLength": 1
+                    "type": "string"
                   },
                   "body": {
                     "type": "string"
                   },
                   "urgency": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 3
+                    "type": "number"
                   },
                   "createdAt": {
                     "type": "string",
@@ -20032,32 +19963,38 @@
                       "properties": {
                         "id": {
                           "type": "string",
-                          "minLength": 1,
-                          "maxLength": 128
+                          "minLength": 1
                         },
                         "label": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 200
+                          "type": "string"
                         },
                         "edit": {
-                          "type": "object",
-                          "properties": {
-                            "prefill": {
-                              "type": "string",
-                              "maxLength": 4000
+                          "anyOf": [
+                            {
+                              "type": "null"
                             },
-                            "maxLength": {
-                              "type": "integer",
-                              "exclusiveMinimum": 0,
-                              "maximum": 4000
+                            {
+                              "type": "boolean"
                             },
-                            "placeholder": {
-                              "type": "string",
-                              "maxLength": 200
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": {
+                                "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
+                              }
                             }
-                          },
-                          "additionalProperties": false
+                          ]
                         }
                       },
                       "required": [
@@ -20070,32 +20007,7 @@
                   "payload": {
                     "type": "object",
                     "additionalProperties": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        },
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "array",
-                          "items": {
-                            "$ref": "#/$defs/output/properties/card/properties/payload/additionalProperties"
-                          }
-                        },
-                        {
-                          "type": "object",
-                          "additionalProperties": {
-                            "$ref": "#/$defs/output/properties/card/properties/payload/additionalProperties"
-                          }
-                        }
-                      ]
+                      "$ref": "#/$defs/output/properties/card/properties/choices/items/properties/edit"
                     }
                   }
                 },
@@ -20222,8 +20134,7 @@
             "description": "Feed agent token."
           },
           "space": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
           },
           "afterSequence": {
             "type": "integer",
@@ -20330,6 +20241,9 @@
           "lastSequence": {
             "type": "integer",
             "minimum": 0
+          },
+          "hasMore": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -20337,7 +20251,8 @@
           "database",
           "responses",
           "count",
-          "lastSequence"
+          "lastSequence",
+          "hasMore"
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
@@ -21488,6 +21403,9 @@
               "lastSequence": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "hasMore": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -21495,7 +21413,8 @@
               "database",
               "responses",
               "count",
-              "lastSequence"
+              "lastSequence",
+              "hasMore"
             ],
             "additionalProperties": false,
             "$schema": "http://json-schema.org/draft-07/schema#"
