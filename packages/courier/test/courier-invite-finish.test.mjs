@@ -8,6 +8,7 @@ import { inviteAccess, inviteIdOfLink, invitePolicyKey, inviteStatusKey, ticketF
 import { parseRecipientInput } from '../dist/mls/v2/lookup.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import { commitMembership, externalJoin } from '../dist/mls/v2/room-mls.js';
+import { NodeError } from '../dist/mls/v2/node.js';
 import * as client from '../dist/mls/v2/room.js';
 import { MANAGER, joinUrl, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
 import { ANYONE, down, person, restart, settle, stopAfterPublishing, to, walletProof, wrap } from './support/rooms.mjs';
@@ -292,6 +293,38 @@ test('an invite kept for a join is dropped when it is refused for good and stays
   await one.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, one.key.did) });
   await assert.rejects(x.g.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, x.g.key.did) }), /already used/);
   assert.equal(x.g.saved().joining?.[inv.inviteId], undefined);
+});
+
+test('a guest whose first message is refused right after its join keeps the room', async () => {
+  const x = await setup(), link = await openLink(x.node, x.inv.url);
+  const refuse = async () => { throw new NodeError('refused', 'The node refused this write.'); };
+  x.g.on = wrap((n) => ({ create: async (k, ...a) => k.includes('/msg/') ? refuse() : n.create(k, ...a) })); await x.g.open();
+  await assert.rejects(x.g.rooms.join(link), (e) => e instanceof NodeError && e.code === 'refused' && e.problem === undefined);
+  assert.deepEqual(x.g.rooms.snapshot().rooms.map((r) => r.id), [x.room]);
+  assert.ok(x.g.saved().rooms[x.room]);
+  assert.equal(x.g.saved().joining, undefined);
+  assert.equal((await x.g.rooms.savedInvite(x.inv.inviteId)).state, 'joined');
+  x.g.on = undefined; await x.g.open();
+  assert.equal((await x.g.rooms.join(link)).already, true);
+  await settle(x.a, x.g);
+  await talk(x.room, x.a, x.g);
+});
+
+test('checking other invites of a room leaves the connection of a guest in it as it is', async () => {
+  const x = await setup(), w = wallet();
+  const any = await x.a.rooms.invite(x.room, ANYONE), one = await x.a.rooms.invite(x.room, to(w.account));
+  await x.g.rooms.join(await openLink(x.node, x.inv.url));
+  await settle(x.a, x.g);
+  const [second, third] = [await openLink(x.node, any.url), await openLink(x.node, one.url)];
+  const checked = await Promise.all([x.g.rooms.checkInvite(second), x.g.rooms.checkInvite(third)]);
+  assert.deepEqual(checked.map((p) => p.inviteId), [any.inviteId, one.inviteId]);
+  assert.equal((await x.g.rooms.join(third)).already, true);
+  for (const i of [any, one]) await x.a.rooms.inviteOff(i.inviteId);
+  await talk(x.room, x.g, x.a);
+  // Neither does a check that ends with the invite being over.
+  for (const l of [second, third]) await assert.rejects(x.g.rooms.checkInvite(l), (e) => e.problem === 'inactive');
+  await talk(x.room, x.g, x.a);
+  assert.deepEqual(x.g.rooms.problems(), {});
 });
 
 /** A guest whose join for `w` did not reach the node, so its proof is saved; `edit` changes what was saved of the proof. */

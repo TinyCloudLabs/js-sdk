@@ -65,9 +65,9 @@ export function testIssuer() {
 }
 
 const CLAIM = { email: 'email', x: 'xAccountId' };
-/** What OpenKey returns when the account of `w` presents `credential` for the join in `binding`. `shows` names the claims it discloses. */
-export async function present(w, binding, credential, { at = Date.now(), lifetime = 180, audience = PROOF_HOST, nonce = joinNonce(binding), signer = w, shows = [CLAIM[binding.recipient.kind]] } = {}) {
-  const sdJwt = selectDisclosures(credential, shows), from = Math.floor(at / 1000) * 1000;
+/** What OpenKey returns when the account of `w` presents `credential` for the join in `binding`. `shows` names the claims it discloses, and `change` changes the text that is presented. */
+export async function present(w, binding, credential, { at = Date.now(), lifetime = 180, audience = PROOF_HOST, nonce = joinNonce(binding), signer = w, shows = [CLAIM[binding.recipient.kind]], change = (s) => s } = {}) {
+  const sdJwt = change(selectDisclosures(credential, shows)), from = Math.floor(at / 1000) * 1000;
   const siwe = await buildHeldPresentationSiwe({
     audience, nonce, sdHash: sdHash(sdJwt), account: signer.did, issuedAt: new Date(from), expirationTime: new Date(from + lifetime * 1000), sign: (message) => signer.key.signMessage({ message }),
   });

@@ -608,6 +608,9 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const over=(e:unknown)=>(e instanceof RoomFailure&&e.code!==undefined)||(e instanceof InviteLinkProblem&&['expired','used','off','inactive','damaged'].includes(e.problem))
   /** What a failed call under an invite's own ticket means: the node no longer takes that ticket. */
   const ofTicket=(e:unknown)=>e instanceof NodeError&&e.code==='refused'?new InviteLinkProblem('inactive'):e
+  const scopeOf=(link:InviteLink)=>({account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const})
+  /** A connection under an invite's own ticket. It is the room's connection only once this device joined with that invite. */
+  const connectWith=async(link:InviteLink)=>o.connect({...scopeOf(link),proof:await ticketForGuest(link,me)})
   async function checkInvite(link:InviteLink){
     const id=inviteIdOfLink(link),r=rooms.get(link.room)
     // A device that joined with this invite reads it with its own ticket, since the invite's may have ended.
@@ -618,8 +621,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       if(mine)node=await nodeOf(mine)
       else{
         if(now()>link.expiresAt)throw new InviteLinkProblem('expired')
-        connections.delete(link.room)
-        node=(await connection({account:link.account,spaceId:link.spaceId,host:link.host,via:'invite'},await ticketForGuest(link,me),link.room)).node
+        node=(await connectWith(link)).node
       }
       const policy=await client.policyOf(node,link,await client.loadRevocations(node,link.account,link.room),now())
       if(saved&&!(policy.mode==='for'&&policy.recipient.kind===saved.kind&&policy.recipient.value===saved.identifier))throw new InviteLinkProblem('damaged')
@@ -638,11 +640,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     const recipient=usable(saved)
     await save()
     if(!recipient&&saved.recipient){await checkInvite(link);needsProof(saved.recipient)}
-    const scope={account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const}
     try{
-      connections.delete(link.room)
-      const node=(await connection(scope,await ticketForGuest(link,me),link.room)).node
-      return await enter(link.room,{...scope,...saved},resync=>client.joinByLink(node,s.device,link,{...(recipient?{recipient}:{}),...recipients,...(resync?{resync:true}:{})}))
+      const opened=await connectWith(link)
+      return await enter(link.room,{...scopeOf(link),...saved},async resync=>{
+        const c=await client.joinByLink(opened.node,s.device,link,{...(recipient?{recipient}:{}),...recipients,...(resync?{resync:true}:{})})
+        connections.set(link.room,Promise.resolve(opened))
+        return c
+      })
     }catch(e){
       // The device is in the room by now, so the invite did its work.
       if(rooms.has(link.room)&&!s.joining?.[id])throw e
