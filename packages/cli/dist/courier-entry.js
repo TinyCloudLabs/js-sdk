@@ -9927,17 +9927,17 @@ async function send(url, init, options, accept) {
 async function readCapped(response, cap2) {
   const declared = response.headers.get("content-length");
   if (declared !== null && Number(declared) > cap2) throw new LinkError("response_too_large");
-  const reader = response.body?.getReader();
-  if (reader === void 0) return new Uint8Array();
+  const reader2 = response.body?.getReader();
+  if (reader2 === void 0) return new Uint8Array();
   const chunks = [];
   let total = 0;
   try {
     for (; ; ) {
-      const { done, value: value2 } = await reader.read();
+      const { done, value: value2 } = await reader2.read();
       if (done) break;
       total += value2.length;
       if (total > cap2) {
-        await reader.cancel();
+        await reader2.cancel();
         throw new LinkError("response_too_large");
       }
       chunks.push(value2);
@@ -21004,10 +21004,10 @@ async function currentInbound(node, profile, peer) {
   const known = readers.get(peer.handle);
   if (known?.cid !== peer.inbound.cid) {
     const delegation = deserializeDelegation(peer.inbound.delegation);
-    const reader = known ? await courierNode(profile) : node;
+    const reader2 = known ? await courierNode(profile) : node;
     let activated;
     try {
-      activated = await activateValidatedRuntimeDelegation(reader, delegation, { host: profile.host });
+      activated = await activateValidatedRuntimeDelegation(reader2, delegation, { host: profile.host });
     } catch (error) {
       if (!isRevokedInboundActivation(error))
         throw error;
@@ -21026,7 +21026,7 @@ async function currentInbound(node, profile, peer) {
     if (activated.cid !== peer.inbound.cid) {
       throw new CourierError("bad-delegation", `Peer delegation CID does not match the stored CID for ${peer.handle}.`);
     }
-    readers.set(peer.handle, { cid: activated.cid, reader, activated });
+    readers.set(peer.handle, { cid: activated.cid, reader: reader2, activated });
   }
   const current = readers.get(peer.handle).activated;
   assertInboundLive(peer, current.expiry);
@@ -21051,8 +21051,8 @@ async function peerKv(node, profile, peer, options = {}) {
   if (delegation.spaceId !== peer.spaceId || delegation.ownerAddress.toLowerCase() !== peer.ownerDid.split(":").at(-1)?.toLowerCase()) {
     throw new CourierError("bad-delegation", "Peer renewal owner or space does not match the pairing.");
   }
-  const reader = await courierNode(profile);
-  const renewed = await activateValidatedRuntimeDelegation(reader, delegation, {
+  const reader2 = await courierNode(profile);
+  const renewed = await activateValidatedRuntimeDelegation(reader2, delegation, {
     host: profile.host,
     // Preserve signed caveats as well as the mailbox/session abilities.
     authorize: (permissions2) => canonicalJson(permissions2.map((entry) => canonicalJson(entry)).sort()) === canonicalJson(current.effectivePermissions.map((entry) => canonicalJson(entry)).sort())
@@ -21080,9 +21080,9 @@ async function peerKv(node, profile, peer, options = {}) {
     if (profile.peers[peer.handle])
       profile.peers[peer.handle].inbound = inbound;
   });
-  readersOf(node).set(peer.handle, { cid: renewed.cid, reader, activated: renewed });
+  readersOf(node).set(peer.handle, { cid: renewed.cid, reader: reader2, activated: renewed });
   options.onRenewed?.(peer);
-  return reader.kvForSpace(peer.spaceId);
+  return reader2.kvForSpace(peer.spaceId);
 }
 function renewalBinding(profile, peer) {
   return canonicalJson({
@@ -35789,7 +35789,7 @@ async function publishMessage(kv2, from3, peer, input, options = {}) {
   const startedByMe = which === "new" || Boolean(await getJson(kv2, k.threadMeta(handle, threadId)));
   let refsOwnTask = false;
   let refsAnyTask = false;
-  let reader;
+  let reader2;
   for (const taskId of referenceTaskIds) {
     if (await getJson(kv2, k.task(handle, threadId, taskId))) {
       refsOwnTask = true;
@@ -35797,8 +35797,8 @@ async function publishMessage(kv2, from3, peer, input, options = {}) {
       continue;
     }
     if (options.peerKv && peer.inbound && peer.theirHandleForMe) {
-      reader ??= await options.peerKv();
-      if (await getJson(reader, k.task(peer.theirHandleForMe, threadId, taskId)))
+      reader2 ??= await options.peerKv();
+      if (await getJson(reader2, k.task(peer.theirHandleForMe, threadId, taskId)))
         refsAnyTask = true;
     }
   }
@@ -44495,13 +44495,15 @@ function holderBindingMessage(a) {
   return enc2.encode(["xyz.tinycloud.courier/mls/v2/holder-binding", a.inviteId, a.room, a.guest].join("\n"));
 }
 var InviteFailure = class extends Error {
-  constructor(message) {
+  code;
+  constructor(message, code3) {
     super(`invite: ${message}`);
+    this.code = code3;
     this.name = "InviteFailure";
   }
 };
-var fail6 = (message) => {
-  throw new InviteFailure(message);
+var fail6 = (message, code3) => {
+  throw new InviteFailure(message, code3);
 };
 var isObj2 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 var defaultEmailVerifier;
@@ -44525,7 +44527,8 @@ function isOffStatus(raw) {
 }
 function parseRecipient(raw) {
   const t = raw.trim();
-  if (/^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$/.test(t))
+  const key = ed25519KeyOfDid(t);
+  if (key && didKeyOf(key) === t)
     return { kind: "did", value: t };
   const w = canonicalAccount(t);
   if (w)
@@ -44630,18 +44633,18 @@ async function verifyInviteJoin(join6, opts) {
   }
   const proof = join6.recipient;
   if (!isObj2(proof) || proof.kind !== r.kind)
-    return fail6(r.kind === "email" ? "invite needs an email proof" : "invite needs a wallet proof");
+    return fail6(r.kind === "email" ? "invite needs an email proof" : "invite needs a wallet proof", "proof");
   if (r.kind === "wallet") {
     if (proof.identifier !== r.value || typeof proof.sig !== "string")
-      fail6("wallet proof is for a different wallet");
+      fail6("wallet proof is for a different wallet", "proof");
     const msg = walletProofMessage({ inviteId: policy.inviteId, room: policy.room, guest: opts.guest, wallet: r.value });
     const addr = r.value.slice(r.value.lastIndexOf(":") + 1);
     if (recoverEip191(msg, proof.sig) !== addr)
-      fail6("wallet proof does not verify");
+      fail6("wallet proof does not verify", "proof");
     return;
   }
   if (proof.identifier.trim().toLowerCase() !== r.value)
-    fail6("email proof is for a different address");
+    fail6("email proof is for a different address", "proof");
   const verifier = opts.recipients?.email ?? defaultEmailVerifier;
   if (!verifier) {
     const e = new InviteFailure("no email credential verifier is available");
@@ -44658,12 +44661,18 @@ async function verifyInviteJoin(join6, opts) {
       bound = false;
     }
     if (!bound)
-      fail6("email proof holder binding does not verify");
+      fail6("email proof holder binding does not verify", "proof");
     sessionDid = proof.holder;
   }
   const ok2 = await verifier({ record: proof.credential, email: r.value, holderDid: opts.guest, sessionDid, now: opts.at }).catch(() => false);
   if (!ok2)
-    fail6("email proof does not verify");
+    fail6("email proof does not verify", "proof");
+}
+function proofExpiry(proof) {
+  if (proof.kind !== "email" || !isObj2(proof.credential))
+    return Number.POSITIVE_INFINITY;
+  const t = Date.parse(String(proof.credential.expiresAt ?? ""));
+  return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
 }
 function inviteAccess(spaceId, room, inviteId, guest) {
   const base3 = "xyz.tinycloud.courier";
@@ -44715,6 +44724,17 @@ async function issueInvite(args) {
 }
 async function ticketForGuest(link, guest) {
   return delegate(link.inviteTicket, { seed: link.inviteKey, audience: guest, account: link.account, grants: [{ path: `rooms/${link.room}`, abilities: ["room.join"] }], extra: inviteAccess(link.spaceId, link.room, inviteIdOfLink(link), guest), expiresAt: Number.POSITIVE_INFINITY });
+}
+async function linkTicket(proof, inviteDid, issuer) {
+  const { root: root2, hops = [] } = proof;
+  let from3 = (await lastLink({ root: root2 })).audience;
+  for (let n = 1; n <= hops.length; n++) {
+    const { cid, audience, expiresAt } = await lastLink({ root: root2, hops: hops.slice(0, n) });
+    if (audience === inviteDid && (issuer === void 0 || from3 === issuer))
+      return { cid, expiresAt };
+    from3 = audience;
+  }
+  return void 0;
 }
 var inviteIdOfLink = (link) => inviteIdFor(didKeyOf(ed255192.getPublicKey(link.inviteKey)));
 
@@ -45017,6 +45037,7 @@ async function resolveInviteLink(from3, opts) {
 }
 
 // ../courier/dist/mls/v2/workspace.js
+init_ed255192();
 init_base2();
 init_errors();
 
@@ -45178,14 +45199,14 @@ var InternalError = class extends MlsError {
 };
 
 // ../../node_modules/ts-mls/dist/src/codec/tlsDecoder.js
-function decode10(dec6, t, maxInputSize = 64e6) {
+function decode10(dec7, t, maxInputSize = 64e6) {
   if (t.length > maxInputSize)
     throw new CodecError("Payload larger than max allowed size, increase maxInputSize if you want to decode this");
-  return dec6(t, 0)?.[0];
+  return dec7(t, 0)?.[0];
 }
-function mapDecoder(dec6, f) {
+function mapDecoder(dec7, f) {
   return (b, offset) => {
-    const x = dec6(b, offset);
+    const x = dec7(b, offset);
     if (x !== void 0) {
       const [t, l] = x;
       return [f(t), l];
@@ -45218,9 +45239,9 @@ function mapDecoders(rsDecoder, f) {
     return [f(...values), cursor - offset];
   };
 }
-function mapDecoderOption(dec6, f) {
+function mapDecoderOption(dec7, f) {
   return (b, offset) => {
-    const x = dec6(b, offset);
+    const x = dec7(b, offset);
     if (x !== void 0) {
       const [t, l] = x;
       const u = f(t);
@@ -45228,8 +45249,8 @@ function mapDecoderOption(dec6, f) {
     }
   };
 }
-function flatMapDecoder(dec6, f) {
-  return flatMapDecoderAndMap(dec6, f, (_t, u) => u);
+function flatMapDecoder(dec7, f) {
+  return flatMapDecoderAndMap(dec7, f, (_t, u) => u);
 }
 function orDecoder(decT, decU) {
   return (b, offset) => {
@@ -45237,9 +45258,9 @@ function orDecoder(decT, decU) {
     return t ? t : decU(b, offset);
   };
 }
-function flatMapDecoderAndMap(dec6, f, g) {
+function flatMapDecoderAndMap(dec7, f, g) {
   return (b, offset) => {
-    const decodedT = dec6(b, offset);
+    const decodedT = dec7(b, offset);
     if (decodedT !== void 0) {
       const [t, len] = decodedT;
       const rUDecoder = f(t);
@@ -45430,7 +45451,7 @@ function varLenTypeEncoder(enc8, until) {
     ];
   };
 }
-function varLenTypeDecoder(dec6) {
+function varLenTypeDecoder(dec7) {
   return (b, offset) => {
     const d = varLenDataDecoder(b, offset);
     if (d === void 0)
@@ -45439,7 +45460,7 @@ function varLenTypeDecoder(dec6) {
     let cursor = 0;
     const result = [];
     while (cursor < totalBytes.length) {
-      const item = dec6(totalBytes, cursor);
+      const item = dec7(totalBytes, cursor);
       if (item === void 0)
         return void 0;
       const [value2, len] = item;
@@ -46546,12 +46567,12 @@ var groupContextDecoder = mapDecoders([
   varLenDataDecoder,
   // confirmedTranscriptHash
   varLenTypeDecoder(groupContextExtensionDecoder)
-], (version, cipherSuite, groupId, epoch, treeHash2, confirmedTranscriptHash, extensions) => ({
+], (version, cipherSuite, groupId, epoch, treeHash3, confirmedTranscriptHash, extensions) => ({
   version,
   cipherSuite,
   groupId,
   epoch,
-  treeHash: treeHash2,
+  treeHash: treeHash3,
   confirmedTranscriptHash,
   extensions
 }));
@@ -48153,7 +48174,7 @@ async function validateExternalSenders(extensions, authService3) {
       return new ValidationError(`Could not validate external credential: ${validCredential.error}`);
   }
 }
-async function validateRatchetTree(tree, groupContext, config, authService3, treeHash2, cs, mutableTreeHashCache) {
+async function validateRatchetTree(tree, groupContext, config, authService3, treeHash3, cs, mutableTreeHashCache) {
   const cache3 = mutableTreeHashCache ?? [];
   const hpkeKeys = /* @__PURE__ */ new Set();
   const signatureKeys = /* @__PURE__ */ new Set();
@@ -48234,7 +48255,7 @@ async function validateRatchetTree(tree, groupContext, config, authService3, tre
   const parentHashesVerified = await verifyParentHashes(tree, cs.hash, cache3);
   if (!parentHashesVerified)
     return new CryptoVerificationError("Unable to verify parent hash");
-  if (!constantTimeEqual(treeHash2, await treeHashRoot(tree, cs.hash, cache3)))
+  if (!constantTimeEqual(treeHash3, await treeHashRoot(tree, cs.hash, cache3)))
     return new ValidationError("Unable to verify tree hash");
 }
 function isSubsetOf(values, allowed2) {
@@ -49296,8 +49317,8 @@ async function createCommitInternal(params) {
   const lastPathSecret = pathSecrets.at(-1);
   const commitSecret = lastPathSecret === void 0 ? new Uint8Array(cipherSuite.kdf.size) : await getCommitSecret(tree, toNodeIndex(lastPathSecret.nodeIndex), lastPathSecret.secret, cipherSuite.kdf);
   const { signature, framedContent } = await createContentCommitSignature(state.groupContext, wireformat, { proposals: allProposals, path: updatePath }, { senderType: senderTypes.member, leafIndex: state.privatePath.leafIndex }, authenticatedData, state.signaturePrivateKey, cipherSuite.signature);
-  const treeHash2 = precomputedTreeHash ?? await treeHashRoot(tree, cipherSuite.hash, treeHashCache);
-  const updatedGroupContext = await nextEpochContext(groupContextWithExtensions, wireformat, framedContent, signature, treeHash2, state.confirmationTag, cipherSuite.hash);
+  const treeHash3 = precomputedTreeHash ?? await treeHashRoot(tree, cipherSuite.hash, treeHashCache);
+  const updatedGroupContext = await nextEpochContext(groupContextWithExtensions, wireformat, framedContent, signature, treeHash3, state.confirmationTag, cipherSuite.hash);
   const epochSecrets = await initializeEpoch(state.keySchedule.initSecret, commitSecret, updatedGroupContext, res.pskSecret, cipherSuite.kdf);
   const confirmationTag = await createConfirmationTag(epochSecrets.keySchedule.confirmationKey, updatedGroupContext.confirmedTranscriptHash, cipherSuite.hash);
   const authData = {
@@ -49508,8 +49529,8 @@ async function joinGroupExternal(params) {
   }, {
     senderType: senderTypes.new_member_commit
   }, authenticatedData, privateKeys.signaturePrivateKey, cs.signature);
-  const treeHash2 = precomputedTreeHash;
-  const groupContext = await nextEpochContext(groupInfo.groupContext, "mls_public_message", framedContent, signature, treeHash2, groupInfo.confirmationTag, cs.hash);
+  const treeHash3 = precomputedTreeHash;
+  const groupContext = await nextEpochContext(groupInfo.groupContext, "mls_public_message", framedContent, signature, treeHash3, groupInfo.confirmationTag, cs.hash);
   const epochSecrets = await initializeEpoch(initSecret, commitSecret, groupContext, pskSecret, cs.kdf);
   const confirmationTag = await createConfirmationTag(epochSecrets.keySchedule.confirmationKey, groupContext.confirmedTranscriptHash, cs.hash);
   const state = {
@@ -49781,8 +49802,8 @@ async function processCommit(state, content, auth, wireformat, pskSearch, callba
 async function applyTreeUpdate(path34, sender, mutableTree, cs, state, groupContext, excludeNodes, kdf, proposalTouchedLeaves) {
   if (path34 === void 0) {
     const cache3 = deriveTreeHashCache(mutableTree.length, state.treeHashCache, proposalTouchedLeaves);
-    const treeHash2 = await treeHashRoot(mutableTree, cs.hash, cache3);
-    return [state.privatePath, new Uint8Array(kdf.size), treeHash2, cache3];
+    const treeHash3 = await treeHashRoot(mutableTree, cs.hash, cache3);
+    return [state.privatePath, new Uint8Array(kdf.size), treeHash3, cache3];
   }
   if (sender.senderType === senderTypes.member) {
     const touched = [...proposalTouchedLeaves, toLeafIndex(sender.leafIndex)];
@@ -52751,6 +52772,123 @@ init_ed255192();
 init_sha2();
 init_base2();
 init_capability();
+
+// ../courier/dist/mls/v2/tree.js
+init_sha2();
+var MAX_NODES = 4096;
+var dec5 = new TextDecoder("utf-8", { fatal: true });
+function varint3(n) {
+  if (n < 64)
+    return [n];
+  if (n < 16384)
+    return [64 | n >> 8, n & 255];
+  return [128 | n >>> 24 & 63, n >>> 16 & 255, n >>> 8 & 255, n & 255];
+}
+function reader(b) {
+  let o = 0;
+  const take = (n) => {
+    if (o + n > b.length)
+      throw new Error("truncated tree");
+    o += n;
+    return b.subarray(o - n, o);
+  };
+  const u82 = () => take(1)[0];
+  const length3 = () => {
+    const first = u82(), size = first >> 6;
+    if (size === 3)
+      throw new Error("malformed length");
+    let n = first & 63;
+    for (let i = 1; i < 1 << size; i++)
+      n = n * 256 + u82();
+    if (varint3(n).length !== 1 << size)
+      throw new Error("length is not in its shortest form");
+    return n;
+  };
+  return { take, u8: u82, vec: () => take(length3()), at: () => o, end: () => o === b.length, slice: (from3) => b.subarray(from3, o) };
+}
+function readLeaf(r, index) {
+  r.vec();
+  const key = r.vec();
+  if (r.u8() !== 0 || r.u8() !== 1)
+    throw new Error("not a basic credential");
+  const identity3 = dec5.decode(r.vec());
+  for (let i = 0; i < 5; i++)
+    r.vec();
+  const source = r.u8();
+  if (source === 1)
+    r.take(16);
+  else if (source === 3)
+    r.vec();
+  else if (source !== 2)
+    throw new Error("malformed leaf source");
+  r.vec();
+  r.vec();
+  return { index, identity: identity3, key };
+}
+function readNodes(bytes2) {
+  const outer = reader(bytes2), r = reader(outer.vec());
+  if (!outer.end())
+    throw new Error("trailing bytes");
+  const nodes = [];
+  while (!r.end()) {
+    if (nodes.length >= MAX_NODES)
+      throw new Error("tree is too large");
+    const present = r.u8();
+    if (present === 0) {
+      nodes.push(void 0);
+      continue;
+    }
+    const leaf = nodes.length % 2 === 0;
+    if (present !== 1 || r.u8() !== (leaf ? 1 : 2))
+      throw new Error("malformed node");
+    const from3 = r.at();
+    if (leaf) {
+      const l = readLeaf(r, nodes.length / 2);
+      nodes.push({ leaf: l, raw: r.slice(from3) });
+    } else {
+      r.vec();
+      r.vec();
+      r.vec();
+      nodes.push({ raw: r.slice(from3) });
+    }
+  }
+  if (nodes.length && !nodes[nodes.length - 1])
+    throw new Error("blank nodes at the end");
+  return nodes;
+}
+function treeHash2(nodes) {
+  let width = 1;
+  while (2 * width - 1 < nodes.length)
+    width *= 2;
+  const over = (...parts) => {
+    const h = sha256.create();
+    for (const p of parts)
+      h.update(p instanceof Uint8Array ? p : Uint8Array.from(p));
+    return h.digest();
+  };
+  const hash = (x, half) => {
+    const node = nodes[x], body = node ? [[1], node.raw] : [[0]];
+    if (half === 0) {
+      const i = x / 2;
+      return over([1, i >>> 24, i >>> 16 & 255, i >>> 8 & 255, i & 255], ...body);
+    }
+    const left2 = hash(x - half, half >> 1), right2 = hash(x + half, half >> 1);
+    return over([2], ...body, varint3(left2.length), left2, varint3(right2.length), right2);
+  };
+  return hash(width - 1, width >> 1);
+}
+function publishedLeaves(tree, expected) {
+  try {
+    const nodes = readNodes(tree), hash = treeHash2(nodes);
+    if (!nodes.length || hash.length !== expected.length || !hash.every((b, i) => b === expected[i]))
+      return void 0;
+    return nodes.flatMap((n) => n?.leaf ? [n.leaf] : []);
+  } catch {
+    return void 0;
+  }
+}
+
+// ../courier/dist/mls/v2/room-mls.js
 var GROUP_LABEL = "xyz.tinycloud.courier/mls/v2/group";
 var SUITE2 = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519";
 var AUTH_EXT = 61650;
@@ -52759,15 +52897,17 @@ var MAX_OFF_INVITES = 1e3;
 var MAX_SEND_SKIP = 150;
 var WIRE2 = { groupInfo: "cgi2.", commit: "ccm2.", welcome: "cwl2.", packet: "cpk2." };
 var enc7 = new TextEncoder();
-var dec5 = new TextDecoder("utf-8", { fatal: true });
+var dec6 = new TextDecoder("utf-8", { fatal: true });
 var RoomFailure = class extends Error {
-  constructor(message) {
+  code;
+  constructor(message, code3) {
     super(`room: ${message}`);
+    this.code = code3;
     this.name = "RoomFailure";
   }
 };
-var fail10 = (message) => {
-  throw new RoomFailure(message);
+var fail10 = (message, code3) => {
+  throw new RoomFailure(message, code3);
 };
 var b642 = (b) => base64urlnopad.encode(b);
 var unb64 = (s) => {
@@ -52817,7 +52957,7 @@ function identityOf2(c) {
   if (c.credentialType !== defaultCredentialTypes.basic || !("identity" in c))
     return void 0;
   try {
-    return dec5.decode(c.identity);
+    return dec6.decode(c.identity);
   } catch {
     return void 0;
   }
@@ -52974,6 +53114,23 @@ function restoreUnpublished(g) {
   floors.delete(key);
   floors.set(key, { epoch: state.groupContext.epoch, hash });
 }
+function keepPublished(before, after) {
+  const w = parseSecret(before), state = decode10(clientStateDecoder, unb64(w.client)), next = parseSecret(after);
+  if (next.account !== w.account || next.room !== w.room || next.me !== w.me)
+    fail10("room state belongs to another room or device");
+  if (!state)
+    return;
+  if (after.epoch <= Number(state.groupContext.epoch))
+    fail10("room state is not a later one");
+  spentStates.add(stateDigest(w));
+  bounded2(spentStates);
+  committed.add(epochKey(w, state));
+  bounded2(committed);
+  const key = floorKey(w, state);
+  floors.delete(key);
+  floors.set(key, { epoch: BigInt(after.epoch), hash: stateDigest(next) });
+  bounded2(floors);
+}
 function groupInfoSignedBy(bytes2, pub) {
   const n = bytes2.length;
   if (n < 4 + 66 || bytes2[n - 66] !== 64 || bytes2[n - 65] !== 64)
@@ -53078,8 +53235,38 @@ async function verifyRecord(record, account, room, opts = {}) {
     fail10("groupInfo does not carry this record auth");
   if (!groupInfoSignedBy(bytes2, ed25519KeyOfDid(record.auth.by)))
     fail10("groupInfo is not signed by the record signer");
+  if (!inPublishedRoom(gi, record.auth.by))
+    fail10("record signer is not in the published member tree");
   await authorize(record.auth, opts);
   return { gi };
+}
+function inPublishedRoom(gi, device2) {
+  const ext = gi.extensions.find((e) => e.extensionType === defaultExtensionTypes.ratchet_tree);
+  const tree = ext && ext.extensionData instanceof Uint8Array ? publishedLeaves(ext.extensionData, gi.groupContext.treeHash) : void 0;
+  const key = ed25519KeyOfDid(device2);
+  return !!key && !!tree?.some((l) => l.identity === device2 && eq2(l.key, key));
+}
+function follow(prev, auth, present) {
+  if (auth.invite && prev.off.includes(auth.invite.policy.inviteId))
+    fail10("invite was turned off");
+  if (auth.at < prev.at)
+    fail10("record time goes backwards");
+  const off = [...prev.off, ...(auth.actions.off ?? []).filter((id) => !prev.off.includes(id))];
+  if (!sameList(auth.off, off))
+    fail10("record off list does not match room history");
+  const once = auth.invite?.policy.mode === "person" ? auth.invite.policy.inviteId : void 0;
+  const reused = once !== void 0 && prev.spent.includes(once);
+  if (reused && !present(auth.by))
+    fail10("invite already used");
+  const spent = once !== void 0 && !reused ? [...prev.spent, once] : [...prev.spent];
+  if (!sameList(auth.spent, spent))
+    fail10("record spent list does not match room history");
+  return { spent, off };
+}
+function checkFollows(prev, next) {
+  if (next.epoch !== prev.epoch + 1)
+    fail10("record is not for the next epoch");
+  follow(prev.auth, next.auth, (device2) => inPublishedRoom(decodeGroupInfo(prev.groupInfo).gi, device2));
 }
 function creationTime(requested, previous) {
   const now = Date.now();
@@ -53183,12 +53370,12 @@ async function externalJoin(me3, args) {
   const { id, seed, pub } = deviceKey(me3);
   const at = creationTime(args.at, args.from.auth.at);
   if (args.invite && args.from.auth.off.includes(args.invite.policy.inviteId))
-    fail10("this invitation was turned off");
+    fail10("this invitation was turned off", "invite-off");
   const epoch = args.from.epoch + 1;
   const once = args.invite?.policy.mode === "person" ? args.invite.policy.inviteId : void 0;
   const used = once !== void 0 && args.from.auth.spent.includes(once);
-  if (used && !args.resync)
-    fail10("this invite was already used");
+  if (used && (!args.resync || !inPublishedRoom(gi, id)))
+    fail10("this invite was already used", "invite-used");
   const spent = once !== void 0 && !used ? [...args.from.auth.spent, once] : args.from.auth.spent;
   const auth = { v: 2, account, room: args.room, epoch, kind: "external", by: id, at, proof: args.proof, actions: {}, ...args.invite ? { invite: args.invite } : {}, spent, off: args.from.auth.off };
   await authorize(auth, args.verify ?? {});
@@ -53222,21 +53409,7 @@ async function advance(g, record, opts = {}) {
     fail10("create record after epoch 0");
   const { gi } = await verifyRecord(record, w.account, w.room, opts);
   const auth = record.auth;
-  if (auth.invite && w.off.includes(auth.invite.policy.inviteId))
-    fail10("invite was turned off");
-  if (auth.at < w.at)
-    fail10("record time goes backwards");
-  const invite2 = auth.invite;
-  const expectOff = [...w.off, ...(auth.actions.off ?? []).filter((id) => !w.off.includes(id))];
-  if (!sameList(auth.off, expectOff))
-    fail10("record off list does not match room history");
-  const once = invite2?.policy.mode === "person" ? invite2.policy.inviteId : void 0;
-  const reused = once !== void 0 && w.spent.includes(once);
-  if (reused && !leaves(state.ratchetTree).some((l) => l.id === auth.by))
-    fail10("invite already used");
-  const expectSpent = once !== void 0 && !reused ? [...w.spent, once] : w.spent;
-  if (!sameList(auth.spent, expectSpent))
-    fail10("record spent list does not match room history");
+  const { spent, off } = follow({ at: w.at, off: w.off, spent: w.spent }, auth, (device2) => !!leafOf(state.ratchetTree, device2));
   const m = decodeMessage("commit", record.commit);
   const external = record.kind === "external";
   if (external) {
@@ -53332,7 +53505,7 @@ async function advance(g, record, opts = {}) {
   }
   if (w.me === auth.by)
     committed.add(epochKey(w, state));
-  return save({ ...w, at: auth.at, spent: expectSpent, off: expectOff }, r.newState, hash);
+  return save({ ...w, at: auth.at, spent, off }, r.newState, hash);
 }
 var ownLeaf = (state) => state.privatePath.leafIndex;
 var sendGeneration = (state) => state.secretTree.leafNodes[ownLeaf(state) * 2]?.application.generation ?? 0;
@@ -53385,7 +53558,7 @@ async function open2(g, packet, opts = {}) {
   const device2 = leafAt(tree, r.senderLeafIndex)?.id ?? fail10("unknown sender");
   let env;
   try {
-    env = JSON.parse(dec5.decode(r.message));
+    env = JSON.parse(dec6.decode(r.message));
   } catch {
     return fail10("malformed message envelope");
   }
@@ -53415,6 +53588,9 @@ async function open2(g, packet, opts = {}) {
 }
 function me2(g) {
   return parseSecret(g).me;
+}
+function spentInvites(g) {
+  return parseSecret(g).spent;
 }
 
 // ../courier/dist/mls/v2/room.js
@@ -53452,11 +53628,21 @@ async function track(c, r) {
   }
   for (const id of r.auth.actions.remove ?? [])
     delete c.holders[id];
-  if (r.auth.invite) {
-    const l = c.invited[r.auth.invite.policy.inviteId] ??= [];
-    if (!l.includes(r.auth.by))
-      l.push(r.auth.by);
-  }
+  await trackInvite(c, r);
+}
+async function trackInvite(c, r, fresh = true) {
+  const policy = r.auth.invite?.policy;
+  if (!policy || !r.auth.proof)
+    return;
+  const l = c.invited[policy.inviteId] ??= [];
+  if (!l.includes(r.auth.by))
+    l.push(r.auth.by);
+  (c.joined ??= {})[r.auth.by] = Math.max(c.joined[r.auth.by] ?? 0, r.epoch);
+  if (fresh && !c.fresh?.includes(r.auth.by))
+    (c.fresh ??= []).push(r.auth.by);
+  if (policy.mode !== "person" || c.tickets?.[policy.inviteId])
+    return;
+  (c.tickets ??= {})[policy.inviteId] = await linkTicket(r.auth.proof, policy.inviteDid, policy.issuer) ?? { cid: "", expiresAt: policy.expiresAt };
 }
 async function loadRevocations(node, account, room, known) {
   const out = [];
@@ -53560,55 +53746,45 @@ async function readMessages(node, c) {
   c.seen[epoch] = [...seen];
   return out;
 }
+function nextValidator(account, room, prev, opts) {
+  const verify3 = recordValidator(account, room, prev ? prev.epoch + 1 : 0, opts);
+  return async (raw) => {
+    const r = await verify3(raw);
+    if (prev)
+      checkFollows(prev, r);
+    return r;
+  };
+}
+async function* history(node, account, room, opts = {}, until = Number.POSITIVE_INFINITY) {
+  let prev;
+  while ((prev ? prev.epoch + 1 : 0) <= until) {
+    const w = await readWinner(slotStore(node, { root: "" }), room, prev ? prev.epoch + 1 : 0, nextValidator(account, room, prev, opts));
+    if (!w)
+      return;
+    yield prev = w.value;
+  }
+}
 async function latestRecord(node, account, room, opts = {}) {
-  const epochs = /* @__PURE__ */ new Set();
-  for (const key of await node.list(commitsPrefix(room))) {
-    const e = Number(key.slice(commitsPrefix(room).length).split("/", 1)[0]);
-    if (Number.isSafeInteger(e) && e >= 0)
-      epochs.add(e);
-  }
-  const winners = /* @__PURE__ */ new Map();
-  const winner = async (e) => {
-    if (!winners.has(e)) {
-      const w = await readWinner(slotStore(node, { root: "" }), room, e, recordValidator(account, room, e, opts));
-      if (w)
-        winners.set(e, w.value);
-    }
-    return winners.get(e);
-  };
-  const continues = (prev, next) => {
-    if (next.auth.at < prev.auth.at)
-      return false;
-    const used = next.auth.invite?.policy.mode === "person" ? next.auth.invite.policy.inviteId : void 0;
-    const expect = used !== void 0 && !prev.auth.spent.includes(used) ? [...prev.auth.spent, used] : prev.auth.spent;
-    const off = /* @__PURE__ */ new Set([...prev.auth.off, ...next.auth.actions.off ?? []]);
-    if (JSON.stringify([...next.auth.off].sort()) !== JSON.stringify([...off].sort()))
-      return false;
-    if (next.auth.invite && prev.auth.off.includes(next.auth.invite.policy.inviteId))
-      return false;
-    return JSON.stringify([...next.auth.spent].sort()) === JSON.stringify([...expect].sort()) || used !== void 0 && prev.auth.spent.includes(used) && JSON.stringify([...next.auth.spent].sort()) === JSON.stringify([...prev.auth.spent].sort());
-  };
-  for (const e of [...epochs].sort((a, b) => b - a)) {
-    const top = await winner(e);
-    if (!top)
-      continue;
-    let ok2 = true;
-    for (let i = e; i > 0 && ok2; i--) {
-      const here = await winner(i), before = await winner(i - 1);
-      ok2 = !!here && !!before && continues(before, here);
-    }
-    if (ok2)
-      return top;
-  }
-  return fail11(`Room ${room} was not found on this node.`);
+  let last;
+  for await (const r of history(node, account, room, opts))
+    last = r;
+  return last ?? fail11(`Room ${room} was not found on this node.`);
+}
+async function catchUp(node, c, opts) {
+  const got = await sync(node, c, opts);
+  if (got.length)
+    opts.received?.(got);
 }
 async function commitWithRetry(node, c, make, opts = {}) {
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    await sync(node, c, opts);
+    await catchUp(node, c, opts);
     if (c.behind)
       fail11("This device has to rejoin the room first.");
     const before = c.state;
-    const { room, record } = await make();
+    const made = await make();
+    if (!made)
+      return void 0;
+    const { room, record } = made;
     const raw = JSON.stringify(record);
     let res;
     const applies = async (other) => {
@@ -53627,6 +53803,7 @@ async function commitWithRetry(node, c, make, opts = {}) {
       throw e;
     }
     if (res.won) {
+      keepPublished(before, room);
       c.state = room;
       await track(c, record);
       return record;
@@ -53649,7 +53826,7 @@ async function joinExternal(node, device2, a) {
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     const from3 = await latestRecord(node, a.account, a.room, verify3);
     const { room, record } = await externalJoin(device2, { account: a.account, room: a.room, from: from3, proof: a.proof, ...a.invite ? { invite: a.invite } : {}, verify: verify3, ...a.resync ? { resync: true } : {} });
-    const res = await publish(slotStore(node, a.proof), a.room, record.epoch, JSON.stringify(record), recordValidator(a.account, a.room, record.epoch, verify3));
+    const res = await publish(slotStore(node, a.auth ?? a.proof), a.room, record.epoch, JSON.stringify(record), nextValidator(a.account, a.room, from3, verify3));
     if (!res.won)
       continue;
     const c = { account: a.account, room: a.room, ...a.metaKey ? { metaKey: a.metaKey } : {}, state: room, proof: a.proof, ...a.postAs ? { postAs: a.postAs } : {}, revoked: a.revoked, holders: {}, seen: {}, invited: {} };
@@ -53751,9 +53928,12 @@ async function listInvites(node, c) {
   return out.sort((a, b) => a.policy.at - b.policy.at);
 }
 async function inviteOff(node, c, inviteId, ticketCid, opts = {}) {
-  await sync(node, c, opts);
+  const used = () => !!opts.unused && spentInvites(c.state).includes(inviteId);
+  await catchUp(node, c, opts);
   if (!c.state.off.includes(inviteId))
-    await commitWithRetry(node, c, () => commitMembership(c.state, { off: [inviteId], proof: c.proof }), opts);
+    await commitWithRetry(node, c, async () => used() || c.state.off.includes(inviteId) ? void 0 : commitMembership(c.state, { off: [inviteId], proof: c.proof }), opts);
+  if (used())
+    return false;
   await writeOff(node, c, inviteId);
   const failed = await node.del(inviteBundleKey(inviteId), c.proof).then(() => void 0, (error) => ({ error }));
   if (ticketCid)
@@ -53761,6 +53941,73 @@ async function inviteOff(node, c, inviteId, ticketCid, opts = {}) {
   await sweepInvites(node, c);
   if (failed)
     throw failed.error;
+  return true;
+}
+async function invitePolicy(node, c, inviteId) {
+  const raw = await node.get(invitePolicyKey(inviteId));
+  try {
+    const policy = await verifyInvitePolicy(JSON.parse(raw ?? "null"), { account: c.account, room: c.room, revoked: c.revoked });
+    return policy.inviteId === inviteId ? policy : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function closeLink(node, c, inviteId) {
+  await node.del(inviteBundleKey(inviteId), c.proof);
+}
+async function learnInvites(node, c, ids, opts = {}) {
+  const missing = ids.filter((id) => !c.tickets?.[id]);
+  if (!missing.length)
+    return false;
+  let last = -1;
+  const joins = {}, found = /* @__PURE__ */ new Set();
+  for await (const r of history(node, c.account, c.room, { revoked: c.revoked, ...opts.recipients ? { recipients: opts.recipients } : {} }, c.state.epoch)) {
+    last = r.epoch;
+    if (!r.auth.invite)
+      continue;
+    joins[r.auth.by] = (joins[r.auth.by] ?? 0) + 1;
+    if (missing.includes(r.auth.invite.policy.inviteId)) {
+      await trackInvite(c, r, false);
+      found.add(r.auth.by);
+    }
+  }
+  if (last < c.state.epoch)
+    fail11("The history of this room could not be read.");
+  for (const d of found)
+    if (joins[d] > 1 && !c.fresh?.includes(d))
+      (c.fresh ??= []).push(d);
+  for (const id of missing)
+    (c.tickets ??= {})[id] ??= { cid: "", expiresAt: 0 };
+  return true;
+}
+async function ownDevices(node, c, epoch, opts = {}) {
+  const own = /* @__PURE__ */ new Set();
+  let last = -1;
+  for await (const r of history(node, c.account, c.room, { revoked: c.revoked, ...opts.recipients ? { recipients: opts.recipients } : {} }, epoch)) {
+    last = r.epoch;
+    if (r.kind !== "member" && !r.auth.invite)
+      own.add(r.auth.by);
+    else if (r.kind === "external")
+      own.delete(r.auth.by);
+    for (const d of [...r.auth.actions.add ?? [], ...r.auth.actions.remove ?? []])
+      own.delete(d);
+  }
+  if (last < epoch)
+    fail11("The history of this room could not be read.");
+  return own;
+}
+async function invitesFor(node, c, devices, now = Date.now()) {
+  if (!devices.length)
+    return [];
+  const out = [];
+  for (const { policy: p, off } of await listInvites(node, c)) {
+    if (p.mode !== "person" || p.recipient?.kind !== "did" || !devices.includes(p.recipient.value) || spentInvites(c.state).includes(p.inviteId) || p.expiresAt + CLOCK_SKEW_MS2 < now)
+      continue;
+    if (off && c.state.off.includes(p.inviteId) && await node.get(inviteBundleKey(p.inviteId)) === void 0)
+      continue;
+    out.push(p.inviteId);
+  }
+  return out;
 }
 async function revokeTicket(node, c, ticketCid) {
   await node.revokeDelegation(ticketCid, c.proof);
@@ -53770,15 +54017,10 @@ async function joinByLink(node, device2, link, args = {}) {
   const policy = await policyOf2(node, link, revoked);
   const ticket = await ticketForGuest(link, device2.id);
   const joinInfo = { policy, ...args.recipient ? { recipient: args.recipient } : {} };
-  return joinExternal(node, device2, { account: link.account, room: link.room, metaKey: link.metaKey, proof: ticket, invite: joinInfo, revoked, ...args.recipients ? { recipients: args.recipients } : {}, ...args.resync ? { resync: true } : {} });
+  return joinExternal(node, device2, { account: link.account, room: link.room, metaKey: link.metaKey, proof: ticket, ...args.auth ? { auth: args.auth } : {}, invite: joinInfo, revoked, ...args.recipients ? { recipients: args.recipients } : {}, ...args.resync ? { resync: true } : {} });
 }
 async function send2(node, c, body, opts = {}) {
-  const catchUp = async () => {
-    const got = await sync(node, c, opts);
-    if (got.length)
-      opts.received?.(got);
-  };
-  await catchUp();
+  await catchUp(node, c, opts);
   for (let attempt = 0; ; attempt++) {
     if (c.behind)
       fail11("This device has to rejoin the room first.");
@@ -53797,7 +54039,7 @@ async function send2(node, c, body, opts = {}) {
     sent.push(key);
     if (attempt >= MAX_RETRIES || await node.get(slotKey(c.room, epoch + 1, 0)) === void 0)
       return key;
-    await catchUp();
+    await catchUp(node, c, opts);
     if (c.state.epoch === epoch)
       return key;
   }
@@ -53891,6 +54133,29 @@ function cleanPost(x, room, sender) {
   }
 }
 var shortId = (id) => id.startsWith("did:key:") ? `${id.slice(8, 14)}\u2026${id.slice(-4)}` : `${id.slice(id.lastIndexOf(":") + 1).slice(0, 6)}\u2026${id.slice(-4)}`;
+var joinsAsOwner = (account, link) => !!account && canonicalAccount(account) === link.account;
+var proofReady = (p, now) => p.kind === "wallet" ? p.sig !== void 0 : p.credential !== void 0 && proofExpiry(p) > now;
+function findInvite(saved, inviteId, now = Date.now()) {
+  if (!isObj5(saved))
+    return void 0;
+  const s = saved;
+  const known = (e, state, proof) => {
+    try {
+      const invite2 = loadInvite(e.invite), r = e.recipient;
+      if (inviteIdOfLink(invite2) !== inviteId)
+        return void 0;
+      return { invite: invite2, state, ...r ? { recipient: { kind: r.kind, identifier: r.identifier, ready: proofReady(r, now) } } : {}, ...proof ? { proof } : {} };
+    } catch {
+      return void 0;
+    }
+  };
+  for (const r of Object.values(s.rooms ?? {})) {
+    const k2 = r.removed ? void 0 : known(r, r.client?.behind ? "behind" : "joined", r.client?.proof);
+    if (k2)
+      return k2;
+  }
+  return known(s.joining?.[inviteId], "joining");
+}
 var freeze = ({ metaKey, revoked, ...c }) => ({ ...c, ...metaKey ? { metaKey: b643(metaKey) } : {}, revoked: [...revoked] });
 var thaw = ({ metaKey, revoked, ...c }) => ({ ...c, ...metaKey ? { metaKey: base64urlnopad.decode(metaKey) } : {}, revoked: new Map(revoked) });
 async function loadState2(vault, seed) {
@@ -53942,7 +54207,7 @@ async function openRooms(o) {
   const listeners = /* @__PURE__ */ new Set();
   const connections = /* @__PURE__ */ new Map();
   const asked = /* @__PURE__ */ new Map();
-  const confirm = /* @__PURE__ */ new Set();
+  const unnamed = /* @__PURE__ */ new Set();
   const recipients = o.recipients ? { recipients: o.recipients } : {};
   const session = o.session;
   const account = session ? canonicalAccount(session.account) ?? bad2("That account is not a wallet account.") : void 0;
@@ -54073,6 +54338,19 @@ async function openRooms(o) {
   }
   async function receive(r, got) {
     let answer = false;
+    for (const d of r.client.fresh ?? []) {
+      asked.get(r.client.room)?.delete(d);
+      if (r.upgraded)
+        r.upgraded = r.upgraded.filter((x) => x !== d);
+    }
+    delete r.client.fresh;
+    const guest = (d) => Object.values(r.client.invited ?? {}).some((l) => l.includes(d));
+    const own = /* @__PURE__ */ new Map();
+    const approved = async (d, epoch) => {
+      if (!own.has(epoch))
+        own.set(epoch, nodeOf(r).then((node) => ownDevices(node, r.client, epoch, recipients)));
+      return own.get(epoch).then((l) => l.has(d), () => false);
+    };
     for (const m of got) {
       let body;
       try {
@@ -54088,15 +54366,18 @@ async function openRooms(o) {
         const post4 = cleanPost(body.post, r.client.room, m.sender);
         if (post4 && keep(post4))
           wake(r, post4);
-      } else if (body.t === "hello" && body.needKey === true)
-        answer = true;
-      else if (body.t === "key" && typeof body.metaKey === "string") {
+      } else if (body.t === "hello") {
+        if (body.needKey === true)
+          answer = true;
+        if (r.via === "account" && typeof body.invite === "string" && ID2.test(body.invite) && r.client.holders[m.device] && !guest(m.device) && await approved(m.device, m.epoch))
+          (r.unused ??= {})[body.invite] ??= "";
+      } else if (body.t === "key" && typeof body.metaKey === "string") {
         answer = false;
         if (!r.client.metaKey)
           await useKey(r, body.metaKey);
       } else if (body.t === "tickets" && isObj5(body.tickets))
         await useTicket(r, body.tickets[me3], body.own === true);
-      else if (body.t === "ticket-ok" && r.via === "account" && r.client.invited && Object.values(r.client.invited).some((l) => l.includes(m.device))) {
+      else if (body.t === "ticket-ok" && r.via === "account" && guest(m.device) && m.epoch >= (r.client.joined?.[m.device] ?? 0)) {
         const l = r.upgraded ??= [];
         if (!l.includes(m.device))
           l.push(m.device);
@@ -54126,7 +54407,7 @@ async function openRooms(o) {
       r.client.proof = ticket;
       connections.delete(r.client.room);
       if (own)
-        confirm.add(r.client.room);
+        r.confirm = true;
     } catch {
     }
   }
@@ -54138,19 +54419,54 @@ async function openRooms(o) {
   }
   async function post3(r, body) {
     const node = await nodeOf(r), got = [];
-    await send2(node, r.client, JSON.stringify(body), { ...recipients, persist: save2, received: (m) => {
-      got.push(...m);
-    } });
-    await receive(r, got);
+    try {
+      await send2(node, r.client, JSON.stringify(body), { ...recipients, persist: save2, received: (m) => {
+        got.push(...m);
+      } });
+    } finally {
+      await receive(r, got);
+    }
   }
+  async function change(r, fn) {
+    const got = [];
+    try {
+      return await fn(await nodeOf(r), { ...recipients, received: (m) => {
+        got.push(...m);
+      } });
+    } finally {
+      await receive(r, got);
+    }
+  }
+  function usable(e, spoiled = false) {
+    const p = e.recipient;
+    if (!p || proofReady(p, now()) && !spoiled)
+      return p;
+    if (p.credential !== void 0 || p.sig !== void 0)
+      e.recipient = { kind: p.kind, identifier: p.identifier };
+    return void 0;
+  }
+  const needsProof = (p) => {
+    throw new CourierError("needs-proof", p.kind === "email" ? `The saved email proof for ${p.identifier} has expired. Get a fresh proof, then join again with your invite link.` : `This invite needs a proof for ${p.identifier}. Join again with your invite link and that proof.`);
+  };
+  const badProof = (e) => e instanceof InviteFailure && e.code === "proof";
   const lost = () => {
     throw new CourierError("no-invite", "This device lost its place in the room. Ask the person who invited you for a new link.");
   };
   async function rejoin(r) {
     const c = r.client, node = await nodeOf(r);
-    const next = r.via === "account" ? await joinAsDevice(node, s.device, { account: r.account, room: c.room, ...c.metaKey ? { metaKey: c.metaKey } : {}, proof: c.proof, ...c.postAs ? { postAs: c.postAs } : {}, ...recipients, resync: true }) : await joinByLink(node, s.device, r.invite ? loadInvite(r.invite) : lost(), { ...recipients, resync: true });
+    const recipient = r.via === "invite" ? usable(r) : void 0;
+    if (!recipient && r.via === "invite" && r.recipient)
+      needsProof(r.recipient);
+    const next = r.via === "account" ? await joinAsDevice(node, s.device, { account: r.account, room: c.room, ...c.metaKey ? { metaKey: c.metaKey } : {}, proof: c.proof, ...c.postAs ? { postAs: c.postAs } : {}, ...recipients, resync: true }) : await joinByLink(node, s.device, r.invite ? loadInvite(r.invite) : lost(), { ...recipients, ...recipient ? { recipient } : {}, auth: c.proof, resync: true }).catch((e) => {
+      if (recipient?.kind === "email" && badProof(e)) {
+        usable(r, true);
+        needsProof(recipient);
+      }
+      throw e;
+    });
     if (r.via === "invite")
       next.proof = c.proof;
+    next.invited = { ...c.invited, ...next.invited };
     r.client = next;
   }
   const management = (r) => r.via === "account" && !!r.client.metaKey;
@@ -54168,42 +54484,118 @@ async function openRooms(o) {
   }
   async function sendTickets(r, guests) {
     if (!guests.length)
-      return;
+      return false;
     const tickets = {};
-    r.issued ??= {};
     const node = await nodeOf(r);
     for (const { inviteId, d } of guests) {
       tickets[d] = await delegate(r.client.proof, { seed, audience: d, account: r.account, grants: [{ path: `rooms/${r.client.room}`, abilities: ["room.join"] }], extra: inviteAccess(r.spaceId, r.client.room, inviteId, d), expiresAt: Number.POSITIVE_INFINITY });
-      r.issued[d] = (await lastLink(tickets[d])).cid;
       await node.activate?.(tickets[d]);
     }
+    for (const [d, ticket] of Object.entries(tickets)) {
+      const before = r.issued?.[d];
+      if (before)
+        ((r.earlier ??= {})[d] ??= []).push(before);
+      (r.issued ??= {})[d] = (await lastLink(ticket)).cid;
+    }
     await post3(r, { t: "tickets", from: from3, tickets, own: true });
+    const sent = asked.get(r.client.room) ?? /* @__PURE__ */ new Set();
+    asked.set(r.client.room, sent);
+    for (const d of Object.keys(tickets))
+      sent.add(d);
+    return true;
   }
   const guestsOf = (r) => Object.entries(r.client.invited).flatMap(([inviteId, ids]) => ids.filter((d) => d !== me3 && r.client.state.members.includes(d)).map((d) => ({ inviteId, d })));
   async function renewTickets(r) {
+    delete r.issued;
+    delete r.earlier;
     await sendTickets(r, guestsOf(r));
     r.ticketRoot = root2;
   }
   async function settleGuests(r) {
-    const done = new Set(r.upgraded ?? []);
-    const sent = asked.get(r.client.room) ?? /* @__PURE__ */ new Set();
-    asked.set(r.client.room, sent);
-    const fresh = guestsOf(r).filter(({ inviteId, d }) => !done.has(d) && !sent.has(d) && (!r.holding?.[inviteId] || r.holding[inviteId].guests.includes(d)));
-    for (const { d } of fresh)
-      sent.add(d);
-    await sendTickets(r, fresh);
-    const node = await nodeOf(r);
+    const done = (d) => !!r.upgraded?.includes(d);
+    const fresh = guestsOf(r).filter(({ inviteId, d }) => !done(d) && !asked.get(r.client.room)?.has(d) && (!r.holding?.[inviteId] || r.holding[inviteId].guests.includes(d)));
+    let changed = await sendTickets(r, fresh);
     for (const [inviteId, h] of Object.entries(r.holding ?? {})) {
       const late3 = (r.client.invited[inviteId] ?? []).filter((d) => d !== me3 && r.client.state.members.includes(d) && !h.guests.includes(d));
-      if (late3.length)
-        await remove(node, r.client, late3, recipients);
-      if (h.guests.every((d) => !r.client.state.members.includes(d) || done.has(d))) {
-        await revokeTicket(node, r.client, h.cid);
+      if (late3.length) {
+        await change(r, (node, opts) => remove(node, r.client, late3, opts));
+        changed = true;
+      }
+      if (h.guests.every((d) => !r.client.state.members.includes(d) || done(d))) {
+        await revokeTicket(await nodeOf(r), r.client, h.cid);
         delete r.holding[inviteId];
+        changed = true;
+        finish(r, inviteId);
       }
     }
     if (r.holding && !Object.keys(r.holding).length)
       delete r.holding;
+    return changed;
+  }
+  const ticketOf = (r, id) => r.finished?.[id] === "done" ? void 0 : s.links[id]?.ticketCid || r.client.tickets?.[id]?.cid || void 0;
+  const finish = (r, id) => {
+    if (spentInvites(r.client.state).includes(id))
+      (r.finished ??= {})[id] = "done";
+  };
+  const unfinished = (r) => spentInvites(r.client.state).filter((id) => r.finished?.[id] !== "done");
+  async function closeUsedLinks(r) {
+    const ids = unfinished(r);
+    if (!ids.length)
+      return false;
+    let changed = false;
+    if (!unnamed.has(r.client.room))
+      try {
+        changed = await learnInvites(await nodeOf(r), r.client, ids, recipients);
+      } catch (e) {
+        if (!(e instanceof NodeError))
+          unnamed.add(r.client.room);
+      }
+    await receive(r, []);
+    for (const id of ids)
+      if (!r.finished?.[id])
+        try {
+          await closeLink(await nodeOf(r), r.client, id);
+          (r.finished ??= {})[id] = "link";
+          changed = true;
+        } catch {
+        }
+    return changed;
+  }
+  async function endUsedTickets(r) {
+    let changed = false;
+    for (const id of unfinished(r)) {
+      const t = r.client.tickets?.[id];
+      if (r.finished?.[id] !== "link" || r.holding?.[id] || !t)
+        continue;
+      const cid = s.links[id]?.ticketCid || t.cid, live = !!cid && (t.expiresAt || Number.POSITIVE_INFINITY) > now();
+      if (live && (r.client.invited[id] ?? []).some((d) => d !== me3 && r.client.state.members.includes(d) && !r.upgraded?.includes(d)))
+        continue;
+      try {
+        if (live)
+          await revokeTicket(await nodeOf(r), r.client, cid);
+        r.finished[id] = "done";
+        delete s.links[id];
+        changed = true;
+      } catch {
+      }
+    }
+    return changed;
+  }
+  async function endUnused(r) {
+    let changed = false, failed;
+    for (const [id, cid] of Object.entries(r.unused ?? {}))
+      try {
+        const policy = await invitePolicy(await nodeOf(r), r.client, id);
+        if (policy?.mode === "person" && await change(r, (node, opts) => inviteOff(node, r.client, id, cid || s.links[id]?.ticketCid, { ...opts, unused: true })))
+          delete s.links[id];
+        delete r.unused[id];
+        changed = true;
+      } catch (error) {
+        failed ??= { error };
+      }
+    if (r.unused && !Object.keys(r.unused).length)
+      delete r.unused;
+    return { changed, ...failed ? { failed } : {} };
   }
   async function read3(r) {
     const before = r.client.state.epoch;
@@ -54217,17 +54609,26 @@ async function openRooms(o) {
       r.removed = true;
       return true;
     }
+    let changed = answer;
     if (answer)
       await post3(r, { t: "key", from: from3, metaKey: b643(r.client.metaKey) });
     if (management(r) && r.dirty)
       await saveNames(r);
-    if (r.via === "account" && root2 !== void 0 && r.ticketRoot !== root2)
-      await renewTickets(r);
-    if (r.via === "account")
-      await settleGuests(r);
-    if (r.via === "invite" && confirm.delete(r.client.room))
+    if (r.via === "account") {
+      changed = await closeUsedLinks(r) || changed;
+      if (root2 !== void 0 && r.ticketRoot !== root2) {
+        await renewTickets(r);
+        changed = true;
+      }
+      changed = await settleGuests(r) || changed;
+      changed = await endUsedTickets(r) || changed;
+      changed = (await endUnused(r)).changed || changed;
+    } else if (r.confirm) {
       await post3(r, { t: "ticket-ok", from: from3 });
-    return got.length > 0 || r.client.state.epoch !== before;
+      delete r.confirm;
+      changed = true;
+    }
+    return changed || got.length > 0 || r.client.state.epoch !== before;
   }
   function trouble(e) {
     return e instanceof Error ? e.message : "The room could not be read.";
@@ -54239,12 +54640,14 @@ async function openRooms(o) {
     } catch (e2) {
       if (e2 instanceof NodeError)
         throw e2;
-      c = await join6(true).catch(() => {
-        throw e2;
+      c = await join6(true).catch((again) => {
+        throw again instanceof NodeError || e2 instanceof RoomFailure && e2.code === "invite-used" ? again : e2;
       });
     }
-    const e = { account: r.account, spaceId: r.spaceId, host: r.host, via: r.via, ...r.invite ? { invite: r.invite } : {}, name: r.name ?? NAMELESS, roster: [], client: c, ...r.via === "account" && root2 ? { ticketRoot: root2 } : {} };
+    const e = { account: r.account, spaceId: r.spaceId, host: r.host, via: r.via, ...r.invite ? { invite: r.invite } : {}, ...r.recipient ? { recipient: r.recipient } : {}, ...r.unused ? { unused: r.unused } : {}, name: r.name ?? NAMELESS, roster: [], client: c, ...r.via === "account" && root2 ? { ticketRoot: root2 } : {} };
     rooms.set(id, e);
+    if (r.invite)
+      settled(inviteIdOfLink(loadInvite(r.invite)));
     await save2();
     if (c.metaKey)
       try {
@@ -54254,16 +54657,55 @@ async function openRooms(o) {
       } catch {
       }
     learn(e, me3, from3, self2);
-    await post3(e, { t: "hello", from: from3, ...c.metaKey ? {} : { needKey: true } });
+    const opened = Object.keys(r.unused ?? {})[0];
+    await post3(e, { t: "hello", from: from3, ...c.metaKey ? {} : { needKey: true }, ...opened ? { invite: opened } : {} });
     if (management(e))
       await saveNames(e);
     await save2();
     return e;
   }
-  async function joinOwn(id, metaKey) {
+  function settled(inviteId, before) {
+    if (before)
+      (s.joining ??= {})[inviteId] = before;
+    else if (s.joining) {
+      delete s.joining[inviteId];
+      if (!Object.keys(s.joining).length)
+        delete s.joining;
+    }
+  }
+  async function joinInvited(link, given) {
+    const id = inviteIdOfLink(link), before = s.joining?.[id];
+    const saved = { invite: saveInvite(link), ...given ?? before?.recipient ? { recipient: given ?? before.recipient } : {} };
+    (s.joining ??= {})[id] = saved;
+    const recipient = usable(saved);
+    await save2();
+    if (!recipient && saved.recipient)
+      needsProof(saved.recipient);
+    const scope = { account: link.account, spaceId: link.spaceId, host: link.host, via: "invite" };
+    try {
+      connections.delete(link.room);
+      const node = (await connection(scope, await ticketForGuest(link, me3), link.room)).node;
+      return await enter(link.room, { ...scope, ...saved }, (resync) => joinByLink(node, s.device, link, { ...recipient ? { recipient } : {}, ...recipients, ...resync ? { resync: true } : {} }));
+    } catch (e) {
+      if (rooms.has(link.room) && !s.joining?.[id])
+        throw e;
+      const over = e instanceof RoomFailure && e.code !== void 0 || e instanceof InviteLinkProblem && e.problem === "inactive" || (await lastLink(link.inviteTicket)).expiresAt <= now();
+      if (over)
+        settled(id);
+      else if (badProof(e)) {
+        if (before && !given)
+          usable(before, true);
+        settled(id, before);
+      } else
+        return Promise.reject(e);
+      await save2();
+      throw e;
+    }
+  }
+  async function joinOwn(id, metaKey, unused) {
     const a = session;
     const node = (await connection({ ...a, account, via: "account" }, a.proof, id)).node;
-    return enter(id, { account, spaceId: a.spaceId, host: a.host, via: "account" }, (resync) => joinAsDevice(node, s.device, { account, room: id, ...metaKey ? { metaKey } : {}, proof: a.proof, ...a.postAs ? { postAs: a.postAs } : {}, ...recipients, ...resync ? { resync: true } : {} }));
+    return enter(id, { account, spaceId: a.spaceId, host: a.host, via: "account", ...unused ? { unused } : {} }, (resync) => joinAsDevice(node, s.device, { account, room: id, ...metaKey ? { metaKey } : {}, proof: a.proof, ...a.postAs ? { postAs: a.postAs } : {}, ...recipients, ...resync ? { resync: true } : {} }));
   }
   async function settleUnread() {
     const wait = [];
@@ -54327,6 +54769,12 @@ async function openRooms(o) {
       const was = connected;
       connected = true;
       let changed = false;
+      for (const e of [...rooms.values(), ...Object.values(s.joining ?? {})]) {
+        const p = e.recipient;
+        usable(e);
+        if (e.recipient !== p)
+          changed = true;
+      }
       for (const [id, r] of rooms) {
         if (r.removed)
           continue;
@@ -54376,17 +54824,35 @@ async function openRooms(o) {
           await save2();
           emit3();
         }
+        if (known.client.behind && known.via === "invite" && known.invite && inviteIdOfLink(loadInvite(known.invite)) === inviteIdOfLink(link)) {
+          const before = known.recipient;
+          if (opts.recipient)
+            known.recipient = opts.recipient;
+          try {
+            await rejoin(known);
+            delete problems[link.room];
+          } catch (e2) {
+            if (opts.recipient && (badProof(e2) || e2 instanceof CourierError && e2.code === "needs-proof")) {
+              if (before)
+                known.recipient = before;
+              else
+                delete known.recipient;
+            }
+            throw e2;
+          } finally {
+            await save2();
+            emit3();
+          }
+        }
         return { room: link.room, name: known.name, already: true };
       }
       let e;
-      if (account && link.account === account)
-        e = await joinOwn(link.room, link.metaKey);
-      else {
-        const scope = { account: link.account, spaceId: link.spaceId, host: link.host, via: "invite" };
-        connections.delete(link.room);
-        const node = (await connection(scope, await ticketForGuest(link, me3), link.room)).node;
-        e = await enter(link.room, { ...scope, invite: saveInvite(link) }, (resync) => joinByLink(node, s.device, link, { ...opts, ...recipients, ...resync ? { resync: true } : {} }));
-      }
+      if (joinsAsOwner(account, link)) {
+        e = await joinOwn(link.room, link.metaKey, { [inviteIdOfLink(link)]: (await linkTicket(link.inviteTicket, didKeyOf(ed255192.getPublicKey(link.inviteKey))) ?? await lastLink(link.inviteTicket)).cid });
+        await endUnused(e);
+        await save2();
+      } else
+        e = await joinInvited(link, opts.recipient);
       delete problems[link.room];
       emit3();
       return { room: link.room, name: e.name, already: false };
@@ -54409,6 +54875,7 @@ async function openRooms(o) {
       }
       return { inviteId: made.inviteId, url: made.url, mode, ...recipient ? { recipient: recipient.value } : {}, expiresAt: new Date(made.expiresAt).toISOString() };
     }),
+    savedInvite: (id) => run3(async () => findInvite({ ...s, rooms: Object.fromEntries(rooms) }, id, now())),
     invites: (room) => run3(async () => {
       const out = [];
       for (const r of room ? [entry(room)] : [...rooms.values()].filter((x) => !x.removed && x.via === "account")) {
@@ -54436,17 +54903,20 @@ async function openRooms(o) {
         if (!(await listInvites(node, r.client)).some((i) => i.policy.inviteId === id))
           continue;
         await read3(r);
-        const cid = s.links[id]?.ticketCid;
+        const cid = ticketOf(r, id);
         const guests = (r.client.invited[id] ?? []).filter((d) => d !== me3 && r.client.state.members.includes(d));
         const waiting = guests.filter((d) => !(r.upgraded ?? []).includes(d));
         try {
           if (cid && waiting.length) {
             ;
             (r.holding ??= {})[id] = { cid, guests };
-            await inviteOff(node, r.client, id, void 0, recipients);
+            await change(r, (n, opts) => inviteOff(n, r.client, id, void 0, opts));
             await settleGuests(r);
-          } else
-            await inviteOff(node, r.client, id, cid, recipients);
+          } else {
+            await change(r, (n, opts) => inviteOff(n, r.client, id, cid, opts));
+            if (cid)
+              finish(r, id);
+          }
         } catch (e) {
           await save2().catch(() => {
           });
@@ -54467,14 +54937,14 @@ async function openRooms(o) {
       if (!devices.length)
         throw new CourierError("no-member", "That member is not in the room.");
       const node = await nodeOf(r);
-      await remove(node, r.client, devices, recipients);
+      await change(r, (n, opts) => remove(n, r.client, devices, opts));
       for (const d of devices) {
-        const cid = r.issued?.[d];
-        if (cid) {
+        for (const cid of [...r.earlier?.[d] ?? [], ...r.issued?.[d] ? [r.issued[d]] : []]) {
           await node.revokeDelegation(cid, r.client.proof);
           await node.create(revocationKey(cid), JSON.stringify(signTombstone(seed, { account: r.account, room: r.client.room, cid, proof: r.client.proof })), r.client.proof);
-          delete r.issued[d];
         }
+        delete r.issued?.[d];
+        delete r.earlier?.[d];
       }
       r.upgraded = (r.upgraded ?? []).filter((d) => !devices.includes(d));
       const left2 = new Set(r.client.state.members);
@@ -54483,16 +54953,26 @@ async function openRooms(o) {
         if (!ids.some((d) => devices.includes(d)))
           continue;
         const stays = ids.filter((d) => left2.has(d) && d !== me3);
-        const cid = s.links[inviteId]?.ticketCid;
+        const cid = ticketOf(r, inviteId);
         const wait = stays.some((d) => !(r.upgraded ?? []).includes(d));
         if (cid && wait)
           (r.holding ??= {})[inviteId] = { cid, guests: stays };
         try {
-          await inviteOff(node, r.client, inviteId, wait ? void 0 : cid, recipients);
+          await change(r, (n, opts) => inviteOff(n, r.client, inviteId, wait ? void 0 : cid, opts));
+          if (cid && !wait)
+            finish(r, inviteId);
           delete s.links[inviteId];
         } catch (error) {
           failed ??= { error };
         }
+      }
+      try {
+        for (const id of await invitesFor(node, r.client, devices, now()))
+          (r.unused ??= {})[id] ??= "";
+        const ended = await endUnused(r);
+        failed ??= ended.failed;
+      } catch (error) {
+        failed ??= { error };
       }
       await settleGuests(r);
       if (management(r))
@@ -55263,6 +55743,13 @@ async function inviteCmd(name2, rest, flags, deps, prog) {
     return 0;
   }, prog);
 }
+function savedInvite(dir, inviteId, now) {
+  try {
+    return findInvite(JSON.parse(readPrivate(join5(dir, VAULT)) ?? "null"), inviteId, now);
+  } catch {
+    return void 0;
+  }
+}
 async function joinCmd(name2, raw, flags, deps, prog) {
   const problem = linkProblem(raw, void 0, deps.cliVersion);
   if (problem)
@@ -55291,28 +55778,42 @@ async function joinCmd(name2, raw, flags, deps, prog) {
   if (profile.kind === "manager" && profile.request && !readPrivate(join5(dir, "grant.json"))) {
     throw new AgentError("awaiting-grant", `Profile ${name2} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name2}\` first, or join with another --profile.`);
   }
+  const saved = savedInvite(dir, stub.inviteId, deps.now());
   let link;
   try {
-    link = await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() });
+    link = saved?.invite ?? await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() });
   } catch (error) {
     throw roomsFailure(error, prog, name2);
   }
   writePrivate(join5(dir, "profile.json"), JSON.stringify(profile));
   return withRooms(name2, deps, async (session) => {
     const guest = session.rooms.device;
+    const enter = async (recipient2) => {
+      const joined = await session.rooms.join(link, recipient2 ? { recipient: recipient2 } : {});
+      emit2(deps, { joined: true, room: safeId(joined.room), name: safeText2(joined.name).slice(0, 256), already: joined.already, profile: name2 });
+      return 0;
+    };
+    const { grant } = session;
+    if (session.profile.kind === "manager" && grant && joinsAsOwner(`did:pkh:eip155:${grant.chainId}:${grant.address}`, link))
+      return enter();
+    if (saved?.state === "joined" || saved?.recipient?.ready && !flags["wallet-sig"])
+      return enter();
     const inviteId = inviteIdOfLink(link);
-    let policy;
-    try {
-      const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: await ticketForGuest(link, guest), via: "invite" });
-      const text = await conn.node.get(invitePolicyKey(inviteId));
-      policy = text === void 0 ? void 0 : JSON.parse(text);
-    } catch (error) {
-      if (error instanceof NodeError || error instanceof AgentError)
-        throw error;
-      policy = void 0;
+    let r = saved?.recipient && { kind: saved.recipient.kind, value: saved.recipient.identifier };
+    if (!r) {
+      let policy;
+      try {
+        const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: saved?.proof ?? await ticketForGuest(link, guest), via: "invite" });
+        const text = await conn.node.get(invitePolicyKey(inviteId));
+        policy = text === void 0 ? void 0 : JSON.parse(text);
+      } catch (error) {
+        if (error instanceof NodeError || error instanceof AgentError)
+          throw error;
+        policy = void 0;
+      }
+      r = policy?.mode === "person" ? policy.recipient : void 0;
     }
     let recipient;
-    const r = policy?.mode === "person" ? policy.recipient : void 0;
     if (r?.kind === "email" && typeof r.value === "string") {
       const requirement = emailProofRequirement3(r.value);
       const requirementDigest = await credentialRequirementDigest3(requirement);
@@ -55336,9 +55837,7 @@ async function joinCmd(name2, raw, flags, deps, prog) {
       }
       recipient = { kind: "wallet", identifier: wallet, sig: flags["wallet-sig"] };
     }
-    const joined = await session.rooms.join(link, recipient ? { recipient } : {});
-    emit2(deps, { joined: true, room: safeId(joined.room), name: safeText2(joined.name).slice(0, 256), already: joined.already, profile: name2 });
-    return 0;
+    return enter(recipient);
   }, prog, { refresh: false });
 }
 var liveStreams = /* @__PURE__ */ new WeakMap();

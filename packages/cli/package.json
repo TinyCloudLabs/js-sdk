@@ -52,7 +52,7 @@
     "sigstore": "4.1.1"
   },
   "devDependencies": {
-    "@tinycloud/courier": "0.17.1",
+    "@tinycloud/courier": "0.17.2",
     "@tinycloud/replica": "0.6.5",
     "@types/node": "^20",
     "siwe": "^3.0.0",
