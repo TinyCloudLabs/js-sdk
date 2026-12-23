@@ -14,17 +14,17 @@ import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import type {Device} from '../mls.js'
 import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, INVITE_OFF_MESSAGE, sealInviteBundle, stubOf} from './bundle.js'
-import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, proofCids, validRoomId, type CapabilityProof} from './capability.js'
+import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, lastLink, proofCids, validRoomId, type CapabilityProof} from './capability.js'
 import {
-  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, ticketForGuest, verifyInvitePolicy,
+  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, linkTicket, ticketForGuest, verifyInvitePolicy,
   type InviteJoin, type InviteLink, type InviteMode, type InvitePolicyV3, type Recipient, type RecipientProof, type RecipientVerifiers,
 } from './invite.js'
 import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from './log.js'
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
 import {REVOCATIONS, revocationKey, revokedSet, signTombstone, verifyTombstone, type Tombstone} from './revocation.js'
 import {
-  advance, commitMembership, createRoom as mlsCreateRoom, externalJoin, joinWelcome, me as meOf, open, restoreUnpublished, seal,
-  verifyRecord, type CommitRecord, type Room,
+  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, joinWelcome, keepPublished, me as meOf, open, restoreUnpublished, seal,
+  spentInvites, verifyRecord, type CommitRecord, type Room,
 } from './room-mls.js'
 
 /** A TinyCloud KV node as the room client uses it. Every write carries the proof that authorizes it. */
@@ -65,6 +65,12 @@ export interface RoomClient{
   seen:Record<string,string[]>
   /** Invite id -> devices that joined with it, as seen in the commit history. */
   invited:Record<string,string[]>
+  /** One-person invite id -> the ticket its link held and when that ends, from the proof of the join that used it. */
+  tickets?:Record<string,{cid:string;expiresAt:number}>
+  /** Device -> epoch of its last join through an invite. */
+  joined?:Record<string,number>
+  /** Devices that joined through an invite since the owner of this state last looked. */
+  fresh?:string[]
   /** The room holds a commit by this device that this state never applied: rejoin with resync. */
   behind?:boolean
 }
@@ -92,7 +98,18 @@ async function track(c:RoomClient,r:CommitRecord){
   if(!r.auth.proof)return
   try{c.holders[r.auth.by]=await proofCids(r.auth.proof,c.account,r.auth.at)}catch{/* verified already */}
   for(const id of r.auth.actions.remove??[])delete c.holders[id]
-  if(r.auth.invite){const l=(c.invited[r.auth.invite.policy.inviteId]??=[]);if(!l.includes(r.auth.by))l.push(r.auth.by)}
+  await trackInvite(c,r)
+}
+/** Remember who joined through an invite, and the link's own ticket of a one-person invite, from a record that verified. */
+async function trackInvite(c:RoomClient,r:CommitRecord,fresh=true){
+  const policy=r.auth.invite?.policy
+  if(!policy||!r.auth.proof)return
+  const l=(c.invited[policy.inviteId]??=[]);if(!l.includes(r.auth.by))l.push(r.auth.by)
+  ;(c.joined??={})[r.auth.by]=Math.max(c.joined[r.auth.by]??0,r.epoch)
+  if(fresh&&!c.fresh?.includes(r.auth.by))(c.fresh??=[]).push(r.auth.by)
+  if(policy.mode!=='person'||c.tickets?.[policy.inviteId])return
+  // Without an id, the device that made the link still knows its ticket.
+  ;(c.tickets??={})[policy.inviteId]=await linkTicket(r.auth.proof,policy.inviteDid,policy.issuer)??{cid:'',expiresAt:policy.expiresAt}
 }
 
 /** Load the verified revocation tombstones written for one room, each stored under its own delegation id. */
@@ -186,55 +203,52 @@ async function readMessages(node:RoomNode,c:RoomClient):Promise<Message[]>{
   return out
 }
 
+type HistoryOpts={revoked?:Map<string,number>;recipients?:RecipientVerifiers}
+/** Accept a record of the epoch after `prev` when members at `prev` would: it verifies, and it continues from `prev`. */
+function nextValidator(account:string,room:string,prev:CommitRecord|undefined,opts:HistoryOpts){
+  const verify=recordValidator(account,room,prev?prev.epoch+1:0,opts)
+  return async(raw:string)=>{const r=await verify(raw);if(prev)checkFollows(prev,r);return r}
+}
+/**
+ * The winning record of every epoch, from the first one on, up to the first epoch without one (or `until`). Each slot is
+ * judged against the winner before it, and a slot that does not continue from it is skipped, just as members skip it.
+ */
+async function*history(node:RoomNode,account:string,room:string,opts:HistoryOpts={},until=Number.POSITIVE_INFINITY):AsyncGenerator<CommitRecord>{
+  let prev:CommitRecord|undefined
+  while((prev?prev.epoch+1:0)<=until){
+    const w=await readWinner(slotStore(node,{root:''}),room,prev?prev.epoch+1:0,nextValidator(account,room,prev,opts))
+    if(!w)return
+    yield prev=w.value
+  }
+}
 /**
  * Find the latest epoch with a winning record, for a device that is not a member yet. The record counts only when
- * every epoch before it has a winning record too and each continues from the one before (time, spent invites),
- * so a record written far ahead of the room's real history is not taken for its end.
+ * every epoch before it has a winning record too and each continues from the one before (time, spent and turned off
+ * invites), so a record written far ahead of the room's real history is not taken for its end.
  */
-export async function latestRecord(node:RoomNode,account:string,room:string,opts:{revoked?:Map<string,number>;recipients?:RecipientVerifiers}={}):Promise<CommitRecord>{
-  const epochs=new Set<number>()
-  for(const key of await node.list(commitsPrefix(room))){
-    const e=Number(key.slice(commitsPrefix(room).length).split('/',1)[0])
-    if(Number.isSafeInteger(e)&&e>=0)epochs.add(e)
-  }
-  const winners=new Map<number,CommitRecord>()
-  const winner=async(e:number)=>{
-    if(!winners.has(e)){
-      const w=await readWinner(slotStore(node,{root:''}),room,e,recordValidator(account,room,e,opts))
-      if(w)winners.set(e,w.value)
-    }
-    return winners.get(e)
-  }
-  const continues=(prev:CommitRecord,next:CommitRecord)=>{
-    if(next.auth.at<prev.auth.at)return false
-    const used=next.auth.invite?.policy.mode==='person'?next.auth.invite.policy.inviteId:undefined
-    const expect=used!==undefined&&!prev.auth.spent.includes(used)?[...prev.auth.spent,used]:prev.auth.spent
-    const off=new Set([...prev.auth.off,...(next.auth.actions.off??[])])
-    if(JSON.stringify([...next.auth.off].sort())!==JSON.stringify([...off].sort()))return false
-    if(next.auth.invite&&prev.auth.off.includes(next.auth.invite.policy.inviteId))return false
-    return JSON.stringify([...next.auth.spent].sort())===JSON.stringify([...expect].sort())||(used!==undefined&&prev.auth.spent.includes(used)&&JSON.stringify([...next.auth.spent].sort())===JSON.stringify([...prev.auth.spent].sort()))
-  }
-  for(const e of [...epochs].sort((a,b)=>b-a)){
-    const top=await winner(e)
-    if(!top)continue
-    let ok=true
-    for(let i=e;i>0&&ok;i--){
-      const here=await winner(i),before=await winner(i-1)
-      ok=!!here&&!!before&&continues(before,here)
-    }
-    if(ok)return top
-  }
-  return fail(`Room ${room} was not found on this node.`)
+export async function latestRecord(node:RoomNode,account:string,room:string,opts:HistoryOpts={}):Promise<CommitRecord>{
+  let last:CommitRecord|undefined
+  for await(const r of history(node,account,room,opts))last=r
+  return last??fail(`Room ${room} was not found on this node.`)
 }
 
 // ---------- commits with retry ----------
-type SyncOpts={recipients?:RecipientVerifiers}
-async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room:Room;record:CommitRecord}>,opts:SyncOpts={}){
+type SyncOpts={
+  recipients?:RecipientVerifiers
+  /** Gets the messages that were read on the way. */
+  received?:(m:Message[])=>void
+}
+async function catchUp(node:RoomNode,c:RoomClient,opts:SyncOpts){const got=await sync(node,c,opts);if(got.length)opts.received?.(got)}
+/** `make` runs on the current state, again for every attempt; when it makes nothing there is nothing left to commit. */
+async function commitWithRetry<T extends {room:Room;record:CommitRecord}|undefined>(node:RoomNode,c:RoomClient,make:()=>Promise<T>,opts:SyncOpts={}):Promise<T extends undefined?undefined:CommitRecord>{
+  type Out=T extends undefined?undefined:CommitRecord
   for(let attempt=0;attempt<MAX_RETRIES;attempt++){
-    await sync(node,c,opts)
+    await catchUp(node,c,opts)
     if(c.behind)fail('This device has to rejoin the room first.')
     const before=c.state
-    const {room,record}=await make()
+    const made=await make()
+    if(!made)return undefined as Out
+    const {room,record}=made
     const raw=JSON.stringify(record)
     let res:Awaited<ReturnType<typeof publish>>
     // A slot counts as won by another writer only when its record applies to the state this commit was made from,
@@ -248,7 +262,7 @@ async function commitWithRetry(node:RoomNode,c:RoomClient,make:()=>Promise<{room
     }
     try{res=await publish(slotStore(node,c.proof),c.room,record.epoch,raw,applies)}
     catch(e){restoreUnpublished(before);c.state=before;throw e}
-    if(res.won){c.state=room;await track(c,record);return record}
+    if(res.won){keepPublished(before,room);c.state=room;await track(c,record);return record as Out}
     restoreUnpublished(before)
     c.state=before
   }
@@ -271,12 +285,12 @@ export async function joinAsDevice(node:RoomNode,device:Device,args:{account:str
   const revoked=await loadRevocations(node,account,args.room)
   return joinExternal(node,device,{account,room:args.room,...(args.metaKey?{metaKey:args.metaKey}:{}),...(args.recipients?{recipients:args.recipients}:{}),proof:args.proof,revoked,...(args.postAs?{postAs:args.postAs}:{}),...(args.resync?{resync:true}:{})})
 }
-async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:string;metaKey?:Uint8Array;proof:CapabilityProof;postAs?:CapabilityProof;invite?:InviteJoin;revoked:Map<string,number>;recipients?:RecipientVerifiers;resync?:boolean}):Promise<RoomClient>{
+async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:string;metaKey?:Uint8Array;proof:CapabilityProof;auth?:CapabilityProof;postAs?:CapabilityProof;invite?:InviteJoin;revoked:Map<string,number>;recipients?:RecipientVerifiers;resync?:boolean}):Promise<RoomClient>{
   const verify={revoked:a.revoked,...(a.recipients?{recipients:a.recipients}:{})}
   for(let attempt=0;attempt<MAX_RETRIES;attempt++){
     const from=await latestRecord(node,a.account,a.room,verify)
     const {room,record}=await externalJoin(device,{account:a.account,room:a.room,from,proof:a.proof,...(a.invite?{invite:a.invite}:{}),verify,...(a.resync?{resync:true}:{})})
-    const res=await publish(slotStore(node,a.proof),a.room,record.epoch,JSON.stringify(record),recordValidator(a.account,a.room,record.epoch,verify))
+    const res=await publish(slotStore(node,a.auth??a.proof),a.room,record.epoch,JSON.stringify(record),nextValidator(a.account,a.room,from,verify))
     if(!res.won)continue
     const c:RoomClient={account:a.account,room:a.room,...(a.metaKey?{metaKey:a.metaKey}:{}),state:room,proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),revoked:a.revoked,holders:{},seen:{},invited:{}}
     await track(c,record)
@@ -361,18 +375,78 @@ export async function listInvites(node:RoomNode,c:RoomClient):Promise<InviteEntr
  * Turn an invite off. Nobody new can join with it: the room records it, its status says so and the sealed invite its
  * link opens is deleted. With the ticket's id the node also stops accepting the ticket, whether or not anyone joined;
  * guests who hold a ticket of their own keep their access. Safe to run again after a failure.
+ * With `unused`, an invite that someone used in the meantime is left as it is. Returns whether the invite is off.
  */
-export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticketCid?:string,opts:SyncOpts={}){
+export async function inviteOff(node:RoomNode,c:RoomClient,inviteId:string,ticketCid?:string,opts:SyncOpts&{unused?:boolean}={}):Promise<boolean>{
   // First the room's own record: from this epoch on every member refuses a join under this invite, whenever it
   // reads the node. Members who joined earlier stay; they hold their own access.
-  await sync(node,c,opts)
-  if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,()=>commitMembership(c.state,{off:[inviteId],proof:c.proof}),opts)
+  const used=()=>!!opts.unused&&spentInvites(c.state).includes(inviteId)
+  await catchUp(node,c,opts)
+  if(!c.state.off.includes(inviteId))await commitWithRetry(node,c,async()=>used()||c.state.off.includes(inviteId)?undefined:commitMembership(c.state,{off:[inviteId],proof:c.proof}),opts)
+  if(used())return false
   await writeOff(node,c,inviteId)
   // A failed delete does not keep the ticket alive; it is reported once the rest is done.
   const failed=await node.del(inviteBundleKey(inviteId),c.proof).then(()=>undefined,(error:unknown)=>({error}))
   if(ticketCid)await revokeTicket(node,c,ticketCid)
   await sweepInvites(node,c)
   if(failed)throw failed.error
+  return true
+}
+/** The invite with this id, when it is one of this room's and verifies. */
+export async function invitePolicy(node:RoomNode,c:RoomClient,inviteId:string):Promise<InvitePolicyV3|undefined>{
+  const raw=await node.get(invitePolicyKey(inviteId))
+  try{
+    const policy=await verifyInvitePolicy(JSON.parse(raw??'null'),{account:c.account,room:c.room,revoked:c.revoked})
+    return policy.inviteId===inviteId?policy:undefined
+  }catch{return undefined}
+}
+/** Delete the sealed invite a link opens. The invite itself stays as it is, and so does the access of whoever used it. */
+export async function closeLink(node:RoomNode,c:RoomClient,inviteId:string){
+  await node.del(inviteBundleKey(inviteId),c.proof)
+}
+/**
+ * Look up in the room's history who used the one-person invites `ids`, for a device that did not see those joins or saved
+ * its state before it kept their tickets. A device that joined more than once counts as one that joined again. An invite
+ * the history does not name has no ticket to end. Fails when the history cannot be read up to this device's epoch.
+ */
+export async function learnInvites(node:RoomNode,c:RoomClient,ids:string[],opts:SyncOpts={}){
+  const missing=ids.filter(id=>!c.tickets?.[id])
+  if(!missing.length)return false
+  let last=-1
+  const joins:Record<string,number>={}, found=new Set<string>()
+  for await(const r of history(node,c.account,c.room,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})},c.state.epoch)){
+    last=r.epoch
+    if(!r.auth.invite)continue
+    joins[r.auth.by]=(joins[r.auth.by]??0)+1
+    if(missing.includes(r.auth.invite.policy.inviteId)){await trackInvite(c,r,false);found.add(r.auth.by)}
+  }
+  if(last<c.state.epoch)fail('The history of this room could not be read.')
+  for(const d of found)if(joins[d]!>1&&!c.fresh?.includes(d))(c.fresh??=[]).push(d)
+  for(const id of missing)(c.tickets??={})[id]??={cid:'',expiresAt:0}
+  return true
+}
+/** The devices that are in the room at `epoch` and last came in with the account's own approval, without an invite. Fails like `learnInvites`. */
+export async function ownDevices(node:RoomNode,c:RoomClient,epoch:number,opts:SyncOpts={}):Promise<Set<string>>{
+  const own=new Set<string>()
+  let last=-1
+  for await(const r of history(node,c.account,c.room,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})},epoch)){
+    last=r.epoch
+    if(r.kind!=='member'&&!r.auth.invite)own.add(r.auth.by);else if(r.kind==='external')own.delete(r.auth.by)
+    for(const d of [...(r.auth.actions.add??[]),...(r.auth.actions.remove??[])])own.delete(d)
+  }
+  if(last<epoch)fail('The history of this room could not be read.')
+  return own
+}
+/** Unused one-person invites that are bound to one of `devices` and can still be used, or were not turned off completely. */
+export async function invitesFor(node:RoomNode,c:RoomClient,devices:string[],now=Date.now()):Promise<string[]>{
+  if(!devices.length)return []
+  const out:string[]=[]
+  for(const {policy:p,off} of await listInvites(node,c)){
+    if(p.mode!=='person'||p.recipient?.kind!=='did'||!devices.includes(p.recipient.value)||spentInvites(c.state).includes(p.inviteId)||p.expiresAt+CLOCK_SKEW_MS<now)continue
+    if(off&&c.state.off.includes(p.inviteId)&&await node.get(inviteBundleKey(p.inviteId))===undefined)continue
+    out.push(p.inviteId)
+  }
+  return out
 }
 /** The node stops accepting an invite ticket. A refusal from the node is an error, never read as done. */
 export async function revokeTicket(node:RoomNode,c:RoomClient,ticketCid:string){
@@ -380,14 +454,15 @@ export async function revokeTicket(node:RoomNode,c:RoomClient,ticketCid:string){
 }
 /**
  * Join from an invite (`resolveInviteLink`) with an External Commit; nobody else needs to be online.
- * For a person invite, pass the recipient proof (stored email credential or wallet signature).
+ * For a person invite, pass the recipient proof (stored email credential or wallet signature). A device that comes back
+ * and holds a ticket of its own by now passes it as `auth`: its writes go under that, since the invite's may have ended.
  */
-export async function joinByLink(node:RoomNode,device:Device,link:InviteLink,args:{recipient?:RecipientProof;recipients?:RecipientVerifiers;resync?:boolean}={}):Promise<RoomClient>{
+export async function joinByLink(node:RoomNode,device:Device,link:InviteLink,args:{recipient?:RecipientProof;recipients?:RecipientVerifiers;resync?:boolean;auth?:CapabilityProof}={}):Promise<RoomClient>{
   const revoked=await loadRevocations(node,link.account,link.room)
   const policy=await policyOf(node,link,revoked)
   const ticket=await ticketForGuest(link,device.id)
   const joinInfo:InviteJoin={policy,...(args.recipient?{recipient:args.recipient}:{})}
-  return joinExternal(node,device,{account:link.account,room:link.room,metaKey:link.metaKey,proof:ticket,invite:joinInfo,revoked,...(args.recipients?{recipients:args.recipients}:{}),...(args.resync?{resync:true}:{})})
+  return joinExternal(node,device,{account:link.account,room:link.room,metaKey:link.metaKey,proof:ticket,...(args.auth?{auth:args.auth}:{}),invite:joinInfo,revoked,...(args.recipients?{recipients:args.recipients}:{}),...(args.resync?{resync:true}:{})})
 }
 
 // ---------- online admit fallback ----------
@@ -457,9 +532,8 @@ export async function joinAdded(node:RoomNode,device:Device,record:CommitRecord,
  * device never reuses a sending key after a restart. When a membership change lands at the same moment, the
  * message is sealed again for the new members; readers drop the copy by the id inside the body.
  */
-export async function send(node:RoomNode,c:RoomClient,body:string,opts:{persist?:()=>Promise<void>;recipients?:RecipientVerifiers;received?:(m:Message[])=>void}={}):Promise<string>{
-  const catchUp=async()=>{const got=await sync(node,c,opts);if(got.length)opts.received?.(got)}
-  await catchUp()
+export async function send(node:RoomNode,c:RoomClient,body:string,opts:SyncOpts&{persist?:()=>Promise<void>}={}):Promise<string>{
+  await catchUp(node,c,opts)
   for(let attempt=0;;attempt++){
     if(c.behind)fail('This device has to rejoin the room first.')
     if(c.state.members.length===0)fail('This device is no longer in the room.')
@@ -474,7 +548,7 @@ export async function send(node:RoomNode,c:RoomClient,body:string,opts:{persist?
     while(await node.create(key,packet,c.proof)==='exists')key=messageKey(c.room,meOf(c.state),epoch,++seq)
     sent.push(key)
     if(attempt>=MAX_RETRIES||await node.get(slotKey(c.room,epoch+1,0))===undefined)return key
-    await catchUp()
+    await catchUp(node,c,opts)
     if(c.state.epoch===epoch)return key
   }
 }
@@ -496,22 +570,30 @@ export async function saveDetails(node:RoomNode,c:RoomClient,d:Pick<RoomDetails,
 }
 
 // ---------- revocation ----------
-/** Rebuild device -> delegation CIDs from the room's commit history (each device's latest proof). */
-async function historyHolders(node:RoomNode,c:RoomClient){
+/** Rebuild device -> delegation CIDs from the room's commit history (each device's latest proof). Returns every device that ever used `cid`. */
+async function historyHolders(node:RoomNode,c:RoomClient,cid:string):Promise<string[]>{
+  const ever=new Set<string>()
   const holders:Record<string,string[]>={}
+  const revoked=new Map([...c.revoked].filter(([id])=>id!==cid))
+  let prev:CommitRecord|undefined
   for(let e=0;e<=c.state.epoch;e++){
-    const w=await readWinner(slotStore(node,{root:''}),c.room,e,recordValidator(c.account,c.room,e,{})).catch(()=>undefined)
+    const read=(validate:(raw:string)=>Promise<CommitRecord>)=>readWinner(slotStore(node,{root:''}),c.room,e,validate).catch(()=>undefined)
+    // The winner is the record that continues the room, as members read it. Where that cannot be told, one that verifies on its own counts.
+    const w=(e===(prev?prev.epoch+1:0)?await read(nextValidator(c.account,c.room,prev,{revoked})):undefined)??await read(recordValidator(c.account,c.room,e,{}))
     if(!w)continue
-    const r=w.value
-    if(r.auth.proof)try{holders[r.auth.by]=await proofCids(r.auth.proof,c.account,r.auth.at)}catch{/* skip */}
+    const r=prev=w.value
+    if(r.auth.proof)try{holders[r.auth.by]=await proofCids(r.auth.proof,c.account,r.auth.at);if(holders[r.auth.by]!.includes(cid))ever.add(r.auth.by)}catch{/* skip */}
     for(const id of r.auth.actions.remove??[])delete holders[id]
   }
   c.holders={...holders,...c.holders}
+  return [...ever]
 }
 
 /**
  * Revoke a delegation in two layers: the node stops accepting it at once (revokeDelegation), a signed
- * tombstone lets every member reject it offline, and devices that hold it are removed from the MLS group.
+ * tombstone lets every member reject it offline, and devices that hold it are removed from the MLS group. Unused
+ * invites bound to those devices are turned off too; `open` names the ones that could not be, and running this again
+ * tries them again.
  */
 export async function revoke(node:RoomNode,c:RoomClient,device:Device,cid:string,opts:{at?:number}={}){
   await sync(node,c)
@@ -519,10 +601,12 @@ export async function revoke(node:RoomNode,c:RoomClient,device:Device,cid:string
   const t=signTombstone(deviceSeed(device),{account:c.account,room:c.room,cid,proof:c.proof,...(opts.at?{at:opts.at}:{})})
   await node.create(revocationKey(cid),JSON.stringify(t),c.proof)
   c.revoked.set(cid,t.at)
-  await historyHolders(node,c)
+  const ever=await historyHolders(node,c,cid)
   const affected=Object.entries(c.holders).filter(([id,cids])=>id!==device.id&&cids.includes(cid)).map(([id])=>id).filter(id=>c.state.members.includes(id))
   const record=affected.length?await remove(node,c,affected):undefined
-  return {tombstone:t,removed:affected,...(record?{record}:{})}
+  const ended:string[]=[], open:string[]=[]
+  for(const id of await invitesFor(node,c,[...new Set([...ever,...affected])].filter(id=>id!==device.id)))try{if(await inviteOff(node,c,id,undefined,{unused:true}))ended.push(id)}catch{open.push(id)}
+  return {tombstone:t,removed:affected,ended,open,...(record?{record}:{})}
 }
 
 export {didKeyOf}
