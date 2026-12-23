@@ -6,6 +6,7 @@ export const MCP_TOOLSETS = [
   "knowledge",
   "secrets",
   "apps",
+  "feed",
   "share",
 ] as const;
 

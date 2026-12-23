@@ -118,14 +118,14 @@ test("every tool binding has concise description <= 220 chars and non-empty tool
   }
 });
 
-test("hosted /mcp tools/list omits outputSchema, stays under 3,500 rough tokens, and has strict flat schemas", async () => {
+test("hosted /mcp tools/list omits outputSchema, stays under 6,000 rough tokens, and has strict flat schemas", async () => {
   const { connect } = await startTestHosted();
   const client = await connect("/mcp");
   const listed = await client.listTools();
   const wireBytes = Buffer.byteLength(JSON.stringify(listed), "utf8");
   const roughTokens = Math.ceil(wireBytes / 4);
 
-  expect(roughTokens).toBeLessThan(5000);
+  expect(roughTokens).toBeLessThan(6000);
   expect(listed.tools.map((t) => t.name)).toContain("connect_account");
   expect(listed.tools.map((t) => t.name)).toContain("get_apps_context");
   expect(listed.tools.map((t) => t.name)).toContain("publish_share");
@@ -163,7 +163,7 @@ test("connected tenant hides connect_account from tools/list and instructions, w
   const listed = await client.listTools();
   const names = listed.tools.map((t) => t.name);
   expect(names).not.toContain("connect_account");
-  expect(names).toHaveLength(20);
+  expect(names).toHaveLength(24);
 
   const instructions = client.getInstructions() ?? "";
   expect(instructions).not.toContain("connect_account");
@@ -200,6 +200,13 @@ test("HTTP query narrowing (?read_only=true and ?toolsets=...) filters tools, sy
   ]);
   expect(kvClient.getInstructions() ?? "").not.toContain("get_apps_context");
   expect(kvClient.getInstructions() ?? "").toContain("read_page");
+
+  const feedClient = await connect("/mcp?toolsets=feed");
+  expect((await feedClient.listTools()).tools.map((t) => t.name)).toEqual([
+    "publish_feed_card", "list_feed_responses", "record_feed_handling", "reply_feed_card",
+  ]);
+  const feedRoClient = await connect("/mcp?toolsets=feed&read_only=true");
+  expect((await feedRoClient.listTools()).tools.map((t) => t.name)).toEqual(["list_feed_responses"]);
 
   const badToolset = await app.fetch(new Request("https://mcp.test/mcp?toolsets=bogus", {
     method: "POST",

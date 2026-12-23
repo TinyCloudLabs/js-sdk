@@ -23,6 +23,10 @@ The following facts are generated from `@tinycloud/operations/operations.json`:
 - `request_read_scope` -> `tinycloud.auth.read_scope@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `tinycloud.auth.request` -> `tinycloud.auth.request@1`; surfaces: none; effects: local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
 - `get_auth_status` -> `tinycloud.auth.status@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
+- `record_feed_handling` -> `tinycloud.feed.handling@1`; surfaces: local, hosted; effects: write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `publish_feed_card` -> `tinycloud.feed.publish@1`; surfaces: local, hosted; effects: write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `reply_feed_card` -> `tinycloud.feed.reply@1`; surfaces: local, hosted; effects: write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
+- `list_feed_responses` -> `tinycloud.feed.responses@1`; surfaces: local, hosted; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `list_knowledge` -> `tinycloud.knowledge.list@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `read_knowledge` -> `tinycloud.knowledge.read@1`; surfaces: local, hosted, public; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `delete_kv` -> `tinycloud.kv.delete@1`; surfaces: local, hosted; effects: destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.

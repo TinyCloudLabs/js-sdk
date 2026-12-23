@@ -52,7 +52,7 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
     await client.connect(transport);
     const listed = await client.listTools();
     // Tuple order: name, readOnlyHint, destructiveHint, idempotentHint, openWorldHint.
-    // Local/stdio exposes 16 consolidated verb_noun tools; hosted /mcp adds personal apps.
+    // Local/stdio exposes 23 consolidated verb_noun tools; hosted /mcp adds personal apps.
     expect(listed.tools.map(({ name, annotations }) => [
       name, annotations?.readOnlyHint, annotations?.destructiveHint,
       annotations?.idempotentHint, annotations?.openWorldHint,
@@ -77,6 +77,11 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
       ["publish_share", false, false, false, true],
       ["open_share", true, false, true, true],
       ["manage_shares", false, true, false, true],
+      ["publish_feed_card", false, false, true, true],
+      ["list_feed_responses", true, false, true, true],
+      ["record_feed_handling", false, false, true, true],
+      // Every call without an issuanceId adds another reply.
+      ["reply_feed_card", false, false, false, true],
     ]);
 
     const status = await client.callTool({ name: "get_auth_status", arguments: { include: ["profile"] } });

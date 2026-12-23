@@ -38,6 +38,7 @@ test("hosted read cap preserves the exact boundary and reports canonical narrowi
     ["tinycloud.sql.query", true, "SQL_RESULT_LIMIT_EXCEEDED"],
     ["tinycloud.apps.context", false, "KV_RESPONSE_TOO_LARGE"],
     ["tinycloud.apps.query", false, "SQL_RESULT_LIMIT_EXCEEDED"],
+    ["tinycloud.feed.responses", true, "SQL_RESULT_LIMIT_EXCEEDED"],
   ] as const) {
     const envelope = {
       status: "ok" as const, operation: { operationId, operationVersion: 1 }, context: {}, output: { value: "" },
@@ -51,6 +52,9 @@ test("hosted read cap preserves the exact boundary and reports canonical narrowi
       status: "error", operation: envelope.operation, context: {},
       error: { code, retryable: false },
     });
+    if (operationId === "tinycloud.feed.responses") {
+      expect(capped.structuredContent).toMatchObject({ error: { message: "The result exceeds 100,000 characters. Use a smaller limit." } });
+    }
     expect(capped.structuredContent.output).toBeUndefined();
     expect(JSON.parse(capped.content[0].text.split("\n").slice(1).join("\n"))).toEqual(capped.structuredContent);
     expect(toMcpToolResult(envelope).structuredContent).toEqual(envelope);

@@ -2,6 +2,7 @@ import type { OperationDefinition, OperationId } from "./contract.js";
 import { appsOperationDefinitions } from "./operations/apps.js";
 import { authOperationDefinitions } from "./operations/auth.js";
 import { explorationOperationDefinitions } from "./operations/exploration.js";
+import { feedOperationDefinitions } from "./operations/feed.js";
 import { knowledgeOperationDefinitions } from "./operations/knowledge.js";
 import { readOperationDefinitions } from "./operations/read.js";
 import { readScopeOperationDefinitions } from "./operations/read-scope.js";
@@ -36,6 +37,7 @@ function registeredOperationDefinitions(): readonly OperationDefinition<any, any
     ...readScopeOperationDefinitions,
     ...readOperationDefinitions,
     ...explorationOperationDefinitions,
+    ...feedOperationDefinitions,
     ...shareEmailOperationDefinitions,
     ...shareOperationDefinitions,
     ...appsOperationDefinitions,
