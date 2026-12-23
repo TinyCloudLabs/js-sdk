@@ -74,6 +74,9 @@ test("official v2 client enforces operation schemas and owner opt-in over stdio"
       ["get_secret", false, false, true, true],
       ["check_secrets_status", true, false, true, true],
       ["share_email", false, false, false, true],
+      ["publish_share", false, false, false, true],
+      ["open_share", true, false, true, true],
+      ["manage_shares", false, true, false, true],
     ]);
 
     const status = await client.callTool({ name: "get_auth_status", arguments: { include: ["profile"] } });

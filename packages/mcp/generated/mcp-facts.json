@@ -399,6 +399,64 @@
       "sensitiveOutput": false
     },
     {
+      "name": "manage_shares",
+      "surfaces": [
+        "local",
+        "hosted"
+      ],
+      "operationId": "tinycloud.share.manage",
+      "operationVersion": 1,
+      "effects": [
+        "write",
+        "destructive",
+        "external"
+      ],
+      "postures": [
+        "delegate-session",
+        "owner-openkey",
+        "local-owner-key"
+      ],
+      "sensitiveOutput": false
+    },
+    {
+      "name": "open_share",
+      "surfaces": [
+        "local",
+        "hosted"
+      ],
+      "operationId": "tinycloud.share.open",
+      "operationVersion": 1,
+      "effects": [
+        "read",
+        "external"
+      ],
+      "postures": [
+        "delegate-session",
+        "owner-openkey",
+        "local-owner-key"
+      ],
+      "sensitiveOutput": true
+    },
+    {
+      "name": "publish_share",
+      "surfaces": [
+        "local",
+        "hosted"
+      ],
+      "operationId": "tinycloud.share.publish",
+      "operationVersion": 1,
+      "effects": [
+        "write",
+        "external"
+      ],
+      "postures": [
+        "delegate-session",
+        "owner-openkey",
+        "local-owner-key"
+      ],
+      "sensitiveOutput": false
+    },
+    {
       "name": "share_email",
       "surfaces": [
         "local"

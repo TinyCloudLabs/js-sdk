@@ -91,6 +91,9 @@ process.stdout.write(JSON.stringify(tools));
     { name: "get_secret", title: "Get Secret" },
     { name: "check_secrets_status", title: "Check Secrets Status" },
     { name: "share_email", title: "Share via Email" },
+    { name: "publish_share", title: "Publish Share" },
+    { name: "open_share", title: "Open Shared Artifact" },
+    { name: "manage_shares", title: "Manage Shares" },
   ];
   for (const format of ["esm", "cjs"] as const) {
     const result = Bun.spawnSync([

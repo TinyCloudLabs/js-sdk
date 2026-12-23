@@ -2,6 +2,7 @@
 // The operations tsup alias imports this without loading SDK-core's full CJS entrypoint.
 export { canonicalizeRecapCaveats, isCapabilitySubset } from "./capabilities.js";
 export { parseSignedCompactUcanAttenuation, revokePolicyRootV3 } from "./policy/unified.js";
+export { parseSignedSiweCacao } from "./delegations/cacao.js";
 export { parseSpaceUri } from "./spaces/index.js";
 export { registryOwnerKeyV2 } from "./registry-verdict.js";
 export { verifyRegistryCacheEntry } from "./registry-cache.js";
