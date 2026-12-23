@@ -199,16 +199,16 @@
     },
     "packages/cli": {
       "name": "@tinycloud/cli",
-      "version": "1.29.4",
+      "version": "1.29.5",
       "bin": {
         "tc": "./bin/tinycloud",
         "tinycloud": "./bin/tinycloud",
       },
       "dependencies": {
-        "@tinycloud/node-sdk": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
         "@tinycloud/node-sdk-wasm": "2.0.0",
-        "@tinycloud/operations": "0.15.2",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/operations": "0.15.3",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/sdk-services": "3.37.0",
         "@tinycloud/share-envelope": "1.8.0",
         "@tinycloud/share-sdk": "1.9.0",
@@ -220,7 +220,7 @@
         "sigstore": "4.1.1",
       },
       "devDependencies": {
-        "@tinycloud/courier": "0.17.0",
+        "@tinycloud/courier": "0.17.1",
         "@tinycloud/replica": "0.6.5",
         "@types/node": "^20",
         "siwe": "^3.0.0",
@@ -230,7 +230,7 @@
     },
     "packages/courier": {
       "name": "@tinycloud/courier",
-      "version": "0.17.0",
+      "version": "0.17.1",
       "bin": {
         "courier": "./dist/cli.js",
       },
@@ -238,8 +238,8 @@
         "@noble/curves": "2.4.0",
         "@noble/hashes": "1.8.0",
         "@scure/base": "2.0.0",
-        "@tinycloud/node-sdk": "3.37.0",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/share-envelope": "1.8.0",
         "@tinycloud/share-sdk": "1.9.0",
         "ts-mls": "2.0.0",
@@ -253,7 +253,7 @@
     },
     "packages/mcp": {
       "name": "@tinycloud/mcp",
-      "version": "0.16.3",
+      "version": "0.16.4",
       "bin": {
         "tinycloud-mcp": "./bin/tinycloud-mcp",
         "tinycloud-mcp-http": "./bin/tinycloud-mcp-http",
@@ -261,10 +261,10 @@
       "dependencies": {
         "@modelcontextprotocol/node": "2.0.0-beta.5",
         "@modelcontextprotocol/server": "2.0.0-beta.5",
-        "@tinycloud/node-sdk": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
         "@tinycloud/node-sdk-wasm": "2.0.0",
-        "@tinycloud/operations": "0.15.2",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/operations": "0.15.3",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/share-envelope": "1.8.0",
         "jose": "6.2.4",
         "undici": "7.21.0",
@@ -278,13 +278,13 @@
     },
     "packages/node-sdk": {
       "name": "@tinycloud/node-sdk",
-      "version": "3.37.0",
+      "version": "3.37.1",
       "dependencies": {
         "@noble/curves": "^1.9.7",
         "@noble/hashes": "1.8.0",
         "@tinycloud/node-sdk-wasm": "2.0.0",
         "@tinycloud/replica": "0.6.5",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/sdk-services": "3.37.0",
         "@tinycloud/share-envelope": "1.8.0",
         "@tinycloud/share-sdk": "1.9.0",
@@ -298,10 +298,10 @@
     },
     "packages/operations": {
       "name": "@tinycloud/operations",
-      "version": "0.15.2",
+      "version": "0.15.3",
       "dependencies": {
-        "@tinycloud/node-sdk": "3.37.0",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/sdk-services": "3.37.0",
         "@tinycloud/share-envelope": "1.8.0",
         "@tinycloud/share-sdk": "1.9.0",
@@ -335,7 +335,7 @@
     },
     "packages/sdk-core": {
       "name": "@tinycloud/sdk-core",
-      "version": "3.37.0",
+      "version": "3.37.1",
       "dependencies": {
         "@multiformats/multiaddr": "^13.0.1",
         "@multiformats/multiaddr-to-uri": "^12.0.0",
@@ -412,8 +412,8 @@
       "name": "@tinycloud/server",
       "version": "2.6.0-beta.19",
       "dependencies": {
-        "@tinycloud/node-sdk": "3.37.0",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
+        "@tinycloud/sdk-core": "3.37.1",
         "viem": "^2.21.53",
       },
       "devDependencies": {
@@ -461,7 +461,7 @@
       "version": "0.2.22-beta.19",
       "dependencies": {
         "@platformatic/vfs": "^0.4.0",
-        "@tinycloud/node-sdk": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
       },
       "devDependencies": {
         "@types/node": "^20",
@@ -471,14 +471,14 @@
     },
     "packages/web-sdk": {
       "name": "@tinycloud/web-sdk",
-      "version": "3.37.0",
+      "version": "3.37.1",
       "dependencies": {
         "@multiformats/multiaddr": "^13.0.1",
         "@multiformats/multiaddr-to-uri": "^12.0.0",
         "@noble/curves": "^1.9.7",
-        "@tinycloud/node-sdk": "3.37.0",
+        "@tinycloud/node-sdk": "3.37.1",
         "@tinycloud/replica": "0.6.5",
-        "@tinycloud/sdk-core": "3.37.0",
+        "@tinycloud/sdk-core": "3.37.1",
         "@tinycloud/share-envelope": "1.8.0",
         "@tinycloud/share-sdk": "1.9.0",
         "@tinycloud/web-sdk-wasm": "2.0.1",

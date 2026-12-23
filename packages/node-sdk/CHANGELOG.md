@@ -1,5 +1,12 @@
 # @tinycloudlabs/node-sdk
 
+## 3.37.1
+
+### Patch Changes
+
+- Updated dependencies [016ead3]
+  - @tinycloud/sdk-core@3.37.1
+
 ## 3.37.0
 
 ### Patch Changes
