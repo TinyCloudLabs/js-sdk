@@ -43,6 +43,7 @@ import {
   KVChangesResponse,
   KVDeleteOptions,
   KVHeadOptions,
+  KVBatchHeadOptions,
   KVCreateSignedReadUrlOptions,
   KVResponse,
   KVListResponse,
@@ -193,7 +194,7 @@ export interface IPrefixedKVService {
 
   batchHead(
     keys: string[],
-    options?: Omit<KVHeadOptions, 'prefix'>
+    options?: Omit<KVBatchHeadOptions, 'prefix'>
   ): Promise<Result<KVBatchReadResponse<void>>>;
 
   /**
@@ -266,7 +267,7 @@ interface IKVServiceLike {
 
   batchHead(
     keys: string[],
-    options?: KVHeadOptions
+    options?: KVBatchHeadOptions
   ): Promise<Result<KVBatchReadResponse<void>>>;
 
   createSignedReadUrl(
@@ -473,7 +474,7 @@ export class PrefixedKVService implements IPrefixedKVService {
 
   async batchHead(
     keys: string[],
-    options?: Omit<KVHeadOptions, 'prefix'>
+    options?: Omit<KVBatchHeadOptions, 'prefix'>
   ): Promise<Result<KVBatchReadResponse<void>>> {
     const response = await this._kv.batchHead(
       keys.map((key) => this.getFullKey(key)),

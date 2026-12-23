@@ -1,6 +1,6 @@
 import { defer } from './defer.js';
 import type { TinyCloudNode } from '@tinycloud/node-sdk';
-import { CourierError, unwrap, isNotFoundError, isPreconditionError, isTransientError, type ResultLike } from './errors.js';
+import { CourierError, unwrap, isInvocationTimeRefusal, isNotFoundError, isPreconditionError, isTransientError, type ResultLike } from './errors.js';
 import { canonicalJson } from './canonical.js';
 
 /** `DelegatedAccess.path` reflects only the first grant entry — always pass full keys (TC-708). */
@@ -254,6 +254,168 @@ export async function listAll(kv: KV, prefix: string): Promise<string[]> {
   const r = (await readRetry(() => kv.list({ prefix }))) as ResultLike<KVListResponse>;
   const data = unwrap(r, `list ${prefix}`);
   return data?.keys ?? [];
+}
+
+interface KVChangeEntry {
+  key: string;
+  deleted: boolean;
+}
+
+interface KVChangesPage {
+  changes: KVChangeEntry[];
+  more: boolean;
+  cursor: string;
+}
+
+type KVWithChanges = KV & {
+  changes?: (options: { prefix: string; cursor?: string; limit?: number }) => Promise<ResultLike<KVChangesPage>>;
+};
+
+export interface PrefixSyncState {
+  cursor?: string;
+  live?: Set<string>;
+  changesUnavailable?: boolean;
+}
+
+export interface PrefixSyncResult {
+  keys: string[];
+  mode: 'changes' | 'list';
+  nextCursor?: string;
+  nextLive?: Set<string>;
+  reset?: boolean;
+  changesUnavailable?: boolean;
+  more?: boolean;
+}
+
+const REVOKED_SYNC_CODES = new Set(['AUTH_DELEGATION_REVOKED', 'AUTH_DELEGATION_ANCESTOR_REVOKED']);
+const FALLBACK_SYNC_CODES = new Set(['AUTH_UNAUTHORIZED', 'INVALID_INPUT', 'KV_NOT_FOUND', 'NOT_IMPLEMENTED']);
+const MAX_CHANGES_PAGES = 100;
+
+function isChangesResetError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; status?: unknown; meta?: { status?: unknown } };
+  return e.code === 'KV_SYNC_RESET_REQUIRED' || e.status === 410 || e.meta?.status === 410;
+}
+
+function isChangesUnavailableError(error: unknown): boolean {
+  if (isInvocationTimeRefusal(error) || !error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; status?: unknown; message?: unknown; meta?: { status?: unknown } };
+  if (typeof e.code === 'string' && REVOKED_SYNC_CODES.has(e.code)) return false;
+  const status = typeof e.status === 'number' ? e.status : typeof e.meta?.status === 'number' ? e.meta.status : undefined;
+  if (status === 400 || status === 404 || status === 405 || status === 501) return true;
+  if (typeof e.code === 'string' && FALLBACK_SYNC_CODES.has(e.code)) return true;
+  return e.code === 'NETWORK_ERROR' && typeof e.message === 'string' && /tinycloud\.kv\/sync/i.test(e.message);
+}
+
+function listFallbackResult(keys: string[], extra: { reset?: boolean; changesUnavailable?: boolean }): PrefixSyncResult {
+  // Preserve `listAll`'s return shape without throwing `new Set(keys)` inside `syncPrefix`
+  // when a caller's KV double/fixture returns a non-iterable `keys` payload.
+  return {
+    keys,
+    mode: 'list',
+    ...(Array.isArray(keys) ? { nextLive: new Set(keys) } : {}),
+    ...extra,
+  };
+}
+
+/**
+ * Incrementally sync a prefix with cursor-based `kv.changes()` (`tinycloud.kv/sync`), falling back to
+ * `listAll(kv, prefix)` when `changes()` is absent, unsupported, lacks `tinycloud.kv/sync`,
+ * or requires a reset (410). Never masks delegation revocation or invocation-time refusals.
+ *
+ * Callers commit `nextCursor` (and `nextLive` when `trackLive` is true) only after applying `keys`.
+ */
+export async function syncPrefix(
+  kv: KV,
+  prefix: string,
+  state: PrefixSyncState | undefined,
+  options: { trackLive?: boolean; limit?: number } = {},
+): Promise<PrefixSyncResult> {
+  const changesFn = (kv as KVWithChanges).changes;
+  if (state?.changesUnavailable || typeof changesFn !== 'function') {
+    const keys = await listAll(kv, prefix);
+    return listFallbackResult(keys, { changesUnavailable: true });
+  }
+
+  let cursor = state?.cursor;
+  const live = options.trackLive && cursor !== undefined && state?.live ? new Set(state.live) : options.trackLive ? new Set<string>() : undefined;
+  const changed = new Set<string>();
+  let more = false;
+
+  for (let page = 0; page < MAX_CHANGES_PAGES; page++) {
+    let r: ResultLike<KVChangesPage>;
+    try {
+      r = await readRetry(() => changesFn.call(kv, {
+        prefix,
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+      }));
+    } catch (error) {
+      if (isChangesResetError(error)) {
+        const keys = await listAll(kv, prefix);
+        return listFallbackResult(keys, { reset: true });
+      }
+      if (isChangesUnavailableError(error)) {
+        const keys = await listAll(kv, prefix);
+        return listFallbackResult(keys, { changesUnavailable: true });
+      }
+      throw error;
+    }
+
+    if (r && typeof r === 'object' && r.ok === false) {
+      if (isChangesResetError(r.error)) {
+        const keys = await listAll(kv, prefix);
+        return listFallbackResult(keys, { reset: true });
+      }
+      if (isChangesUnavailableError(r.error)) {
+        const keys = await listAll(kv, prefix);
+        return listFallbackResult(keys, { changesUnavailable: true });
+      }
+      unwrap(r, `changes ${prefix}`);
+    }
+
+    const data = unwrap(r, `changes ${prefix}`);
+    if (!data || !Array.isArray(data.changes) || typeof data.cursor !== 'string' || typeof data.more !== 'boolean') {
+      const keys = await listAll(kv, prefix);
+      return listFallbackResult(keys, { changesUnavailable: true });
+    }
+
+    const nextCursor = data.cursor;
+    if (data.more && (!nextCursor || nextCursor === cursor)) {
+      const keys = await listAll(kv, prefix);
+      return listFallbackResult(keys, { reset: true });
+    }
+
+    for (const change of data.changes) {
+      if (!change.key.startsWith(prefix)) continue;
+      if (change.deleted) {
+        live?.delete(change.key);
+        changed.delete(change.key);
+      } else {
+        live?.add(change.key);
+        changed.add(change.key);
+      }
+    }
+
+    cursor = nextCursor;
+    more = data.more;
+    if (!more) {
+      break;
+    }
+  }
+
+  if (more && options.trackLive) {
+    const keys = await listAll(kv, prefix);
+    return listFallbackResult(keys, { reset: true });
+  }
+
+  return {
+    keys: live ? [...live] : [...changed],
+    mode: 'changes',
+    nextCursor: cursor,
+    ...(live ? { nextLive: live } : {}),
+    ...(more ? { more: true } : {}),
+  };
 }
 
 /** Delete, retrying transient failures. Not found after a failed attempt means that attempt landed. */

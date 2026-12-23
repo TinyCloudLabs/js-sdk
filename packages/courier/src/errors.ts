@@ -76,9 +76,9 @@ export function isNotFoundError(error: unknown): boolean {
   return fieldOf(error, 'code') === 'KV_NOT_FOUND' || httpStatuses(error).includes(404);
 }
 
-/** Node-side or network failure worth a bounded retry on an idempotent read: any 5xx, or a network or node reachability code. */
+/** Node-side or network failure worth a bounded retry on an idempotent read: any 5xx except 501, or a network or node reachability code. */
 export function isTransientError(error: unknown): boolean {
-  if (httpStatuses(error).some((s) => s >= 500 && s <= 599)) return true;
+  if (httpStatuses(error).some((s) => s >= 500 && s <= 599 && s !== 501)) return true;
   const code = fieldOf(error, 'code');
   const causeCode = fieldOf(fieldOf(error, 'cause'), 'code');
   return TRANSIENT_CODES.some((c) => c === code || c === causeCode);
@@ -119,5 +119,5 @@ export function unwrap<T>(r: ResultLike<T> | T, what: string): T {
 /** Authorization refusals are terminal; never infer them from an untrusted message string. */
 export function isAuthorizationRefusal(error: unknown): boolean {
   return httpStatuses(error).some(status => status === 401 || status === 403)
-    || ['AUTH_UNAUTHORIZED', 'AUTH_FORBIDDEN', 'PERMISSION_DENIED'].includes(String(fieldOf(error, 'code')));
+    || ['AUTH_UNAUTHORIZED', 'AUTH_FORBIDDEN', 'PERMISSION_DENIED', 'AUTH_DELEGATION_REVOKED', 'AUTH_DELEGATION_ANCESTOR_REVOKED'].includes(String(fieldOf(error, 'code')));
 }

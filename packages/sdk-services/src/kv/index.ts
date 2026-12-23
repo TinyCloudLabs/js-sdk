@@ -26,6 +26,7 @@ export {
   KVListOptions,
   KVDeleteOptions,
   KVHeadOptions,
+  KVBatchHeadOptions,
   KVCreateSignedReadUrlOptions,
   KVResponse,
   KVListResponse,

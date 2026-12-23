@@ -37,6 +37,11 @@
 
   Details: TC-4778
 
+### Patch Changes
+
+- Updated dependencies [38b3b3a]
+  - @tinycloud/courier@0.16.0
+
 ## 1.28.2
 
 ### Patch Changes

@@ -46,6 +46,7 @@ import {
   KVChangesResponse,
   KVDeleteOptions,
   KVHeadOptions,
+  KVBatchHeadOptions,
   KVCreateSignedReadUrlOptions,
   KVResponse,
   KVListResponse,
@@ -546,7 +547,7 @@ export class KVService extends BaseService implements IKVService {
   private async batchRead<T>(
     keys: string[],
     action: typeof KVAction.GET | typeof KVAction.HEAD,
-    options?: KVGetOptions | KVHeadOptions
+    options?: KVGetOptions | KVBatchHeadOptions
   ): Promise<Result<KVBatchReadResponse<T>>> {
     if (!this.requireAuth()) return err(authRequiredError("kv"));
     if (keys.length === 0) return ok({ results: [], count: 0 });
@@ -559,12 +560,25 @@ export class KVService extends BaseService implements IKVService {
     }
     if (keys.length === 1) {
       const key = keys[0]!;
-      const result = action === KVAction.GET
-        ? await this.get<T>(key, options as KVGetOptions)
-        : await this.head(key, options as KVHeadOptions);
+      let result: Result<KVResponse<T>>;
+      if (action === KVAction.GET) {
+        result = await this.get<T>(key, options as KVGetOptions);
+      } else {
+        const { ifNoneMatch: _ignored, ...headOptions } = (options ?? {}) as KVBatchHeadOptions;
+        result = (await this.head(key, headOptions)) as Result<KVResponse<T>>;
+      }
       return ok({
         results: [{ key, result: result as Result<KVResponse<T>> }],
         count: 1,
+        ...(result.ok && result.data.notModified
+          ? {
+              notModified: true,
+              status: result.data.status,
+              ...(result.data.headers.etag === undefined ? {} : { etag: result.data.headers.etag }),
+            }
+          : action === KVAction.GET && result.ok && result.data.headers.etag !== undefined
+            ? { etag: result.data.headers.etag }
+            : {}),
       });
     }
     if (!this.context.invokeAny) {
@@ -599,11 +613,14 @@ export class KVService extends BaseService implements IKVService {
 
     const request = this.createRequestSignal(options?.signal, options?.timeout);
     try {
-      const limitHeaders: Record<string, string> = {};
+      const extraHeaders: Record<string, string> = {};
       if (getOptions?.maxResponseBytes !== undefined) {
-        limitHeaders["x-tinycloud-max-response-bytes"] = String(
+        extraHeaders["x-tinycloud-max-response-bytes"] = String(
           getOptions.maxResponseBytes
         );
+      }
+      if (options?.ifNoneMatch !== undefined) {
+        extraHeaders["if-none-match"] = options.ifNoneMatch;
       }
       const response = await this.invokeWithRetry(
         `${this.host}/invoke`,
@@ -619,8 +636,27 @@ export class KVService extends BaseService implements IKVService {
             }))
           );
         },
-        { headers: limitHeaders, signal: request.signal }
+        { headers: extraHeaders, signal: request.signal }
       );
+
+      const batchEtag = response.headers.get("etag") ?? undefined;
+      if (response.status === 304) {
+        if (options?.ifNoneMatch === undefined) {
+          return err(serviceError(
+            ErrorCodes.NETWORK_ERROR,
+            `Failed to batch read ${keys.length} key(s): unexpected 304 Not Modified without If-None-Match`,
+            "kv",
+            { meta: { status: response.status, statusText: response.statusText } }
+          ));
+        }
+        return ok({
+          results: [],
+          count: 0,
+          notModified: true,
+          status: 304,
+          ...(batchEtag === undefined ? {} : { etag: batchEtag }),
+        });
+      }
 
       if (!response.ok) {
         const errorText = response.status === 401 || response.status === 403
@@ -688,7 +724,11 @@ export class KVService extends BaseService implements IKVService {
           }),
         };
       });
-      return ok({ results, count: results.length });
+      return ok({
+        results,
+        count: results.length,
+        ...(batchEtag === undefined ? {} : { etag: batchEtag }),
+      });
     } catch (error) {
       return err(wrapError("kv", error));
     } finally {
@@ -862,7 +902,7 @@ export class KVService extends BaseService implements IKVService {
     options?: KVGetOptions
   ): Promise<Result<KVResponse<T>>> {
     return this.withTelemetry("get", key, async () => {
-      if (options?.source !== "network" && this.readThroughReady !== null) await this.readThroughReady();
+      if (options?.source !== "network" && options?.ifNoneMatch === undefined && this.readThroughReady !== null) await this.readThroughReady();
       if (!this.requireAuth()) {
         return err(authRequiredError("kv"));
       }
@@ -908,7 +948,7 @@ export class KVService extends BaseService implements IKVService {
           }
 
         }
-        if (this.readThrough === null) return await network();
+        if (this.readThrough === null || options?.ifNoneMatch !== undefined) return await network();
         return await this.readThrough.get({
           space: this.context.session!.spaceId,
           key,
@@ -930,15 +970,37 @@ export class KVService extends BaseService implements IKVService {
     options: KVGetOptions | undefined,
     signal: AbortSignal
   ): Promise<Result<KVResponse<T>>> {
+    const extraHeaders: Record<string, string> = {};
+    if (options?.maxResponseBytes !== undefined) {
+      extraHeaders["x-tinycloud-max-response-bytes"] = String(options.maxResponseBytes);
+    }
+    if (options?.ifNoneMatch !== undefined) {
+      extraHeaders["if-none-match"] = options.ifNoneMatch;
+    }
     const response = await this.invokeOperation(
       path,
       KVAction.GET,
       undefined,
       signal,
-      options?.maxResponseBytes === undefined
-        ? undefined
-        : { "x-tinycloud-max-response-bytes": String(options.maxResponseBytes) }
+      Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined
     );
+    if (response.status === 304) {
+      if (options?.ifNoneMatch === undefined) {
+        return err(serviceError(
+          ErrorCodes.NETWORK_ERROR,
+          `Failed to get key ${JSON.stringify(key)}: unexpected 304 Not Modified without If-None-Match`,
+          "kv",
+          { meta: { status: response.status, statusText: response.statusText } }
+        ));
+      }
+      return ok({
+        data: undefined as T,
+        notModified: true,
+        status: 304,
+        headers: this.createResponseHeaders(response.headers),
+        ...(response.retry && { retry: response.retry }),
+      });
+    }
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
         const errorText = await this.readAuthorizationText(response);
@@ -1660,7 +1722,12 @@ export class KVService extends BaseService implements IKVService {
     if (response.status === 401) {
       const revoked = revocationCodeOf(errorText);
       if (revoked !== undefined) {
-        return err(serviceError(revoked, `${context}: 401 - ${errorText}`, "kv", { meta }));
+        return err(serviceError(revoked, `${context}: 401 - ${errorText}`, "kv", {
+          meta: {
+            ...meta,
+            ...invocationRefusalMeta(refusedInvocations.get(response), errorText),
+          },
+        }));
       }
     }
     if (response.status === 401 || response.status === 403) {
@@ -1885,7 +1952,7 @@ export class KVService extends BaseService implements IKVService {
 
   async batchHead(
     keys: string[],
-    options?: KVHeadOptions
+    options?: KVBatchHeadOptions
   ): Promise<Result<KVBatchReadResponse<void>>> {
     return this.withTelemetry("batchHead", String(keys.length), () =>
       this.batchRead<void>(keys, KVAction.HEAD, options)
