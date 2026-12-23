@@ -3,11 +3,12 @@
  *
  * Drop-in replacement for the `siwe` package's `SiweMessage`. That package loads `ethers` at import
  * time (about 150 ms of Node startup and the whole `ethers` library in browser bundles) only to
- * verify signatures. Parsing and validation use the same `@spruceid/siwe-parser` ABNF parser that
- * `siwe` uses, and `toMessage()` is the same template, so parsed fields and prepared messages are
- * byte-identical (see `siwe.test.ts`). `verify()` recovers EIP-191 signers with `@noble/curves`.
+ * verify signatures. Parsing and validation use the built-in browser-native EIP-4361 parser
+ * (`./siwe-parser`) with no Node `Buffer` dependency, and `toMessage()` is the same template, so
+ * parsed fields and prepared messages are byte-identical (see `siwe.test.ts`). `verify()` recovers
+ * EIP-191 signers with `@noble/curves`.
  */
-import { ParsedMessage, parseIntegerNumber } from "@spruceid/siwe-parser";
+import { parseSiweMessage, parseIntegerNumber } from "./siwe-parser";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, recoverMessageAddress, type Hex } from "./evm";
@@ -176,7 +177,7 @@ export class SiweMessage {
    */
   constructor(param: string | Partial<SiweMessage>) {
     if (typeof param === "string") {
-      const parsed = new ParsedMessage(param);
+      const parsed = parseSiweMessage(param);
       this.scheme = parsed.scheme;
       this.domain = parsed.domain;
       this.address = parsed.address;
@@ -208,7 +209,7 @@ export class SiweMessage {
     if (typeof this.chainId === "string") this.chainId = parseIntegerNumber(this.chainId);
     this.nonce = this.nonce || generateNonce();
     // The fields are valid or parsing their prepared message throws.
-    new ParsedMessage(this.prepareMessage());
+    parseSiweMessage(this.prepareMessage());
   }
 
   /** The EIP-4361 formatted message, ready for EIP-191 signing. */

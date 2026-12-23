@@ -81,7 +81,6 @@ export default defineConfig({
     "@noble/hashes/sha256",
     "@noble/hashes/sha512",
     "@noble/hashes/utils",
-    "@spruceid/siwe-parser",
     "@tinycloud/bootstrap",
     "@tinycloud/sdk-services",
     "ms",

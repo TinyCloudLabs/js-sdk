@@ -342,7 +342,6 @@
         "@multiformats/uri-to-multiaddr": "^10.0.0",
         "@noble/curves": "^1.9.7",
         "@noble/hashes": "1.8.0",
-        "@spruceid/siwe-parser": "^3.0.0",
         "@tinycloud/bootstrap": "2.13.0",
         "@tinycloud/sdk-services": "3.37.0",
         "@tinycloud/share-envelope": "1.8.0",
@@ -359,6 +358,7 @@
         "tsup": "^8.0.0",
         "typescript": "^5.9.3",
         "viem": "^2.21.53",
+        "vite": "^8.0.0",
       },
     },
     "packages/sdk-rs": {
