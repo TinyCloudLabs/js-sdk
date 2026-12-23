@@ -1,5 +1,14 @@
 # @tinycloudlabs/node-sdk
 
+## 3.37.0
+
+### Patch Changes
+
+- Updated dependencies [7ad9a1d]
+  - @tinycloud/sdk-services@3.37.0
+  - @tinycloud/replica@0.6.5
+  - @tinycloud/sdk-core@3.37.0
+
 ## 3.36.2
 
 ### Patch Changes
