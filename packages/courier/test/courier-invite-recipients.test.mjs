@@ -6,7 +6,7 @@ import { canonicalJson } from '../dist/canonical-json.js';
 import {
   INVITE_LIFETIME_MS, ONCE_LIFETIME_MS, issueInvite, joinBindingOf, ticketForGuest, verifyInviteJoin, verifyInvitePolicy,
 } from '../dist/mls/v2/invite.js';
-import { CREDENTIAL_ISSUER, X_VERIFICATION_PROFILE, checkRecipientProof, credentialProof, issuedCredentialVerifier, proofExpiry, walletProof, walletProofMessage } from '../dist/mls/v2/proof.js';
+import { CREDENTIAL_ISSUER, X_VERIFICATION_PROFILE, checkRecipientProof, credentialProof, issuedCredentialVerifier, holderBindingMessage, joinNonce, presentedProof, proofExpiry, proofStart, walletProof, walletProofMessage } from '../dist/mls/v2/proof.js';
 import { canonicalWallet, describeRecipient, recipientOf, validRecipient } from '../dist/mls/v2/recipient.js';
 import { MANAGER, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
 import { POST, didOfSeed, emailClaims, present, presented, testIssuer, xClaims } from './support/credentials.mjs';
@@ -194,12 +194,15 @@ test('a disclosure the issuer did not sign, or one that comes twice, is refused'
 });
 
 // ---------- a proof is for one join ----------
+const ONLY = /must show who the invite is for, and nothing else/, b64 = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
 const KINDS = {
-  email: { recipient: recipientOf('email', 'bob@example.com'), credential: (issuer, holder) => issuer.email(emailClaims('bob@example.com'), holder), wrong: /is for a different address/ },
-  x: { recipient: recipientOf('x', X_ID), credential: (issuer, holder) => issuer.x(xClaims(X_ID), holder), wrong: /is for a different X account/ },
+  email: { recipient: recipientOf('email', 'bob@example.com'), credential: (issuer, holder, value = 'bob@example.com') => issuer.email(emailClaims(value), holder), wrong: /is for a different address/ },
+  'email-key-held': { recipient: recipientOf('email', 'bob@example.com'), credential: (issuer, holder, value = 'bob@example.com') => issuer.emailKeyHeld({ email: value, emailDomain: value.split('@')[1] }, holder), wrong: /is for a different address/ },
+  x: { recipient: recipientOf('x', X_ID), credential: (issuer, holder, value = X_ID) => issuer.x(xClaims(value), holder), wrong: /is for a different X account/ },
 };
-for (const [kind, k] of Object.entries(KINDS)) {
-  test(`an ${kind} credential copied to another device does not join`, async () => {
+for (const [name, k] of Object.entries(KINDS)) {
+  const { kind } = k.recipient;
+  test(`an ${name} credential copied to another device does not join`, async () => {
     const issuer = testIssuer(), x = await invited({ mode: 'for', recipient: k.recipient }), recipients = issuer.recipients;
     const credential = k.credential(issuer, x.guest), proof = credentialProof(x.binding, { credential, holderSeed: x.device });
     await x.check(proof, { recipients });
@@ -208,12 +211,12 @@ for (const [kind, k] of Object.entries(KINDS)) {
     await assert.rejects(x.check(proof, { recipients, guest: other }), /not bound to this join/);
     // The credential with a fresh signature by the other device's own key.
     const binding = { ...x.binding, guest: other };
-    await assert.rejects(x.check(credentialProof(binding, { credential, holderSeed: thief }), { recipients, guest: other }), /belongs to another key/);
+    await assert.rejects(x.check(credentialProof(binding, { credential, holderSeed: thief }), { recipients, guest: other }), /belongs to another key|not the expected holder key/);
     const claimed = { ...proof, evidence: { ...credentialProof(binding, { credential, holderSeed: thief }).evidence, holder: x.guest } };
     await assert.rejects(x.check(claimed, { recipients, guest: other }), /not bound to this join/);
   });
 
-  test(`an ${kind} proof made for another room, invite or recipient does not join`, async () => {
+  test(`an ${name} proof made for another room, invite or recipient does not join`, async () => {
     const issuer = testIssuer(), x = await invited({ mode: 'for', recipient: k.recipient }), recipients = issuer.recipients;
     const credential = k.credential(issuer, x.guest), second = await x.m.issue({ mode: 'for', recipient: k.recipient });
     for (const change of [{ room: 'other' }, { inviteId: second.policy.inviteId }]) {
@@ -221,17 +224,23 @@ for (const [kind, k] of Object.entries(KINDS)) {
     }
     const value = kind === 'x' ? '999' : 'eve@example.com', binding = { ...x.binding, recipient: { kind, value } };
     await assert.rejects(x.check(credentialProof(binding, { credential, holderSeed: x.device }), { recipients }), /proof is for a different/);
-    const mine = kind === 'x' ? issuer.x(xClaims('999'), x.guest) : issuer.email(emailClaims('eve@example.com'), x.guest);
+    const mine = k.credential(issuer, x.guest, value);
     await assert.rejects(x.check(credentialProof(x.binding, { credential: mine, holderSeed: x.device }), { recipients }), k.wrong);
   });
 
-  test(`an ${kind} invite takes only an ${kind} proof, whole and without anything else in it`, async () => {
+  test(`an ${kind} invite takes only an ${kind} proof, whole and without anything else in it (${name})`, async () => {
     const issuer = testIssuer(), x = await invited({ mode: 'for', recipient: k.recipient }), o = { recipients: issuer.recipients };
     const proof = credentialProof(x.binding, { credential: k.credential(issuer, x.guest), holderSeed: x.device });
     await assert.rejects(x.check(undefined, o), /invite needs an? .* proof/);
     await assert.rejects(x.check({ ...proof, note: 'hi' }, o), /malformed proof/);
     await assert.rejects(x.check({ ...proof, evidence: { ...proof.evidence, handle: 'alice' } }, o), /malformed proof/);
     await assert.rejects(x.check({ ...proof, evidence: { ...proof.evidence, type: 'tinycloud.phone/v1' } }, o), /does not fit the invite/);
+    // Every claim of the credential, rightly bound to this join: it is not for the room to see.
+    const { evidence } = proof, bind = (credential) => ({ ...proof, evidence: { ...evidence, credential, binding: Buffer.from(ed25519.sign(holderBindingMessage(x.binding, credential), x.device)).toString('base64url') } });
+    await x.check(bind(evidence.credential), o);
+    const [jwt, shown] = evidence.credential.split('~');
+    for (const credential of [`${jwt}~`, `${jwt}~${shown}~${shown}~`, `${jwt}~${b64(['salt', 'other', '1'])}~`]) await assert.rejects(x.check(bind(credential), o), ONLY);
+    if (name !== 'email') await assert.rejects(x.check(bind(k.credential(issuer, x.guest)), o), ONLY);
     const w = wallet();
     await assert.rejects(x.check({ kind, identifier: proof.identifier, evidence: { type: 'wallet-signature', signature: await w.key.signMessage({ message: walletProofMessage(x.binding) }) } }, o), /malformed wallet proof/);
     const wrongKind = KINDS[kind === 'x' ? 'email' : 'x'];
@@ -295,6 +304,82 @@ for (const [kind, h] of Object.entries(HELD)) {
   });
 }
 
+test('a presentation that shows more than the recipient is refused where it is made and by every member', async () => {
+  const issuer = testIssuer(), w = wallet(), x = await invited(forX()), o = { recipients: issuer.recipients }, credential = HELD.x.make(issuer, w);
+  await x.check(presentedProof(x.binding, await present(w, x.binding, credential)), o);
+  for (const shows of [['xAccountId', 'xHandle'], ['xHandle'], ['xAccountId', 'verificationMethod']]) {
+    const { sdJwt, siwe } = await present(w, x.binding, credential, { shows });
+    assert.throws(() => presentedProof(x.binding, { sdJwt, siwe }), ONLY);
+    await assert.rejects(x.check({ kind: 'x', identifier: X_ID, evidence: { type: 'tinycloud.x-held/v1', credential: sdJwt, siwe } }, o), ONLY);
+  }
+});
+
+test('an email credential a key holds counts for its year, for that key, as the pinned issuer makes it', async () => {
+  const issuer = testIssuer(), x = await invited({ mode: 'for', recipient: KINDS.email.recipient }), at = Date.now(), DAY = 86_400_000;
+  const verify = (o = {}, holder = x.guest) => issuer.recipients['tinycloud.email-key-held/v1']({ credential: issuer.emailKeyHeld({ email: 'bob@example.com', emailDomain: 'example.com' }, x.guest, { at, ...o }), holder, at: o.now ?? at });
+  assert.equal(verify(), 'bob@example.com');
+  assert.equal(verify({ now: at + 364 * DAY }), 'bob@example.com');
+  const other = didOfSeed(seed()), iat = Math.floor(at / 1000);
+  const bad = [
+    { now: at + 366 * DAY }, { now: at - DAY }, { over: { exp: iat + 800 * 86_400 } }, { over: { sub: other } }, { over: { cnf: undefined } }, { over: { cnf: { jwk: { crv: 'Ed25519', kty: 'OKP', x: 'A'.repeat(43) } } } },
+    { over: { holderBinding: { did: x.guest, signingDomain: 'tinycloud.credentials/account-binding/v1' } } }, { over: { holderBinding: { did: other, signingDomain: 'tinycloud.credentials/key-binding/v1' } } },
+    { over: { iss: 'did:web:issuer.example' } }, { over: { profile: 'tinycloud.email-held/v1' } }, { over: { profileVersion: 2 } }, { over: { vct: 'opencredentials.x-account/v1' } }, { over: { status: { method: 'list' } } },
+    { header: { alg: 'none' } }, { header: { kid: 'did:web:issuer.example#controller' } },
+  ];
+  for (const o of bad) assert.throws(() => verify(o), undefined, JSON.stringify(o));
+  assert.throws(() => verify({}, other));
+  const proof = credentialProof(x.binding, { credential: issuer.emailKeyHeld(emailClaims('bob@example.com'), x.guest), holderSeed: x.device });
+  // The built-in check holds the issuer's own key, so this issuer's credentials are not its.
+  await assert.rejects(x.check(proof), /credential does not verify/);
+  assert.equal(proofExpiry(proof), JSON.parse(Buffer.from(proof.evidence.credential.split('.')[1], 'base64url')).exp * 1000);
+});
+
+test('what is signed for a join is fixed text, with the invite, room, device and recipient in it', () => {
+  const binding = { inviteId: 'iv0123456789abcdefghijkl', room: 'team', guest: 'did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp', recipient: { kind: 'x', value: '1234567890' } };
+  // SHA-256 of "xyz.tinycloud.courier/mls/v4/join-proof" and the five values, one per line.
+  assert.equal(joinNonce(binding), 'c5df007c7975d8a04e2d1a408877fd4ef3f40b41ce67264afc5e247286422b25');
+  assert.equal(new TextDecoder().decode(holderBindingMessage(binding, 'eyJhbGciOiJFZERTQSJ9.e30.c2ln~WyJzIiwieEFjY291bnRJZCIsIjEyMzQ1Njc4OTAiXQ~')), [
+    'xyz.tinycloud.courier/mls/v4/holder-binding', 'iv0123456789abcdefghijkl', 'team', 'did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp', 'x', '1234567890',
+    'btTXrA5_UOEdsV1CE-k1YqwxZWdB7UBKAFAuIAjiMB4'].join('\n'));
+  const value = 'did:pkh:eip155:1:0x00000000000000000000000000000000000000aa';
+  assert.equal(walletProofMessage({ ...binding, recipient: { kind: 'wallet', value } }), `Join a TinyCloud Courier room
+
+This proves the invite is for this wallet. It costs nothing and gives no access to the wallet.
+
+Version: 4
+Invite: iv0123456789abcdefghijkl
+Room: team
+Device: did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp
+Recipient kind: wallet
+Recipient: ${value}`);
+  // Each value counts, the recipient's too.
+  const nonces = [binding, { ...binding, inviteId: 'iv1' }, { ...binding, room: 'other' }, { ...binding, guest: 'did:key:z1' }, { ...binding, recipient: { kind: 'x', value: '999' } }, { ...binding, recipient: { kind: 'email', value: '1234567890' } }].map(joinNonce);
+  assert.equal(new Set(nonces).size, nonces.length);
+});
+
+test('a confirmation from a clock a little ahead joins, dated at its own start; one further ahead does not', async () => {
+  const x = await oneTimeRoom('email'), w = wallet(), link = await openLink(x.node, x.inv.url);
+  const join = async (ahead) => {
+    const binding = { inviteId: x.inv.inviteId, room: x.room, guest: x.one.key.did, recipient: KINDS.email.recipient };
+    const recipient = await presented(w, binding, HELD.email.make(x.issuer, w), { at: Date.now() + ahead });
+    await x.one.rooms.join(link, { recipient });
+    return recipient;
+  };
+  const writes = x.node.writes.length;
+  await assert.rejects(join(6 * 60_000), (e) => e.code === 'proof');
+  assert.equal(x.node.writes.length, writes);
+  const start = proofStart(await join(2 * 60_000));
+  assert.ok(start > Date.now() + 60_000);
+  const joined = [...x.node.store.values()].flatMap((v) => { try { const r = JSON.parse(v); return r.kind === 'external' ? [r] : []; } catch { return []; } });
+  assert.deepEqual(joined.map((r) => r.auth.at), [start]);
+  // The others take the join, and go on from there.
+  await settle(x.a, x.one);
+  await x.a.rooms.send(x.room, 'hello');
+  await settle(x.a, x.one);
+  assert.equal(x.a.rooms.snapshot().rooms[0].members.length, 2);
+  assert.ok(JSON.stringify(x.one.rooms.snapshot()).includes('hello'));
+});
+
 // ---------- one use ----------
 /** For each kind: an invite of `a`'s room, and a guest that can join with it. Two guests share what they can share. */
 async function oneTimeRoom(kind) {
@@ -310,7 +395,7 @@ async function oneTimeRoom(kind) {
     return undefined;
   };
   const join = async (p, link) => { const recipient = await proofOf(p); return p.rooms.join(link, recipient ? { recipient } : {}); };
-  return { node, a, one, two, inv, room, join };
+  return { issuer, node, a, one, two, inv, room, join };
 }
 for (const kind of ['once', 'did', 'email', 'x', 'wallet']) test(`an invite of kind ${kind} is used up by the first device that joins`, async () => {
   const x = await oneTimeRoom(kind), link = await openLink(x.node, x.inv.url);

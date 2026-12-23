@@ -1,14 +1,18 @@
 // `courier invite`, `courier id` and `courier join` as commands: what they take, what they print, and how they end.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { mock } from 'node:test';
 import { StoredXCredentials } from '../dist/credential-source.js';
-import { invitePolicyKey, ONCE_LIFETIME_MS } from '../dist/mls/v2/invite.js';
+import { invitePolicyKey, inviteStatusKey, ONCE_LIFETIME_MS } from '../dist/mls/v2/invite.js';
 import { RecipientError } from '../dist/mls/v2/lookup.js';
 import { parseInviteStub } from '../dist/mls/v2/bundle.js';
 import { device } from '../dist/mls/mls.js';
+import { NodeError } from '../dist/mls/v2/node.js';
 import { wallet } from './support-v2.mjs';
 import { cliRooms, EMAIL } from './support/cli.mjs';
 import { testIssuer, xClaims } from './support/credentials.mjs';
+import { wrap } from './support/rooms.mjs';
 
 const DAY = 86_400_000, HANDLES = { alice: '4422' };
 const lookups = () => {
@@ -83,6 +87,18 @@ test('who the invite is for is looked up once, and nothing is made when that fin
   assert.deepEqual(asked, ['alice', 'nobody']);
 });
 
+test('a lookup that has to wait says for how long, as the service said', async (t) => {
+  const limit = (code, text, retryAfterSeconds) => new RecipientError(code, `Too many. Try again ${text}, or use x:<id>.`, { retryAfterSeconds });
+  const cases = [['x-account-limit', 'in an hour', 1200, 'in 20 minutes'], ['x-account-limit', 'in an hour', 61, 'in 2 minutes'], ['x-daily-limit', 'tomorrow', 7 * 3600 - 5, 'in 7 hours'],
+    ['x-unavailable', 'in a moment', 1, 'in 1 second'], ['x-unavailable', 'in a moment', undefined, 'in a moment'], ['x-daily-limit', 'tomorrow', undefined, 'tomorrow']];
+  let next;
+  const x = await managed(t, { xLookup: { lookup: async () => { throw next; } } });
+  for (const [code, text, seconds, shown] of cases) {
+    next = limit(code, text, seconds);
+    assert.equal((await x.make('--for', '@alice')).err.trim(), `error[${code}]: Too many. Try again ${shown}, or use x:<id>.`);
+  }
+});
+
 test('an invite that is turned off is listed as off, with the name it had', async (t) => {
   const { more } = lookups(), x = await managed(t, more);
   const { inviteId } = (await x.make('--for', '@alice')).out[0];
@@ -113,7 +129,7 @@ test('an X invite asks for that account once, and joins with the credential this
   const { url } = (await x.make('--for', '@alice')).out[0];
   const asked = await x.join(url, 'guest');
   assert.equal(asked.code, 3);
-  assert.match(asked.err, /^error\[needs-x-proof\]: This link is for one X account \(x:4422\).*credential acquire --x @<handle> --profile guest/);
+  assert.match(asked.err, /^error\[needs-x-proof\]: This link is for one X account \(x:4422, https:\/\/x\.com\/i\/user\/4422\).*credential acquire --x @<handle> --profile guest/);
   assert.ok(!asked.err.includes('alice'));
   const { did } = x.file('guest', 'session-key.json'), store = new StoredXCredentials(x.dir('guest'), verifyX);
   const keep = (id, handle) => store.store({ holderDid: did, result: { credential: issuer.x(xClaims(id, { handle }), did), xAccountId: id, handle } });
@@ -151,4 +167,88 @@ test('a link is not opened without the person\'s consent', async (t) => {
   assert.equal(r.code, 2);
   assert.match(r.err, /--consent/);
   assert.equal(x.node.reads.length, reads);
+});
+
+// What a room's node may hand out for an invite, and what the person is told. None of these gets as far as a proof.
+const OFF = JSON.stringify({ v: 1, status: 'off', at: 1 });
+const editPolicy = (fn) => ({ node: { store }, id }) => { const p = JSON.parse(store.get(invitePolicyKey(id))); fn(p); store.set(invitePolicyKey(id), JSON.stringify(p)); };
+const POLICIES = {
+  unsigned: ['damaged', editPolicy((p) => { delete p.sig; })],
+  'signed by nobody': ['damaged', editPolicy((p) => { p.sig = 'A'.repeat(86); })],
+  'changed recipient': ['damaged', editPolicy((p) => { p.recipient = { kind: 'x', value: '99' }; })],
+  'changed kind': ['damaged', editPolicy((p) => { p.mode = 'once'; delete p.recipient; })],
+  'the policy of another invite': ['damaged', ({ node: { store }, id, other }) => { store.set(invitePolicyKey(id), store.get(invitePolicyKey(other))); }],
+  'not a policy': ['damaged', ({ node: { store }, id }) => { store.set(invitePolicyKey(id), '{'); }],
+  missing: ['inactive', ({ node: { store }, id }) => { store.delete(invitePolicyKey(id)); }],
+  newer: ['link-version', editPolicy((p) => { p.v = 5; })],
+  off: ['off', ({ node: { store }, id }) => { store.set(inviteStatusKey(id), OFF); }],
+};
+const RECIPIENTS = { email: () => EMAIL, x: () => 'x:4422', wallet: () => wallet().key.address };
+/** No proof was asked for or made: nothing on stdout, no step that asks for one, nothing written, and no invite or proof kept. */
+function untouched(x, r, want, writes, about) {
+  assert.match(r.err, new RegExp(`^error\\[${want}\\]`), about);
+  assert.ok(!/needs-|credential acquire|sign/i.test(r.err), about);
+  assert.deepEqual(r.out, [], about);
+  assert.equal(x.node.writes.length, writes, about);
+  const vault = existsSync(join(x.dir('guest'), 'rooms.json')) ? x.file('guest', 'rooms.json') : {};
+  assert.ok(!('joining' in vault) && !JSON.stringify(vault).includes('"evidence"'), about);
+}
+
+for (const [kind, who] of Object.entries(RECIPIENTS)) for (const [name, [want, change]] of Object.entries(POLICIES)) test(`no proof is asked for or made for an invite to one recipient (${kind}) when its policy is: ${name}`, async (t) => {
+  const issuer = testIssuer(), verifyX = issuer.recipients['tinycloud.x-verification/v2'];
+  const x = await managed(t, { recipients: { 'tinycloud.x-verification/v2': verifyX }, credentialDeps: { verifyX } });
+  const { url, inviteId: id } = (await x.make('--for', who())).out[0], { inviteId: other } = (await x.make('--for', 'x:77')).out[0];
+  const { device: did } = (await x.run('id', '--profile', 'guest')).out[0];
+  change({ node: x.node, id, other });
+  const writes = x.node.writes.length;
+  untouched(x, await x.join(url, 'guest'), want, writes, 'without a credential');
+  await x.credential('guest');
+  for (const n of ['4422', '99', '77']) new StoredXCredentials(x.dir('guest'), verifyX).store({ holderDid: did, result: { credential: issuer.x(xClaims(n), did), xAccountId: n, handle: 'alice' } });
+  untouched(x, await x.join(url, 'guest'), want, writes, 'with a credential of everyone it could be for');
+});
+
+/** The guest's join with an email credential did not reach the node, so its proof is saved; then that proof ends. */
+async function endedProof(t) {
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.after(() => mock.timers.reset());
+  const x = await managed(t), { url, inviteId } = (await x.make('--for', EMAIL)).out[0];
+  await x.run('id', '--profile', 'guest');
+  await x.credential('guest');
+  x.replace(wrap(() => ({ create: async () => { throw new NodeError('unavailable', 'The node could not be reached.'); } })));
+  const cut = await x.join(url, 'guest');
+  assert.match(cut.err, /^error\[unavailable\]/);
+  assert.ok(x.file('guest', 'rooms.json').joining[inviteId].recipient.evidence, 'kept while the node cannot be reached');
+  x.replace(undefined);
+  mock.timers.tick(11 * 60_000);
+  return { ...x, url, inviteId };
+}
+
+test('a saved proof that ended is not asked for again when the invite was turned off since', async (t) => {
+  const x = await endedProof(t);
+  x.node.store.set(inviteStatusKey(x.inviteId), OFF);
+  untouched(x, await x.join(x.url, 'guest'), 'off', x.node.writes.length, 'off');
+});
+
+test('a saved proof that ended is not asked for again after `courier invite off`', async (t) => {
+  const x = await endedProof(t);
+  assert.equal((await x.run('invite', 'off', x.inviteId, '--profile', 'me')).code, 0);
+  untouched(x, await x.join(x.url, 'guest'), 'inactive', x.node.writes.length, 'the node no longer takes the invite');
+});
+
+test('a saved proof that ended is asked for again only for the same recipient, once the node answers', async (t) => {
+  const x = await endedProof(t), saved = () => x.file('guest', 'rooms.json').joining[x.inviteId];
+  x.replace(wrap(() => ({ get: async () => { throw new NodeError('unavailable', 'The node could not be reached.'); } })));
+  assert.match((await x.join(x.url, 'guest')).err, /^error\[unavailable\]/);
+  assert.ok(saved(), 'kept while the node cannot be reached');
+  x.replace(undefined);
+  assert.match((await x.join(x.url, 'guest')).err, /^error\[needs-email-code\]/);
+  await x.credential('guest');
+  assert.equal((await x.join(x.url, 'guest')).code, 0);
+  assert.ok(!('joining' in x.file('guest', 'rooms.json')));
+});
+
+test('an invite that ended while its proof was saved is over, and nothing more is asked', async (t) => {
+  const x = await endedProof(t);
+  mock.timers.tick(31 * DAY);
+  untouched(x, await x.join(x.url, 'guest'), 'expired', x.node.writes.length, 'expired');
 });

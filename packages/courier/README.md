@@ -119,7 +119,7 @@ the link is for before you make it, and pass exactly one of these:
 | Recipient | Write it as | Proof when joining |
 | --- | --- | --- |
 | Email address | `alice@example.com` | A code sent to that inbox |
-| X account | `@alice`, `x:@alice` or `x:<account id>` | A public post, or a sign-in with X in the web app |
+| X account | `@alice`, `x:@alice` or `x:<account id>` | One public post from that account |
 | Ethereum wallet | `0x…`, `did:pkh:eip155:1:0x…` or `name.eth` | A signature from that wallet |
 | Device or agent | `did:key:…`, as `courier id` prints it | None: that device joins directly |
 
@@ -202,7 +202,10 @@ When a link can't be used, `join` says why and leaves the profile as it was:
 
 Apps can use the same steps from `@tinycloud/courier/mls`: `parseInviteStub(link)`
 reads the link without the network, and `resolveInviteLink(link, { access })`
-fetches and opens the invite that `rooms.join(...)` takes. `parseRecipientInput`
+fetches and opens the invite that `rooms.join(...)` takes. Call
+`rooms.checkInvite(invite)` before you ask anyone for a proof: it checks the whole
+invite and returns its signed policy, which `joinBindingOf(policy, device)` takes.
+An account's credential discloses only `email` or `xAccountId`. `parseRecipientInput`
 and `resolveRecipient` turn what someone typed into the recipient of an invite,
 before the invite is made.
 
@@ -361,8 +364,7 @@ again. The credential is bound to this profile's device key and stored under
 verified offline against the pinned issuer key.
 
 `courier join` picks it by the X account ID in the invite and shows only that ID
-to the room, not the handle or the post. Signing in with X instead of posting
-(`--method oauth2`) needs a browser: open the invite in the web app for that.
+to the room, not the handle or the post.
 
 ### Settings
 

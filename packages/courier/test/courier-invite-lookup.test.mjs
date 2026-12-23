@@ -57,7 +57,7 @@ test('a looked-up recipient keeps the permanent ID or the address; the handle or
 /** The service as documented: a challenge, a session for the approved device, and lookups with its token. */
 function witness(over = {}) {
   const calls = [], w = wallet(), seed = ed25519.utils.randomSecretKey();
-  const siwe = [`${over.domain ?? 'cli.tinycloud.xyz'} wants you to sign in with your Ethereum account:`, w.key.address, '', 'Sign in', '', 'URI: did:key:z', 'Version: 1', `Chain ID: ${over.chain ?? 1}`, 'Nonce: abc'].join('\n');
+  const siwe = [`${over.domain ?? 'cli.tinycloud.xyz'} wants you to sign in with your Ethereum account:`, over.lower ? w.key.address.toLowerCase() : w.key.address, '', 'Sign in', '', 'URI: did:key:z', 'Version: 1', `Chain ID: ${over.chain ?? 1}`, 'Nonce: abc'].join('\n');
   const session = { siwe, signature: '0xsig', seed }, accountDid = `did:pkh:eip155:1:${w.key.address}`;
   let tokens = 0, now = Date.parse('2030-01-01T00:00:00Z');
   const reply = (status, body, headers = {}) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
@@ -85,6 +85,12 @@ test('a handle lookup signs in with the approval this device already has', async
   const message = `opencredentials.x-lookup-session/v1\ndomain: cli.tinycloud.xyz\naccount: ${x.accountDid}\nnonce: ${'a'.repeat(32)}\nsiwe-sha256: ${createHash('sha256').update(x.siwe).digest('hex')}`;
   assert.ok(ed25519.verify(new Uint8Array(Buffer.from(sessionKeySignature, 'base64url')), new TextEncoder().encode(message), ed25519.getPublicKey(x.seed)));
   assert.deepEqual(x.calls[2], { path: LOOKUP, body: { handle: '@alice' }, auth: 'Bearer t1' });
+});
+
+test('the account is named in its checksummed form, however the approval wrote it', async () => {
+  const x = witness({ lower: true });
+  assert.equal((await x.lookup.lookup('alice')).xAccountId, '1234567890');
+  assert.deepEqual(x.calls.slice(0, 2).map((c) => c.body.accountDid), [x.accountDid, x.accountDid]);
 });
 
 test('one sign-in serves several lookups until it ends', async () => {

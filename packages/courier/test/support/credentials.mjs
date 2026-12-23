@@ -2,13 +2,17 @@
 // shipped ones; only the issuer key is the test's own.
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { base58 } from '@scure/base';
 import { buildHeldPresentationSiwe, sdHash, selectDisclosures } from '@tinycloud/sdk-core/held-credentials';
 import {
   CREDENTIAL_ISSUER, EMAIL_PROOF_PROFILE, PROOF_HOST, X_VERIFICATION_PROFILE, didKeyOf, heldCredentialVerifier, heldIssuerSet, issuedCredentialVerifier, joinNonce, presentedProof,
 } from '../../dist/mls/v2/index.js';
 
+/** The raw Ed25519 public key a did:key names, base64url. */
+const keyOfDid = (did) => b64u(base58.decode(did.slice('did:key:z'.length)).subarray(2));
 const b64u = (x) => Buffer.from(typeof x === 'string' || x instanceof Uint8Array ? x : JSON.stringify(x)).toString('base64url');
 const HELD = {
+  'tinycloud.email-key-held/v1': { vct: 'opencredentials.email/v1', domain: 'tinycloud.credentials/key-binding/v1' },
   'tinycloud.email-held/v1': { vct: 'opencredentials.email/v1', domain: 'tinycloud.credentials/account-binding/v1' },
   'tinycloud.x-held/v1': { vct: 'opencredentials.x-account/v1', domain: 'tinycloud.credentials/account-binding/v1' },
 };
@@ -43,25 +47,27 @@ export function testIssuer() {
     return make(claims, account, {
       iat, nbf: iat, exp: iat + 365 * 86_400, jti: `urn:uuid:${randomUUID()}`, vct, profile, profileVersion: 1,
       holderBinding: { did: account, signingDomain: domain }, status: { method: 'none' },
+      ...(account.startsWith('did:key:') ? { cnf: { jwk: { crv: 'Ed25519', kty: 'OKP', x: keyOfDid(account) } } } : {}),
     }, o);
   };
   const key = { issuer, kid, publicKey }, set = heldIssuerSet({ publicKey });
   return {
     key, publicKey,
     email: issued(EMAIL_PROOF_PROFILE), x: issued(X_VERIFICATION_PROFILE),
-    emailHeld: held('tinycloud.email-held/v1'), xHeld: held('tinycloud.x-held/v1'),
+    emailKeyHeld: held('tinycloud.email-key-held/v1'), emailHeld: held('tinycloud.email-held/v1'), xHeld: held('tinycloud.x-held/v1'),
     /** What a room takes as `recipients`: the shipped checks, with this issuer's key. */
     recipients: {
       'tinycloud.email-proof/v1': issuedCredentialVerifier(EMAIL_PROOF_PROFILE, key), 'tinycloud.x-verification/v2': issuedCredentialVerifier(X_VERIFICATION_PROFILE, key),
+      'tinycloud.email-key-held/v1': heldCredentialVerifier('tinycloud.email-key-held/v1', set),
       'tinycloud.email-held/v1': heldCredentialVerifier('tinycloud.email-held/v1', set), 'tinycloud.x-held/v1': heldCredentialVerifier('tinycloud.x-held/v1', set),
     },
   };
 }
 
 const CLAIM = { email: 'email', x: 'xAccountId' };
-/** What OpenKey returns when the account of `w` presents `credential` for the join in `binding`. `over` changes the message. */
-export async function present(w, binding, credential, { at = Date.now(), lifetime = 180, audience = PROOF_HOST, nonce = joinNonce(binding), signer = w } = {}) {
-  const sdJwt = selectDisclosures(credential, [CLAIM[binding.recipient.kind]]), from = Math.floor(at / 1000) * 1000;
+/** What OpenKey returns when the account of `w` presents `credential` for the join in `binding`. `shows` names the claims it discloses. */
+export async function present(w, binding, credential, { at = Date.now(), lifetime = 180, audience = PROOF_HOST, nonce = joinNonce(binding), signer = w, shows = [CLAIM[binding.recipient.kind]] } = {}) {
+  const sdJwt = selectDisclosures(credential, shows), from = Math.floor(at / 1000) * 1000;
   const siwe = await buildHeldPresentationSiwe({
     audience, nonce, sdHash: sdHash(sdJwt), account: signer.did, issuedAt: new Date(from), expirationTime: new Date(from + lifetime * 1000), sign: (message) => signer.key.signMessage({ message }),
   });

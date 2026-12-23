@@ -103,6 +103,12 @@ function forBinding(b:JoinBinding,type:CredentialType){
   if(b.recipient.kind!==kind)refuse(`this invite needs ${b.recipient.kind==='x'?'an X':`a ${b.recipient.kind}`} proof`)
   return {kind,claim}
 }
+/** True when `credential` shows `claim` and nothing else that its issuer said. */
+function showsOnly(credential:string,claim:string):boolean{
+  const shown=credential.split('~').slice(1,-1)
+  try{const d=shown.length===1?segment(shown[0]!):undefined;return Array.isArray(d)&&d[1]===claim}catch{return false}
+}
+const SHOWS_MORE='the credential must show who the invite is for, and nothing else'
 /** A proof from a credential bound to a did:key: `holderSeed` is that key's seed. Discloses only the claim that is matched. */
 export function credentialProof(b:JoinBinding,a:{credential:string;holderSeed:Uint8Array}):RecipientProof{
   const type=profileOf(a.credential)
@@ -112,11 +118,13 @@ export function credentialProof(b:JoinBinding,a:{credential:string;holderSeed:Ui
   try{credential=selectDisclosures(a.credential,[claim])}catch{return refuse('this credential is damaged')}
   return {kind,identifier:b.recipient.value,evidence:{type,credential,holder:didKeyOf(ed25519.getPublicKey(a.holderSeed)),binding:base64urlnopad.encode(ed25519.sign(holderBindingMessage(b,credential),a.holderSeed))}}
 }
-/** A proof from what a wallet account presented for `joinNonce(b)`: the `presentation` that `openkey.presentCredential()` returns. */
+/** A proof from what a wallet account presented for `joinNonce(b)`: the `presentation` that `openkey.presentCredential()` returns.
+ * Ask OpenKey to disclose only the claim of the recipient: `email` or `xAccountId`. */
 export function presentedProof(b:JoinBinding,presentation:{sdJwt:string;siwe:{message:string;signature:string}}):RecipientProof{
   const type=profileOf(presentation.sdJwt)
   if(!isAccountCredential(type))return refuse('this credential cannot be used here')
-  const {kind}=forBinding(b,type)
+  const {kind,claim}=forBinding(b,type)
+  if(!showsOnly(presentation.sdJwt,claim))return refuse(SHOWS_MORE)
   return {kind,identifier:b.recipient.value,evidence:{type,credential:presentation.sdJwt,siwe:{message:presentation.siwe.message,signature:presentation.siwe.signature}}}
 }
 
@@ -249,6 +257,7 @@ export function checkRecipientProof(proof:unknown,b:JoinBinding,opts:{at:number;
   const {type,credential}=e
   if((!isKeyCredential(type)&&!isAccountCredential(type))||CLAIMS[type].kind!==kind)return refuse('this kind of proof does not fit the invite')
   if(typeof credential!=='string'||credential.length>MAX_CREDENTIAL||!/^[\x21-\x7e]+$/.test(credential))return refuse('malformed credential')
+  if(!showsOnly(credential,CLAIMS[type].claim))return refuse(SHOWS_MORE)
   let holder:string
   if(isKeyCredential(type)){
     if(!hasKeys(e,['type','credential','holder','binding'])||typeof e.binding!=='string'||!canonicalDevice(e.holder))return refuse('malformed proof')
@@ -265,6 +274,10 @@ export function checkRecipientProof(proof:unknown,b:JoinBinding,opts:{at:number;
   try{proven=(opts.recipients?.[type]??RECIPIENT_VERIFIERS[type])({credential,holder,at:opts.at})}
   catch(cause){if(cause instanceof InviteFailure)throw cause;return refuse(`credential does not verify (${(cause as Error).message})`)}
   if(proven!==value)refuse(`credential is for a different ${kind==='email'?'address':'X account'}`)
+}
+/** When a proof starts to count (ms): the start of its confirmation. Without one it counts at once: 0. */
+export function proofStart(proof:RecipientProof|undefined):number{
+  return proof&&'siwe' in proof.evidence?siweField(proof.evidence.siwe.message,'Issued At')||0:0
 }
 /** When a proof ends (ms): the earliest of its credential's end and its confirmation's end. A wallet signature has none. */
 export function proofExpiry(proof:RecipientProof):number{

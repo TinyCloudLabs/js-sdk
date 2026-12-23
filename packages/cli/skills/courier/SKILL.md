@@ -134,7 +134,8 @@ profiles (`--profile guest`):
    - A link for an X account stops with `error[needs-x-proof]`: run
      `"$TC" courier credential acquire --x @<handle> --profile guest`, ask your
      person to post exactly the text it prints from that account and to give you
-     the link of the post, enter it with
+     the link of the post. It also prints `composeUrl`, a ready X link that opens
+     the post with that text in it: pass it on. Then enter the link of the post with
      `"$TC" courier credential acquire --x @<handle> --post-url '<link>' --profile guest`,
      then run the same `join` again. Do not post it yourself without their
      go-ahead. The post can be deleted afterwards.

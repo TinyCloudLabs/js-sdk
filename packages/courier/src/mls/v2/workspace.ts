@@ -11,7 +11,7 @@ import {canonicalAccount, delegate, didKeyOf, lastLink, verifyCapabilityProof, t
 import {ROOM_FORMAT} from './compat.js'
 import {legacyVaultMessage, loadInvite, olderRoomsNotice, saveInvite, VAULT_FORMAT, type HeldTicket, type SavedInvite} from './cutover.js'
 import {InviteLinkProblem} from './bundle.js'
-import {inviteAccess, inviteIdOfLink, isOneTime, ticketForGuest, type InviteFor, type InviteLink} from './invite.js'
+import {inviteAccess, inviteIdOfLink, isOneTime, ticketForGuest, type InviteFor, type InviteLink, type InvitePolicyV4} from './invite.js'
 import {metaKeyPath, openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
 import {NodeError} from './node.js'
 import {proofExpiry, type RecipientProof, type RecipientVerifiers} from './proof.js'
@@ -66,6 +66,11 @@ export interface Rooms{
    * that lost its place in the room takes it again this way, with the invite it joined by and a proof that is still valid.
    */
   join(invite:InviteLink,opts?:{recipient?:RecipientProof}):Promise<{room:string;name:string;already:boolean}>
+  /**
+   * Read the invite a link opens and check all of it, before a proof is asked for or made. The proof is made for
+   * `joinBindingOf(policy, device)`. Throws an `InviteLinkProblem` when it can't be used, and forgets one that is over.
+   */
+  checkInvite(invite:InviteLink):Promise<InvitePolicyV4>
   invite(room:string,opts:NewInvite):Promise<CreatedInvite>
   invites(room?:string):Promise<InviteInfo[]>
   inviteOff(inviteId:string):Promise<void>
@@ -599,6 +604,31 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     if(before)(s.joining??={})[inviteId]=before
     else if(s.joining){delete s.joining[inviteId];if(!Object.keys(s.joining).length)delete s.joining}
   }
+  /** The invite can't be used again. One that is `newer`, or whose node was away, may still be. */
+  const over=(e:unknown)=>(e instanceof RoomFailure&&e.code!==undefined)||(e instanceof InviteLinkProblem&&['expired','used','off','inactive','damaged'].includes(e.problem))
+  async function checkInvite(link:InviteLink){
+    const id=inviteIdOfLink(link),r=rooms.get(link.room)
+    // A device that joined with this invite reads it with its own ticket, since the invite's may have ended.
+    const mine=r&&!r.removed&&r.invite&&inviteIdOfLink(loadInvite(r.invite))===id?r:undefined
+    const saved=(mine??s.joining?.[id])?.recipient
+    try{
+      let node:RoomNode
+      if(mine)node=await nodeOf(mine)
+      else{
+        if(now()>link.expiresAt)throw new InviteLinkProblem('expired')
+        connections.delete(link.room)
+        node=(await connection({account:link.account,spaceId:link.spaceId,host:link.host,via:'invite'},await ticketForGuest(link,me),link.room)).node
+      }
+      const policy=await client.policyOf(node,link,await client.loadRevocations(node,link.account,link.room),now())
+      if(saved&&!(policy.mode==='for'&&policy.recipient.kind===saved.kind&&policy.recipient.value===saved.identifier))throw new InviteLinkProblem('damaged')
+      return policy
+    }catch(e){
+      // The node no longer takes the invite's own ticket.
+      const problem=!mine&&e instanceof NodeError&&e.code==='refused'?new InviteLinkProblem('inactive'):e
+      if(!mine&&s.joining?.[id]&&over(problem)){settled(id);await save()}
+      throw problem
+    }
+  }
   /** Join with an invite. It is saved with its proof first, so a join that was cut short can be repeated while the proof is valid. */
   async function joinInvited(link:InviteLink,given?:RecipientProof){
     const id=inviteIdOfLink(link),before=s.joining?.[id]
@@ -606,7 +636,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     ;(s.joining??={})[id]=saved
     const recipient=usable(saved)
     await save()
-    if(!recipient&&saved.recipient)needsProof(saved.recipient)
+    if(!recipient&&saved.recipient){await checkInvite(link);needsProof(saved.recipient)}
     const scope={account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const}
     try{
       connections.delete(link.room)
@@ -614,8 +644,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       return await enter(link.room,{...scope,...saved},resync=>client.joinByLink(node,s.device,link,{...(recipient?{recipient}:{}),...recipients,...(resync?{resync:true}:{})}))
     }catch(e){
       if(rooms.has(link.room)&&!s.joining?.[id])throw e
-      const over=(e instanceof RoomFailure&&e.code!==undefined)||(e instanceof InviteLinkProblem&&e.problem==='inactive')||(await lastLink(link.inviteTicket)).expiresAt<=now()
-      if(over)settled(id)
+      if(over(e)||(await lastLink(link.inviteTicket)).expiresAt<=now())settled(id)
       else if(badProof(e)){
         // A proof that was refused is not kept. One saved earlier stays, unless it was the one that was refused.
         if(before&&!given)usable(before,true)
@@ -718,6 +747,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       catch(e){delete s.inviteLabels![made.inviteId];await client.abandonInvite(node,r.client,made.inviteId);throw e}
       return {inviteId:made.inviteId,url:made.url,...whom,...(name?{label:name}:{}),expiresAt:new Date(made.expiresAt).toISOString()}
     }),
+    checkInvite:link=>run(()=>checkInvite(link)),
     savedInvite:id=>run(async()=>findInvite({...s,rooms:Object.fromEntries(rooms)},id,now())),
     invites:room=>run(async()=>{
       const out:InviteInfo[]=[]

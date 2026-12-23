@@ -19,7 +19,7 @@ import {
   INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, isOneTime, issueInvite, ticketForGuest, verifyInvitePolicy,
   type InviteFor, type InviteJoin, type InviteLink, type InvitePolicyV4,
 } from './invite.js'
-import type {RecipientProof, RecipientVerifiers} from './proof.js'
+import {proofStart, type RecipientProof, type RecipientVerifiers} from './proof.js'
 import {InviteFailure} from './recipient.js'
 import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from './log.js'
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
@@ -285,11 +285,11 @@ export async function joinAsDevice(node:RoomNode,device:Device,args:{account:str
   const revoked=await loadRevocations(node,account,args.room)
   return joinExternal(node,device,{account,room:args.room,...(args.metaKey?{metaKey:args.metaKey}:{}),...(args.recipients?{recipients:args.recipients}:{}),proof:args.proof,revoked,...(args.postAs?{postAs:args.postAs}:{}),...(args.resync?{resync:true}:{})})
 }
-async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:string;metaKey?:Uint8Array;proof:CapabilityProof;auth?:CapabilityProof;postAs?:CapabilityProof;invite?:InviteJoin;revoked:Map<string,number>;recipients?:RecipientVerifiers;resync?:boolean}):Promise<RoomClient>{
+async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:string;metaKey?:Uint8Array;proof:CapabilityProof;auth?:CapabilityProof;postAs?:CapabilityProof;invite?:InviteJoin;/** The join is dated no earlier than this (ms), as far as `CLOCK_SKEW_MS` allows. */from?:number;revoked:Map<string,number>;recipients?:RecipientVerifiers;resync?:boolean}):Promise<RoomClient>{
   const verify={revoked:a.revoked,...(a.recipients?{recipients:a.recipients}:{})}
   for(let attempt=0;attempt<MAX_RETRIES;attempt++){
     const from=await latestRecord(node,a.account,a.room,verify)
-    const {room,record}=await externalJoin(device,{account:a.account,room:a.room,from,proof:a.proof,...(a.invite?{invite:a.invite}:{}),verify,...(a.resync?{resync:true}:{})})
+    const {room,record}=await externalJoin(device,{account:a.account,room:a.room,from,proof:a.proof,...(a.invite?{invite:a.invite}:{}),...(a.from?{at:Math.max(Date.now(),a.from)}:{}),verify,...(a.resync?{resync:true}:{})})
     const res=await publish(slotStore(node,a.auth??a.proof),a.room,record.epoch,JSON.stringify(record),nextValidator(a.account,a.room,from,verify))
     if(!res.won)continue
     const c:RoomClient={account:a.account,room:a.room,...(a.metaKey?{metaKey:a.metaKey}:{}),state:room,proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),revoked:a.revoked,holders:{},seen:{},invited:{}}
@@ -343,7 +343,11 @@ async function sweepInvites(node:RoomNode,c:RoomClient,now=Date.now()){
     }catch{/* another room's invite, or the next write tries again */}
   }
 }
-async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>){
+/**
+ * The policy of the invite a link opened, read from the node and checked: signed by a device that may invite, about this
+ * very invite, and still on at `now`. Call it before a proof is asked for or made. An `InviteLinkProblem` says what is wrong.
+ */
+export async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>,now=Date.now()):Promise<InvitePolicyV4>{
   const id=inviteIdOfLink(link)
   const raw=await node.get(invitePolicyKey(id))
   if(!raw)throw new InviteLinkProblem('inactive')
@@ -357,6 +361,7 @@ async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,number>
   const ticket=await lastLink(link.inviteTicket).then(l=>l.cid,()=>undefined)
   // The sealed invite and the policy describe one invite: the same space, ticket, end and use.
   if(policy.inviteId!==id||policy.spaceId!==link.spaceId||policy.ticketCid!==ticket||policy.proof.root!==link.inviteTicket.root||policy.expiresAt!==link.expiresAt||isOneTime(policy)!==link.oneTime)throw new InviteLinkProblem('damaged')
+  if(now>policy.expiresAt)throw new InviteLinkProblem('expired')
   return policy
 }
 const inviteIsOff=async(node:RoomNode,inviteId:string)=>isOffStatus(await node.get(inviteStatusKey(inviteId)))
@@ -469,7 +474,7 @@ export async function joinByLink(node:RoomNode,device:Device,link:InviteLink,arg
   const policy=await policyOf(node,link,revoked)
   const ticket=await ticketForGuest(link,device.id)
   const joinInfo:InviteJoin={policy,...(args.recipient?{recipient:args.recipient}:{})}
-  return joinExternal(node,device,{account:link.account,room:link.room,metaKey:link.metaKey,proof:ticket,...(args.auth?{auth:args.auth}:{}),invite:joinInfo,revoked,...(args.recipients?{recipients:args.recipients}:{}),...(args.resync?{resync:true}:{})})
+  return joinExternal(node,device,{account:link.account,room:link.room,metaKey:link.metaKey,proof:ticket,...(args.auth?{auth:args.auth}:{}),invite:joinInfo,from:proofStart(args.recipient),revoked,...(args.recipients?{recipients:args.recipients}:{}),...(args.resync?{resync:true}:{})})
 }
 
 // ---------- online admit fallback ----------

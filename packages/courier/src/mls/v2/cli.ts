@@ -31,11 +31,11 @@ import { checkMlsApproval, createMlsRequest, readMlsOrders } from '../private-me
 import { canonicalAccount } from './capability.js';
 import { linkProblem } from './compat.js';
 import { INVITE_PROBLEM_MESSAGES, InviteLinkProblem, inviteProblem, LinkVersionError, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
-import { inviteIdOfLink, invitePolicyKey, ticketForGuest, type InviteLink } from './invite.js';
-import { createWalletLookup, createXHandleLookup, parseRecipientInput, resolveRecipient, type WalletLookup, type XHandleLookup } from './lookup.js';
+import type { InviteLink } from './invite.js';
+import { createWalletLookup, createXHandleLookup, parseRecipientInput, RecipientError, resolveRecipient, type WalletLookup, type XHandleLookup } from './lookup.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
 import { credentialProof, walletProof, walletProofMessage, type JoinBinding, type RecipientProof, type RecipientVerifiers } from './proof.js';
-import { describeRecipient, InviteFailure, isObj, validRecipient, type Recipient } from './recipient.js';
+import { describeRecipient, InviteFailure, type Recipient } from './recipient.js';
 import { findInvite, joinsAsOwner, openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
 
 export { AgentError } from '../agent-vault.js';
@@ -180,7 +180,7 @@ function commandHelp(command: string, prog: string): string | undefined {
         `one, join prints the \`${prog} credential acquire\` command that gets it. A link for a wallet prints a message to sign.\n`;
     case 'credential':
       return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n` +
-        `       ${prog} credential acquire --x @<handle> [--method public_post] [--post-url <link>] [--profile <name>]\n` +
+        `       ${prog} credential acquire --x @<handle> [--post-url <link>] [--profile <name>]\n` +
         `       ${prog} credential show [--email <addr> | --x @<handle>] [--profile <name>]\n\n` +
         `Email: the first call sends a code to the inbox, the second reads it with --code-stdin.\n` +
         `X: the first call prints a text to post on X, the second takes the link of that post with --post-url. No browser is\n` +
@@ -720,6 +720,14 @@ function savedInvite(dir: string, inviteId: string, now: number) {
  * The proof that this profile may use an invite for one recipient, from what it already holds. A device that is named
  * itself needs none. Otherwise the error names the one command that gets the proof.
  */
+/** What went wrong, with the real time to wait when the service gave one. */
+function withWait(error: Error): string {
+  const seconds = error instanceof RecipientError ? error.retryAfterSeconds : undefined;
+  if (!seconds) return error.message;
+  const [n, unit] = seconds < 60 ? [seconds, 'second'] : seconds <= 5400 ? [Math.ceil(seconds / 60), 'minute'] : [Math.ceil(seconds / 3600), 'hour'];
+  return error.message.replace(/Try again (in an hour|in a moment|tomorrow)/, `Try again in ${n} ${unit}${n === 1 ? '' : 's'}`);
+}
+
 async function proofFor(binding: JoinBinding, { dir, name, key, flags, deps, prog }: { dir: string; name: string; key: SessionKey; flags: Flags; deps: AgentDeps; prog: string }): Promise<RecipientProof | undefined> {
   const { kind, value } = binding.recipient;
   const holderSeed = Buffer.from(key.jwk.d, 'base64url');
@@ -740,7 +748,7 @@ async function proofFor(binding: JoinBinding, { dir, name, key, flags, deps, pro
       const store = new StoredXCredentials(dir, deps.credentialDeps?.verifyX);
       const stored = store.list(at).find((x) => x.xAccountId === value);
       if (stored) return credentialProof(binding, { credential: stored.credential, holderSeed });
-      throw new AgentError('needs-x-proof', `This link is for one X account (x:${value}). Run \`${prog} credential acquire --x @<handle> --profile ${name}\` with that account's handle, post the text it prints, ${retry}`);
+      throw new AgentError('needs-x-proof', `This link is for one X account (x:${value}, https://x.com/i/user/${value}). Run \`${prog} credential acquire --x @<handle> --profile ${name}\` with that account's handle, post the text it prints, ${retry}`);
     }
     case 'wallet': {
       if (flags['wallet-sig']) return walletProof(binding, flags['wallet-sig']);
@@ -787,21 +795,9 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
     if (session.profile.kind === 'manager' && grant && joinsAsOwner(`did:pkh:eip155:${grant.chainId}:${grant.address}`, link)) return enter();
     // Already in the room, or a join that was cut short and whose saved proof is still valid.
     if (saved?.state === 'joined' || (saved?.recipient?.ready && !flags['wallet-sig'])) return enter();
-    const inviteId = inviteIdOfLink(link);
-    let who: unknown = saved?.recipient && { kind: saved.recipient.kind, value: saved.recipient.identifier };
-    if (!who) {
-      // Read who the link is for, through this device's own ticket, before joining.
-      try {
-        const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: saved?.proof ?? await ticketForGuest(link, guest), via: 'invite' });
-        const text = await conn.node.get(invitePolicyKey(inviteId));
-        const policy: unknown = text === undefined ? undefined : JSON.parse(text);
-        if (isObj(policy) && policy.mode === 'for') who = policy.recipient;
-      } catch (error) {
-        if (error instanceof NodeError || error instanceof AgentError) throw error;
-        // Joining reads the invite again and says what is wrong with it.
-      }
-    }
-    return enter(validRecipient(who) ? await proofFor({ inviteId, room: link.room, guest, recipient: who }, { dir, name, key, flags, deps, prog }) : undefined);
+    // The whole invite is checked before anyone is asked for a proof: signed, still on, and for the recipient it was saved for.
+    const policy = await session.rooms.checkInvite(link);
+    return enter(policy.mode === 'for' ? await proofFor({ inviteId: policy.inviteId, room: policy.room, guest, recipient: policy.recipient }, { dir, name, key, flags, deps, prog }) : undefined);
   }, prog, { refresh: false });
 }
 
@@ -873,7 +869,7 @@ const watchHost: WatchHost = {
   safePost,
 };
 
-const CREDENTIAL_FLAGS = new Set(['help', 'profile', 'email', 'code', 'code-stdin', 'x', 'method', 'post-url']);
+const CREDENTIAL_FLAGS = new Set(['help', 'profile', 'email', 'code', 'code-stdin', 'x', 'post-url']);
 
 async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): Promise<number> {
   const parsed = legacyParseArgs(subArgv);
@@ -1066,7 +1062,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     }
   } catch (error) {
     if (error instanceof AgentError || error instanceof CourierError) {
-      deps.stderr(`error[${error.code}]: ${error.message}`);
+      deps.stderr(`error[${error.code}]: ${withWait(error)}`);
       return EXIT[error.code] ?? 1;
     }
     // Unknown failures: long token-like runs are redacted so no grant or key material can reach the terminal.

@@ -130,7 +130,7 @@ export function createXHandleLookup(o:{session:XLookupSession;fetch?:Fetch;origi
     const {siwe,signature,seed}=o.session
     const domain=/^(\S+) wants you to sign in with your Ethereum account:$/.exec(siwe.split('\n',1)[0]!)?.[1], address=siwe.split('\n')[1]??''
     if(!domain||!/^0x[0-9a-fA-F]{40}$/.test(address)||!/^Chain ID: 1$/m.test(siwe))return signInAgain()
-    const accountDid=`did:pkh:eip155:1:${address}`
+    const accountDid=`did:pkh:eip155:1:${toChecksumAddress(address.toLowerCase())}`
     const challenge=await call('/v1/x/lookup/challenge',{accountDid})
     const {nonce}=challenge.body
     if(challenge.status!==200)return problem(challenge)
