@@ -38,6 +38,9 @@ The following facts are generated from `@tinycloud/operations/operations.json`:
 - `tinycloud.registry.show` -> `tinycloud.registry.show@1`; surfaces: none; effects: read; postures: owner-openkey, delegate-session, local-owner-key, unauthenticated; sensitive output: no.
 - `get_secret` -> `tinycloud.secrets.get@1`; surfaces: local, hosted; effects: read, local_write; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `check_secrets_status` -> `tinycloud.secrets.status@1`; surfaces: local; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: no.
+- `manage_shares` -> `tinycloud.share.manage@1`; surfaces: local, hosted; effects: write, destructive, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: no.
+- `open_share` -> `tinycloud.share.open@1`; surfaces: local, hosted; effects: read, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: yes.
+- `publish_share` -> `tinycloud.share.publish@1`; surfaces: local, hosted; effects: write, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: no.
 - `share_email` -> `tinycloud.share.publish_email@1`; surfaces: local; effects: write, external; postures: delegate-session, owner-openkey, local-owner-key; sensitive output: no.
 - `execute_sql` -> `tinycloud.sql.execute@1`; surfaces: local, hosted, public; effects: write, destructive; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.
 - `query_sql` -> `tinycloud.sql.query@1`; surfaces: local, hosted, public, native; effects: read; postures: owner-openkey, delegate-session, local-owner-key; sensitive output: yes.

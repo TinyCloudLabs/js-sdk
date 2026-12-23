@@ -15,8 +15,10 @@ import {
 import { createRegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { WEBMCP_SCRIPT_PATH, agentDiscoveryRoutes } from "./agent-discovery.js";
+import { createTinyCloudEventsExtension, TINYCLOUD_EVENT_NAMES, type TinyCloudEventsOptions } from "./events.js";
 import { createOpenKeyTokenVerifier } from "./oauth.js";
 import { createTokenStatusChecker, type TokenStatusChecker, type TokenStatusConfig } from "./token-status.js";
+import { createOAuthGrantPuller, createSessionKeyRequestVerifier, deriveOAuthGrantEndpoint, type OAuthGrantPullConfig, type OAuthGrantPuller } from "./oauth-grant.js";
 import {
   createRateLimits,
   rateLimitedToolResult,
@@ -66,7 +68,7 @@ const REQUIRED_SCOPE = "tinycloud:mcp";
  */
 const ADVERTISED_SCOPES = [REQUIRED_SCOPE, "offline_access"];
 const MCP_CORS_ALLOWED_HEADERS =
-  "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name";
+  "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name, Mcp-Param";
 const MCP_CORS_EXPOSED_HEADERS = "WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version";
 const LOCAL_CLI_PACKAGE = ["@tinycloud", "cli"].join("/");
 const LOCAL_MCP_PACKAGE = ["@tinycloud", "mcp"].join("/");
@@ -82,6 +84,8 @@ export interface HostedMcpConfig extends RemoteStoreConfig {
    * signed token claims are checked.
    */
   readonly introspection?: Omit<TokenStatusConfig, "resourceUrl">;
+  /** Optional override for pulling pre-approved single-consent OAuth grants (defaults to deriving from `introspection`). */
+  readonly oauthGrant?: OAuthGrantPullConfig;
   /**
    * Rate limits for the public connector. Omit to turn limiting off (the default); see `rate-limit.ts`.
    * State is in memory and per process.
@@ -104,6 +108,11 @@ export interface HostedMcpConfig extends RemoteStoreConfig {
    * is not found.
    */
   readonly museChallenge?: string;
+  /** Optional SEP-3415 MCP Events overrides (webhook sender/store/trustedOrigins/intervals). */
+  readonly events?: Pick<
+    TinyCloudEventsOptions,
+    "webhookSender" | "webhookStore" | "trustedOrigins" | "checkIntervalMs" | "defaultNextPollMs" | "webhookTtlMs" | "now"
+  >;
 }
 
 export interface HostedMcpApp {
@@ -156,9 +165,11 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
     }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
     surfaces.push(restricted);
     restrictedStores.push({ label: prefix, store: restricted.store });
+    const sessionKeyUrl = new URL("./oauth/session-key", restrictedUrl);
     for (const owned of [
       restrictedUrl,
       connectUrl,
+      sessionKeyUrl,
       new URL(getOAuthProtectedResourceMetadataUrl(restrictedUrl)),
     ]) {
       restrictedByPath.set(owned.pathname, restricted);
@@ -219,8 +230,26 @@ function createHostedSurface(
   limits: RateLimits | undefined = undefined,
 ): HostedSurface {
   const connectPath = config.approvalPath ?? "/connect";
+  const sessionKeyPath = new URL("./oauth/session-key", resourceUrl).pathname;
   const issuer = String(config.oauthMetadata.issuer);
   const jwksUri = String(config.oauthMetadata.jwks_uri);
+  const sessionKeyVerifier = createSessionKeyRequestVerifier({
+    issuer,
+    audience: resourceUrl.toString(),
+    jwksUri,
+  });
+  const oauthGrantPuller: OAuthGrantPuller | undefined = config.oauthGrant !== undefined
+    ? createOAuthGrantPuller(config.oauthGrant)
+    : config.introspection === undefined
+      ? undefined
+      : createOAuthGrantPuller({
+          endpoint: deriveOAuthGrantEndpoint(config.introspection.endpoint),
+          clientId: config.introspection.clientId,
+          clientSecret: config.introspection.clientSecret,
+          authMethod: config.introspection.authMethod,
+          timeoutMs: config.introspection.timeoutMs,
+          fetch: config.introspection.fetch,
+        });
   const verifier = createOpenKeyTokenVerifier({
     issuer,
     audience: resourceUrl.toString(),
@@ -247,6 +276,34 @@ function createHostedSurface(
     : "hosted";
   const store = new RemoteTenantStore({ ...config, publicUrl: resourceUrl });
   const registryVerdictCache = createRegistryVerdictCache();
+  const eventsExtension = surface === "hosted"
+    ? createTinyCloudEventsExtension({
+      getPrincipal: (ctx) => {
+        const authInfo = ctx.http?.authInfo;
+        const nativeOwner = typeof authInfo?.extra?.nativeOwnerDid === "string"
+          ? authInfo.extra.nativeOwnerDid
+          : undefined;
+        if (nativeOwner !== undefined) return `native:${nativeOwner}`;
+        const subject = authInfo?.extra?.subject;
+        return typeof subject === "string" && subject.length > 0 ? subject : null;
+      },
+      resolveTarget: async (principal) => {
+        if (principal === null || principal.length === 0) return undefined;
+        if (principal.startsWith("native:")) {
+          const ownerDid = principal.slice("native:".length);
+          return { profile: "agent", stateRoot: store.nativeTenantStateRoot(ownerDid) };
+        }
+        // Check for an existing session without calling initializeTenant so erased tenants are never recreated.
+        if (!(await store.hasStoredSession(principal))) return undefined;
+        return { profile: "agent", stateRoot: store.tenantStateRoot(principal) };
+      },
+      ...(store.nodeDestinationCheck === undefined ? {} : { nodeDestinationCheck: store.nodeDestinationCheck }),
+      registryVerdictCache,
+      enableWebhooks: true,
+      onerror: () => writeDiagnostic("MCP events error"),
+      ...config.events,
+    })
+    : undefined;
   const nativeServiceIdentityEnabled = surface === "hosted" && config.nativeServiceCredential !== undefined;
   if (nativeServiceIdentityEnabled) void store.nativeServiceIdentity().catch(() => undefined);
   const handler = createMcpHandler(async ({ authInfo }) => {
@@ -305,6 +362,7 @@ function createHostedSurface(
       { name: MCP_SERVER_NAME, version: MCP_VERSION },
       {
         jsonSchemaValidator: validator,
+        ...(eventsExtension === undefined ? {} : { extensions: [eventsExtension] }),
         instructions: buildMcpInstructions({
           surface,
           native: nativeOwner !== undefined,
@@ -490,6 +548,12 @@ function createHostedSurface(
           websiteUrl: "https://docs.tinycloud.xyz/cli/mcp",
           repository: { source: "github", url: "https://github.com/TinyCloudLabs/js-sdk", subfolder: "packages/mcp" },
           remotes: [{ type: "streamable-http", url: resourceUrl.toString() }],
+          extensions: {
+            "io.modelcontextprotocol/events": {
+              deliveryModes: ["poll", "push", "webhook"],
+              events: [...TINYCLOUD_EVENT_NAMES],
+            },
+          },
         };
         if (identity !== undefined) {
           card["x-tinycloud-native-auth"] = {
@@ -561,6 +625,20 @@ function createHostedSurface(
       if (limits !== undefined && url.pathname === connectPath) {
         const blocked = refuseAddress(limits, request, "approval");
         if (blocked !== undefined) return blocked;
+      }
+      if (url.pathname === sessionKeyPath) {
+        if (request.method !== "POST") return methodNotAllowed("POST");
+        const rawAuth = request.headers.get("authorization") ?? "";
+        const match = /^Bearer\s+(\S+)$/i.exec(rawAuth.trim());
+        if (!match) return json({ error: "unauthorized" }, 401);
+        let subject: string;
+        try {
+          ({ subject } = await sessionKeyVerifier.verify(match[1]!));
+        } catch {
+          return json({ error: "unauthorized" }, 401);
+        }
+        const ask = await store.prepareOAuthBootstrap(subject, { includePersonalCatalog: true });
+        return json(ask, 200);
       }
       if (url.pathname === connectPath) {
         if (request.method !== "GET") return methodNotAllowed("GET");
@@ -704,7 +782,15 @@ function createHostedSurface(
       if (auth instanceof Response) {
         response = auth;
       } else {
-        const connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
+        let connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
+        if (!connected && oauthGrantPuller !== undefined && typeof subject === "string") {
+          const ownerDids = Array.isArray(auth.extra?.ownerDids)
+            ? auth.extra.ownerDids.filter((did): did is string => typeof did === "string")
+            : [];
+          if (ownerDids.length > 0) {
+            connected = await store.claimOAuthGrant(subject, ownerDids, oauthGrantPuller, auth.token);
+          }
+        }
         const connectAllowedByFilter = !readOnly && (toolsets === undefined || toolsets.includes("auth"));
         const callingConnect = connected && connectAllowedByFilter && request.method === "POST"
           ? await isConnectToolCall(request)

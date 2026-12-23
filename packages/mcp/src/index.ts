@@ -3,3 +3,4 @@ export { createTinyCloudMcpServer, serveTinyCloudMcp, MCP_SERVER_NAME, MCP_VERSI
 export { registerTinyCloudTools, TOOL_NAMES } from "./tools.js";
 export { canonicalMcpAdapterResult, toMcpToolResult } from "./results.js";
 export { createHostedMcpApp, type HostedMcpApp, type HostedMcpConfig } from "./http.js";
+export { createTinyCloudEventsExtension, TINYCLOUD_EVENT_NAMES, type TinyCloudEventName, type TinyCloudEventsOptions } from "./events.js";

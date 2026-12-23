@@ -102,7 +102,7 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
   resources.push(() => client.close());
 
   const tools = await client.listTools();
-  // Covers the consolidated hosted /mcp tool matrix (17 tools + connect_account when unconnected).
+  // Covers the consolidated hosted /mcp tool matrix (24 tools + connect_account when unconnected).
   // Tuple order: name, readOnlyHint, destructiveHint, idempotentHint, openWorldHint.
   expect(tools.tools.map(({ name, annotations }) => [
     name, annotations?.readOnlyHint, annotations?.destructiveHint,
@@ -122,6 +122,9 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
     ["query_sql", true, false, true, true],
     ["execute_sql", false, true, false, true],
     ["get_secret", false, false, true, true],
+    ["publish_share", false, false, false, true],
+    ["open_share", true, false, true, true],
+    ["manage_shares", false, true, false, true],
     ["get_apps_context", true, false, true, false],
     ["read_app_records", true, false, true, false],
     ["write_app_records", false, true, false, false],
@@ -134,7 +137,7 @@ test("official Streamable HTTP client authenticates and starts delegated setup",
     ["reply_feed_card", false, false, false, true],
     ["connect_account", false, false, true, false],
   ]);
-  expect(tools.tools).toHaveLength(22);
+  expect(tools.tools).toHaveLength(25);
   expect(tools.tools.map((tool) => tool.name)).toContain("connect_account");
   // TC-834 scopes secrets status to local/stdio; hosted lacks a persistent
   // reauthorization path for a server-revoked session (TC-896).

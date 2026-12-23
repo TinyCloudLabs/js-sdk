@@ -1,5 +1,24 @@
 # @tinycloud/mcp
 
+## 0.19.0
+
+### Minor Changes
+
+- 775d86c: Support single-approval OpenKey OAuth sign-in and bootstrap delegation: expose JWKS-authenticated `POST /oauth/session-key` (and per-surface `POST /<surface>/oauth/session-key`) returning only the tenant's public Ed25519 session key, and automatically pull and verify pre-approved bootstrap delegations from OpenKey's `/api/oauth/resource/mcp-grant` on the first authenticated MCP request.
+
+  Details: TC-2170, TC-1366
+
+## 0.18.0
+
+### Minor Changes
+
+- 6bae31b: Upgrade `@modelcontextprotocol/server` and `@modelcontextprotocol/client` to `2.6.0` (`@modelcontextprotocol/node` to `2.1.3`) and add SEP-3415 MCP Events (`io.modelcontextprotocol/events`).
+  - Register three delegated TinyCloud event types on hosted `/mcp` and local `stdio`: `tinycloud.record.changed`, `tinycloud.feed.responded`, and `tinycloud.grant.expiring`.
+  - Support all three SEP-3415 delivery modes (`poll`, `push`, and Standard Webhooks signed `webhook` via `nodeWebhookSender()`) with per-principal subscription isolation.
+  - Advertise `io.modelcontextprotocol/events` on `/.well-known/mcp/server-card.json` and allow `Mcp-Param` in MCP CORS preflight headers.
+
+  Details: TC-4783
+
 ## 0.17.0
 
 ### Minor Changes

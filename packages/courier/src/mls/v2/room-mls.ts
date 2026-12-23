@@ -15,7 +15,7 @@ import {base64urlnopad} from '@scure/base'
 import {
   clientStateDecoder, clientStateEncoder, contentTypes, createApplicationMessage, createCommit,
   createGroup as mlsCreateGroup, createGroupInfoWithExternalPubAndRatchetTree, decode, defaultCredentialTypes,
-  defaultProposalTypes, encode, generateKeyPackageWithKey, getCiphersuiteImpl, joinGroupExternal,
+  defaultExtensionTypes, defaultProposalTypes, encode, generateKeyPackageWithKey, getCiphersuiteImpl, joinGroupExternal,
   joinGroupWithExtensions, makeCustomExtension, makeKeyPackageRef, mlsMessageDecoder, mlsMessageEncoder,
   nodeTypes, privateKeyPackageDecoder, processKeyPackage, processMessage, protocolVersions, wireformats,
   zeroOutUint8Array,
@@ -30,6 +30,7 @@ import {
   type CapabilityProof, type CourierAbility, type RevokedSet, type VerifiedCapability,
 } from './capability.js'
 import {verifyInviteJoin, type InviteJoin, type RecipientVerifiers} from './invite.js'
+import {publishedLeaves} from './tree.js'
 
 export const GROUP_LABEL='xyz.tinycloud.courier/mls/v2/group'
 const SUITE='MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'
@@ -87,8 +88,10 @@ export interface VerifyOptions{
   recipients?:RecipientVerifiers
 }
 
-export class RoomFailure extends Error {constructor(message:string){super(`room: ${message}`);this.name='RoomFailure'}}
-const fail=(message:string):never=>{throw new RoomFailure(message)}
+/** Why an invite no longer lets this device in: it was used by another device, or turned off. */
+export type RoomFailureCode='invite-used'|'invite-off'
+export class RoomFailure extends Error {constructor(message:string,readonly code?:RoomFailureCode){super(`room: ${message}`);this.name='RoomFailure'}}
+const fail=(message:string,code?:RoomFailureCode):never=>{throw new RoomFailure(message,code)}
 
 // ---------- encoding ----------
 const b64=(b:Uint8Array)=>base64urlnopad.encode(b)
@@ -222,6 +225,17 @@ export function restoreUnpublished(g:Room){
   const key=floorKey(w,state)
   floors.delete(key);floors.set(key,{epoch:state.groupContext.epoch,hash})
 }
+/** `after`, the state a commit made from `before`, is the durable one after all: its commit won, and trying other records against `before` had restored that. */
+export function keepPublished(before:Room,after:Room){
+  const w=parseSecret(before),state=decode(clientStateDecoder,unb64(w.client)),next=parseSecret(after)
+  if(next.account!==w.account||next.room!==w.room||next.me!==w.me)fail('room state belongs to another room or device')
+  if(!state)return
+  if(after.epoch<=Number(state.groupContext.epoch))fail('room state is not a later one')
+  spentStates.add(stateDigest(w));bounded(spentStates)
+  committed.add(epochKey(w,state));bounded(committed)
+  const key=floorKey(w,state)
+  floors.delete(key);floors.set(key,{epoch:BigInt(after.epoch),hash:stateDigest(next)});bounded(floors)
+}
 
 // ---------- GroupInfo ----------
 // RFC 9420 SignWithLabel(GroupInfoTBS). MLSMessage = version(2)|wireformat(2)|GroupInfo, and
@@ -297,8 +311,8 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
 
 /**
  * Verify a record without group state, as a device that is about to join from its GroupInfo does:
- * the GroupInfo is for this room and epoch, signed by `auth.by`, carries the digest of `auth`, and
- * `auth.by` holds the capability its declared actions need.
+ * the GroupInfo is for this room and epoch, signed by `auth.by`, carries the digest of `auth` and the whole
+ * member tree with `auth.by` in it, and `auth.by` holds the capability its declared actions need.
  */
 export async function verifyRecord(record:CommitRecord,account:string,room:string,opts:VerifyOptions={}):Promise<{gi:GroupInfo}>{
   if(!record||record.v!==2||record.room!==room||!Number.isSafeInteger(record.epoch)||record.epoch<0)fail('malformed record')
@@ -311,8 +325,43 @@ export async function verifyRecord(record:CommitRecord,account:string,room:strin
   const ext=gi.extensions.find(e=>e.extensionType===AUTH_EXT)
   if(!ext||!eq(ext.extensionData as Uint8Array,authDigest(record.auth)))fail('groupInfo does not carry this record auth')
   if(!groupInfoSignedBy(bytes,ed25519KeyOfDid(record.auth.by)!))fail('groupInfo is not signed by the record signer')
+  if(!inPublishedRoom(gi,record.auth.by))fail('record signer is not in the published member tree')
   await authorize(record.auth,opts)
   return {gi}
+}
+
+// ---------- room history ----------
+/** Whether a device is in the room a GroupInfo describes. A GroupInfo without its whole tree names nobody. */
+function inPublishedRoom(gi:GroupInfo,device:string){
+  const ext=gi.extensions.find(e=>e.extensionType===defaultExtensionTypes.ratchet_tree)
+  const tree=ext&&ext.extensionData instanceof Uint8Array?publishedLeaves(ext.extensionData,gi.groupContext.treeHash):undefined
+  const key=ed25519KeyOfDid(device)
+  return !!key&&!!tree?.some(l=>l.identity===device&&eq(l.key,key))
+}
+/**
+ * What a record may say after the one before it. Members applying a record and devices reading the room from outside
+ * both decide it here. `present` tells whether a device was in the room before the record.
+ */
+function follow(prev:{at:number;off:readonly string[];spent:readonly string[]},auth:CommitAuth,present:(device:string)=>boolean):{spent:string[];off:string[]}{
+  // A join under an invite that the room history has already turned off is refused. The test reads only the room
+  // history and this record (never the node's status marker or a clock), so everyone decides it identically:
+  // a join recorded before the off record stays, one recorded after it is skipped like any other invalid slot.
+  if(auth.invite&&prev.off.includes(auth.invite.policy.inviteId))fail('invite was turned off')
+  if(auth.at<prev.at)fail('record time goes backwards')
+  const off=[...prev.off,...(auth.actions.off??[]).filter(id=>!prev.off.includes(id))]
+  if(!sameList(auth.off,off))fail('record off list does not match room history')
+  // A one-person invite works once; the device that used it may come back with it while it still has its place.
+  const once=auth.invite?.policy.mode==='person'?auth.invite.policy.inviteId:undefined
+  const reused=once!==undefined&&prev.spent.includes(once)
+  if(reused&&!present(auth.by))fail('invite already used')
+  const spent=once!==undefined&&!reused?[...prev.spent,once]:[...prev.spent]
+  if(!sameList(auth.spent,spent))fail('record spent list does not match room history')
+  return {spent,off}
+}
+/** Check that `next` continues the room from `prev`, for a device that holds no room state. Both must verify on their own. */
+export function checkFollows(prev:CommitRecord,next:CommitRecord):void{
+  if(next.epoch!==prev.epoch+1)fail('record is not for the next epoch')
+  follow(prev.auth,next.auth,device=>inPublishedRoom(decodeGroupInfo(prev.groupInfo).gi,device))
 }
 
 // ---------- record time ----------
@@ -413,12 +462,12 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   const {id,seed,pub}=deviceKey(me)
   const at=creationTime(args.at,args.from.auth.at)
   // The room's own record says whether this invite is still on; the same rule every member applies in advance().
-  if(args.invite&&args.from.auth.off.includes(args.invite.policy.inviteId))fail('this invitation was turned off')
+  if(args.invite&&args.from.auth.off.includes(args.invite.policy.inviteId))fail('this invitation was turned off','invite-off')
   const epoch=args.from.epoch+1
   const once=args.invite?.policy.mode==='person'?args.invite.policy.inviteId:undefined
   const used=once!==undefined&&args.from.auth.spent.includes(once)
-  // A one-person invite works once; the device that used it may rejoin with it (members check that it is in the room).
-  if(used&&!args.resync)fail('this invite was already used')
+  // A one-person invite works once; the device that used it may rejoin with it while it is still in the room.
+  if(used&&(!args.resync||!inPublishedRoom(gi,id)))fail('this invite was already used','invite-used')
   const spent=once!==undefined&&!used?[...args.from.auth.spent,once]:args.from.auth.spent
   const auth:CommitAuth={v:2,account,room:args.room,epoch,kind:'external',by:id,at,proof:args.proof,actions:{},...(args.invite?{invite:args.invite}:{}),spent,off:args.from.auth.off}
   await authorize(auth,args.verify??{})
@@ -473,19 +522,7 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
   if(record.kind==='create')fail('create record after epoch 0')
   const {gi}=await verifyRecord(record,w.account,w.room,opts)
   const auth=record.auth
-  // A join under an invite that the room history has already turned off is refused. The test reads only this
-  // state and this record (never the node's status marker or a clock), so every member decides it identically:
-  // a join recorded before the off record stays, one recorded after it is skipped like any other invalid slot.
-  if(auth.invite&&w.off!.includes(auth.invite.policy.inviteId))fail('invite was turned off')
-  if(auth.at<w.at)fail('record time goes backwards')
-  const invite=auth.invite
-  const expectOff=[...w.off!,...(auth.actions.off??[]).filter(id=>!w.off!.includes(id))]
-  if(!sameList(auth.off,expectOff))fail('record off list does not match room history')
-  const once=invite?.policy.mode==='person'?invite.policy.inviteId:undefined
-  const reused=once!==undefined&&w.spent.includes(once)
-  if(reused&&!leaves(state.ratchetTree).some(l=>l.id===auth.by))fail('invite already used')
-  const expectSpent=once!==undefined&&!reused?[...w.spent,once]:w.spent
-  if(!sameList(auth.spent,expectSpent))fail('record spent list does not match room history')
+  const {spent,off}=follow({at:w.at,off:w.off!,spent:w.spent},auth,device=>!!leafOf(state.ratchetTree,device))
   const m=decodeMessage('commit',record.commit)
   const external=record.kind==='external'
   if(external){
@@ -551,7 +588,7 @@ export async function advance(g:Room,record:CommitRecord,opts:VerifyOptions={}):
     if(leaves(r.newState.ratchetTree).length>MAX_ROOM_MEMBERS)fail('room is full')
   }
   if(w.me===auth.by)committed.add(epochKey(w,state))
-  return save({...w,at:auth.at,spent:expectSpent,off:expectOff},r.newState,hash)
+  return save({...w,at:auth.at,spent,off},r.newState,hash)
 }
 
 // ---------- application messages ----------
@@ -619,4 +656,6 @@ export async function open(g:Room,packet:string,opts:{at?:number;revoked?:Revoke
 export function members(g:Room){const {state}=load(g);return state.groupActiveState.kind==='active'?leaves(state.ratchetTree).map(l=>l.id):[]}
 /** This device's did:key in a room state. */
 export function me(g:Room){return parseSecret(g).me}
+/** One-person invites used so far in a room state. */
+export function spentInvites(g:Room):readonly string[]{return parseSecret(g).spent}
 export {CLOCK_SKEW_MS}

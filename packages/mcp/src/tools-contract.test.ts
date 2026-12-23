@@ -118,16 +118,19 @@ test("every tool binding has concise description <= 220 chars and non-empty tool
   }
 });
 
-test("hosted /mcp tools/list omits outputSchema, stays under 5,500 rough tokens across all 22 tools, and has strict flat schemas", async () => {
+test("hosted /mcp tools/list omits outputSchema, stays under 6,000 rough tokens, and has strict flat schemas", async () => {
   const { connect } = await startTestHosted();
   const client = await connect("/mcp");
   const listed = await client.listTools();
   const wireBytes = Buffer.byteLength(JSON.stringify(listed), "utf8");
   const roughTokens = Math.ceil(wireBytes / 4);
 
-  expect(roughTokens).toBeLessThan(5500);
+  expect(roughTokens).toBeLessThan(6000);
   expect(listed.tools.map((t) => t.name)).toContain("connect_account");
   expect(listed.tools.map((t) => t.name)).toContain("get_apps_context");
+  expect(listed.tools.map((t) => t.name)).toContain("publish_share");
+  expect(listed.tools.map((t) => t.name)).toContain("open_share");
+  expect(listed.tools.map((t) => t.name)).toContain("manage_shares");
 
   for (const tool of listed.tools) {
     expect(tool.outputSchema).toBeUndefined();
@@ -160,7 +163,7 @@ test("connected tenant hides connect_account from tools/list and instructions, w
   const listed = await client.listTools();
   const names = listed.tools.map((t) => t.name);
   expect(names).not.toContain("connect_account");
-  expect(names).toHaveLength(21);
+  expect(names).toHaveLength(24);
 
   const instructions = client.getInstructions() ?? "";
   expect(instructions).not.toContain("connect_account");

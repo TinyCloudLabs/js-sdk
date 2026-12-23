@@ -21,6 +21,8 @@ export default defineConfig({
     "@modelcontextprotocol/server",
     "@modelcontextprotocol/server/stdio",
     "@modelcontextprotocol/server/validators/ajv",
+    "@modelcontextprotocol/server/ext/events",
+    "@modelcontextprotocol/server/ext/events/node",
     "@modelcontextprotocol/node",
     "@tinycloud/node-sdk",
     "@tinycloud/sdk-core",
