@@ -60,7 +60,8 @@ export function toMcpToolResult(
         options.operationId === "tinycloud.apps.query") &&
       serialized.length > 100_000
     ) {
-      const sql = options.operationId?.startsWith("tinycloud.sql.") ||
+      const feed = options.operationId === "tinycloud.feed.responses";
+      const sql = feed || options.operationId?.startsWith("tinycloud.sql.") ||
         options.operationId === "tinycloud.apps.query";
       const readTool = (options.operationId === "tinycloud.kv.get" || options.operationId === "tinycloud.sql.query")
         ? bindings.find((binding) => bindingMatchesOperation(binding, "tinycloud.read"))
@@ -75,6 +76,8 @@ export function toMcpToolResult(
             ? `The serialized result exceeds the hosted 100,000-character limit. Use ${readTool.name} with the original ${sql ? "SQL query and parameters" : "space and key"} as a ${sql ? "sql" : "kv"} resource for complete, digest-bound pages.`
             : options.operationId === "tinycloud.read"
               ? "The serialized page exceeds the hosted 100,000-character limit. Reduce pageBytes while retaining the same resource and expected binding."
+              : feed
+                ? "The result exceeds 100,000 characters. Use a smaller limit."
               : sql
                 ? "The result exceeds 100,000 characters. Select fewer columns or rows, add a WHERE filter or a smaller LIMIT, or aggregate the data."
                 : "The result exceeds 100,000 characters. Request fewer keys, narrow the prefix, or use a smaller page size.",

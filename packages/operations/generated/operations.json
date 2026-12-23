@@ -15751,17 +15751,18 @@
       "id": "tinycloud.feed.handling",
       "version": 1,
       "title": "Record TinyCloud One Feed response handling",
-      "description": "Record acknowledged, succeeded, or failed handling for an owner's Feed response in this agent's Feed output database.",
+      "description": "Record acknowledged, succeeded, or failed handling for an owner's Feed response in this agent's Feed output database. The card identity must be the one in the response, because the first record for a responseId is kept.",
       "input": {
         "type": "object",
         "properties": {
           "agent": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$",
-            "description": "Feed agent token."
+            "description": "The --agent name from `tinycloud feed connect`."
           },
           "space": {
-            "type": "string"
+            "type": "string",
+            "description": "Defaults to applications."
           },
           "cardId": {
             "type": "string",
@@ -15785,7 +15786,8 @@
           "handlingId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "Your own unique ID; reuse it to retry."
           },
           "phase": {
             "type": "string",
@@ -15797,8 +15799,8 @@
           },
           "createdAt": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "format": "date-time"
           },
           "detail": {
             "type": "object",
@@ -17168,10 +17170,11 @@
           "agent": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$",
-            "description": "Feed agent token."
+            "description": "The --agent name from `tinycloud feed connect`."
           },
           "space": {
-            "type": "string"
+            "type": "string",
+            "description": "Defaults to applications."
           },
           "cardId": {
             "type": "string",
@@ -17258,12 +17261,13 @@
           },
           "createdAt": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "format": "date-time"
           },
           "payload": {
             "type": "object",
-            "additionalProperties": {}
+            "additionalProperties": {},
+            "description": "Earlier replies stay unless payload.replies is set."
           }
         },
         "required": [
@@ -18679,10 +18683,11 @@
           "agent": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$",
-            "description": "Feed agent token."
+            "description": "The --agent name from `tinycloud feed connect`."
           },
           "space": {
-            "type": "string"
+            "type": "string",
+            "description": "Defaults to applications."
           },
           "cardId": {
             "type": "string",
@@ -18708,8 +18713,8 @@
           },
           "createdAt": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "format": "date-time"
           }
         },
         "required": [
@@ -20131,14 +20136,16 @@
           "agent": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$",
-            "description": "Feed agent token."
+            "description": "The --agent name from `tinycloud feed connect`."
           },
           "space": {
-            "type": "string"
+            "type": "string",
+            "description": "Defaults to applications."
           },
           "afterSequence": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Exclusive; pass the previous lastSequence."
           },
           "limit": {
             "type": "integer",
@@ -20148,7 +20155,8 @@
           "cardId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "Filters after limit: keep paging while hasMore, even at count 0."
           }
         },
         "required": [

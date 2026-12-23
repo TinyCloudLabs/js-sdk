@@ -46,7 +46,7 @@ function createSqliteHandle(): FeedDatabase {
   };
 }
 
-async function createFeedFixture(agent = "holden_test") {
+async function createFeedFixture(agent = "feed_test") {
   const outputDb = createSqliteHandle();
   const responsesDb = createSqliteHandle();
   const init = await initializeFeedDatabases({ output: outputDb, responses: responsesDb });
@@ -393,10 +393,14 @@ describe("TinyCloud Feed operations (TC-3127)", () => {
     expect(accepts({})).toBe(true);
     for (const name of ["", "a/b", "../x", "a b", "a?b", "a#b", "a%2Fb", "*", "x".repeat(129)]) expect(accepts({ agent: name })).toBe(false);
     const uri = "tinycloud:pkh:eip155:1:0x1111111111111111111111111111111111111111:";
-    expect(accepts({ space: `${uri}applications` })).toBe(true);
-    for (const space of ["a/b", `${uri}secrets/sql`, `${uri}secrets?x`, `${uri}secrets#x`, `${uri}secrets `, `${uri}*`]) {
-      expect(accepts({ space })).toBe(false);
+    const didKey = "tinycloud:key:z6MkjHi79SMX4doJyo2w7jDTM6Fa7iX6EVZWXNbJ6RzBm3Wi:";
+    for (const name of ["applications", "default", "public", "custom-vault", "owner_inbox", "team.one", "2026", "x".repeat(128)]) {
+      for (const space of [name, `${uri}${name}`, `${didKey}${name}`]) expect(accepts({ space })).toBe(true);
     }
+    for (const name of ["", "a/b", "a\\b", "secrets/sql", "secrets?x", "secrets#x", "secrets ", "*", "Apps", "_a", ".a", "-a", "a\u0000", "a\n", "a\u007f", "x".repeat(129)]) {
+      for (const space of [name, `${uri}${name}`]) expect(accepts({ space })).toBe(false);
+    }
+    expect(accepts({ space: "tinycloud:pkh:eip155:1:0x1111\u0001:applications" })).toBe(false);
     for (const space of ["account", "Secrets", `${uri}account`, `${uri}secrets`]) {
       for (const id of ["publish", "responses", "handling", "reply"]) {
         await expect(getOp(`tinycloud.feed.${id}`).authority!(context, { agent, space } as never)).rejects.toThrow(/account or secrets/);
@@ -451,5 +455,268 @@ describe("TinyCloud Feed operations (TC-3127)", () => {
     outputDb.execute = original;
     expect((await reply()).output.replyCount).toBe(1);
     expect(await storedCards(outputDb)).toHaveLength(2);
+  });
+
+  /** Runs `other` to its end just before the `at`-th database call that `db` receives. */
+  function interleave(db: FeedDatabase, at: number, other: () => Promise<unknown>) {
+    let calls = 0;
+    for (const method of ["query", "execute"] as const) {
+      const original = db[method] as (...args: unknown[]) => unknown;
+      db[method] = (async (...args: unknown[]) => {
+        calls += 1;
+        if (calls === at) {
+          // The two calls never share a clock reading.
+          await Bun.sleep(2);
+          await other();
+          await Bun.sleep(2);
+        }
+        return original(...args);
+      }) as never;
+    }
+    return () => calls >= at;
+  }
+
+  /** One round for each point at which another caller's complete call can fall within `first`. */
+  async function everyInterleaving(
+    first: (context: RuntimeOperationContext, agent: string) => Promise<any>,
+    second: (context: RuntimeOperationContext, agent: string) => Promise<any>,
+    check: (results: { first: any; second: any; stored: any[]; at: number; db: FeedDatabase }) => unknown,
+  ) {
+    for (let at = 1; ; at += 1) {
+      const { agent, outputDb, context } = await createFeedFixture();
+      await run("tinycloud.feed.publish", context, { agent, ...card });
+      let other: any;
+      const reached = interleave(outputDb, at, async () => { other = await second(context, agent); });
+      const result = await first(context, agent);
+      if (!reached()) {
+        expect(at).toBeGreaterThan(3);
+        return;
+      }
+      await check({ first: result, second: other, stored: await storedCards(outputDb), at, db: outputDb });
+    }
+  }
+
+  /** Exactly one of two conflicting calls is stored; the other is told why. */
+  function onlyOneStored({ first, second, at }: { first: any; second: any; at: number }) {
+    expect([at, [first.status, second.status].sort()]).toEqual([at, ["error", "ok"]]);
+    const [kept, refused] = first.status === "ok" ? [first, second] : [second, first];
+    expect(refused.error).toMatchObject({ code: "INPUT_INVALID", retryable: false });
+    return { kept, message: refused.error.message as string };
+  }
+
+  const reply = (text: string, issuanceId?: string) => (context: RuntimeOperationContext, agent: string) =>
+    run("tinycloud.feed.reply", context, { agent, cardId: "c1", text, ...(issuanceId === undefined ? {} : { issuanceId }) });
+
+  test("a named reply sent twice at the same time is stored once", async () => {
+    await everyInterleaving(reply("Done.", "reply-1"), reply("Done.", "reply-1"), ({ first, second, stored, at }) => {
+      expect([at, first.status, second.status, stored.length]).toEqual([at, "ok", "ok", 2]);
+      expect(first.output).toEqual(second.output);
+      expect(stored.at(-1).payload.replies).toHaveLength(1);
+    });
+  });
+
+  test("two texts sent at the same time under one issuanceId store only one of them", async () => {
+    await everyInterleaving(reply("One.", "reply-1"), reply("Two.", "reply-1"), (round) => {
+      const { kept, message } = onlyOneStored(round);
+      expect(message).toContain("issuanceId already belongs");
+      expect(round.stored).toHaveLength(2);
+      expect(round.stored.at(-1)).toEqual(kept.output.card);
+    });
+  });
+
+  test("replies without an issuanceId sent at the same time are both stored", async () => {
+    await everyInterleaving(reply("One."), reply("Two."), ({ first, second, stored, at }) => {
+      expect([at, first.status, second.status, stored.length]).toEqual([at, "ok", "ok", 3]);
+      expect(stored.at(-1).payload.replies.map((item: { text: string }) => item.text).sort()).toEqual(["One.", "Two."]);
+    });
+  });
+
+  test("a card published twice at the same time is stored once and returned to both callers", async () => {
+    const revise = (extra: Record<string, unknown> = {}) => (context: RuntimeOperationContext, agent: string) =>
+      run("tinycloud.feed.publish", context, { agent, ...card, revision: 2, issuanceId: "c1-r2", ...extra });
+    await everyInterleaving(revise(), revise(), ({ first, second, stored, at }) => {
+      expect([at, first.status, second.status, stored.length]).toEqual([at, "ok", "ok", 2]);
+      expect(first.output).toEqual(second.output);
+    });
+    await everyInterleaving(revise({ title: "Other" }), revise(), (round) => {
+      expect(onlyOneStored(round).message).toContain("cannot be changed");
+      expect(round.stored).toHaveLength(2);
+    });
+    await everyInterleaving(revise({ issuanceId: "c1-other" }), revise(), (round) => {
+      expect(onlyOneStored(round).message).toContain("already at revision 2");
+      expect(round.stored).toHaveLength(2);
+    });
+  });
+
+  test("a revision keeps a reply that is stored at any point while it is published", async () => {
+    const revise = (context: RuntimeOperationContext, agent: string) =>
+      run("tinycloud.feed.publish", context, { agent, ...card, revision: 9, issuanceId: "c1-r9", title: "Changed" });
+    for (const [first, second] of [[revise, reply("Noted.")], [reply("Noted."), revise]] as const) {
+      await everyInterleaving(first, second, (round) => {
+        expect([round.at, round.first.status, round.second.status]).toEqual([round.at, "ok", "ok"]);
+        expect(round.stored.at(-1)).toMatchObject({ title: "Changed", payload: { replies: [{ text: "Noted." }] } });
+      });
+    }
+  });
+
+  test("a handling record sent twice at the same time is stored once and returned to both callers", async () => {
+    const handle = (extra: Record<string, unknown> = {}) => (context: RuntimeOperationContext, agent: string) =>
+      run("tinycloud.feed.handling", context, {
+        agent, cardId: "c1", revision: 1, issuanceId: "c1-r1", responseId: "r1", handlingId: "h1", phase: "succeeded", ...extra,
+      });
+    const records = async (db: FeedDatabase) => {
+      const rows = await db.query("SELECT handling_json FROM feed_handling");
+      return rows.ok ? rows.data.rows.length : undefined;
+    };
+    await everyInterleaving(handle(), handle(), async ({ first, second, at, db }) => {
+      expect([at, first.status, second.status, await records(db)]).toEqual([at, "ok", "ok", 1]);
+      expect(first.output).toEqual(second.output);
+    });
+    for (const other of [{ phase: "failed" }, { detail: { note: "Other" } }, { handlingId: "h2" }, { cardId: "c2" }, { createdAt: "2026-12-23T14:00:00Z", detail: {} }]) {
+      await everyInterleaving(handle(other), handle(), async (round) => {
+        onlyOneStored(round);
+        expect(await records(round.db)).toBe(1);
+      });
+    }
+  });
+
+  test("a reply counts as a repeat only when it made the stored revision", async () => {
+    const { agent, outputDb, context } = await createFeedFixture();
+    const send = (input: Record<string, unknown>) => run("tinycloud.feed.reply", context, { agent, cardId: "c1", ...input });
+    const conflict = { code: "INPUT_INVALID", retryable: false, message: expect.stringContaining("issuanceId already belongs") };
+    await run("tinycloud.feed.publish", context, { agent, ...card, payload: { replies: [{ text: "hi", at: "2026-12-23T14:00:00Z" }] } });
+    expect((await send({ text: "hi", issuanceId: "c1-r1" })).error).toMatchObject(conflict);
+
+    // A later publication that ends with the same text is still a publication.
+    await run("tinycloud.feed.publish", context, { agent, ...card, revision: 2, issuanceId: "c1-r2", title: "Changed" });
+    expect((await send({ text: "hi", issuanceId: "c1-r2" })).error).toMatchObject(conflict);
+    expect(await storedCards(outputDb)).toHaveLength(2);
+
+    const replied = await send({ text: "hi", issuanceId: "reply-1" });
+    expect(replied.output).toMatchObject({ replyCount: 2, card: { revision: 3 } });
+    // The repeat still finds its own revision after the card moved on, also when that revision reused the ID.
+    await send({ text: "Later." });
+    await run("tinycloud.feed.publish", context, { agent, ...card, revision: 5, issuanceId: "reply-1", title: "Newer" });
+    expect(await send({ text: "hi", issuanceId: "reply-1" })).toEqual(replied);
+    expect((await send({ text: "hi", issuanceId: "reply-1", replyTo: "r1" })).error).toMatchObject(conflict);
+    expect((await send({ text: "hi", issuanceId: "reply-1", createdAt: "2026-12-23T14:00:00Z" })).error).toMatchObject(conflict);
+    expect(await storedCards(outputDb)).toHaveLength(5);
+
+    // A card and a revision that another client published.
+    expect((await publishFeedCard(outputDb, { ...card, cardId: "c2", issuanceId: "cli-1", createdAt: "2026-12-23T14:00:00Z" })).ok).toBe(true);
+    const outside = await send({ cardId: "c2", text: "hi", issuanceId: "reply-1" });
+    expect(outside.output).toMatchObject({ replyCount: 1, card: { revision: 2 } });
+    expect(await send({ cardId: "c2", text: "hi", issuanceId: "reply-1" })).toEqual(outside);
+    expect((await send({ cardId: "c2", text: "hi", issuanceId: "cli-1" })).error).toMatchObject(conflict);
+  });
+
+  test("a write stops after ten rounds when other writers always come first", async () => {
+    const { agent, outputDb, context } = await createFeedFixture();
+    await run("tinycloud.feed.publish", context, { agent, ...card });
+    const original = outputDb.execute;
+    let rounds = 0;
+    outputDb.execute = async (sql, params) => {
+      rounds += 1;
+      const other = { ...card, revision: 100, issuanceId: `other-${rounds}`, createdAt: "2026-12-23T14:00:00Z" };
+      await publishFeedCard({ ...outputDb, execute: original }, other);
+      return original(sql, params);
+    };
+    const busy = { code: "NODE_ERROR", retryable: true, message: expect.stringContaining("nothing was written") };
+    expect((await run("tinycloud.feed.reply", context, { agent, cardId: "c1", text: "Hi." })).error).toMatchObject(busy);
+    expect(rounds).toBe(10);
+    expect((await run("tinycloud.feed.publish", context, { agent, ...card, revision: 200, issuanceId: "mine" })).error).toMatchObject(busy);
+    expect(rounds).toBe(20);
+    expect((await storedCards(outputDb)).filter((item) => item.issuanceId === "mine" || item.payload)).toEqual([]);
+  });
+
+  test("editable choices are checked before a card is stored", async () => {
+    const { agent, outputDb, context } = await createFeedFixture();
+    const publish = (extra: Record<string, unknown>) => run("tinycloud.feed.publish", context, { agent, ...card, ...extra });
+    const choices = [{ id: "a", label: "A" }];
+    for (const extra of [
+      { choices: [{ id: "a", label: "A", edit: { prefill: "too long", maxLength: 3 } }] },
+      { choices, payload: { edit: { choiceId: "b", prefill: "x" } } },
+      { payload: { edit: { choiceId: "a", prefill: "x" } } },
+      { choices, payload: { edit: { choiceId: "a", prefill: "too long", maxLength: 3 } } },
+      { choices, payload: { edit: "a" } },
+    ]) {
+      expect((await publish(extra)).error).toMatchObject({ code: "INPUT_INVALID", retryable: false });
+    }
+    expect(await storedCards(outputDb)).toEqual([]);
+    expect((await publish({
+      choices: [{ id: "a", label: "A", edit: { prefill: "abc", maxLength: 3 } }], payload: { edit: { choiceId: "a", prefill: "x" } },
+    })).status).toBe("ok");
+  });
+
+  test("every Feed tool reports the same node error in the same way", async () => {
+    const cid = "bafkr4ickkbibo6v3oujyddbwidfffh375ot3ki5genrif2jcsa4pyiglmq";
+    const { agent, outputDb, responsesDb, context } = await createFeedFixture();
+    const inputs = {
+      publish: card,
+      responses: {},
+      handling: { cardId: "c1", revision: 1, issuanceId: "c1-r1", responseId: "r1", handlingId: "h1", phase: "failed" },
+      reply: { cardId: "c1", text: "Hi." },
+    };
+    for (const [error, expected] of [
+      [{ code: "AUTH_DELEGATION_REVOKED", message: `SQL query failed: 401 - delegation-revoked: ${cid}`, meta: { status: 401 } },
+        { code: "AUTH_REQUIRED", retryable: false, details: { reason: "delegation_revoked", revokedCid: cid } }],
+      [{ code: "AUTH_UNAUTHORIZED", message: "SQL query failed: 401 - private text", meta: { status: 401 } }, { code: "AUTH_REQUIRED", retryable: false }],
+      [{ code: "PERMISSION_DENIED", message: "SQL query failed: 403 - private text", meta: { status: 403 } }, { code: "PERMISSION_DENIED", retryable: false }],
+      [{ code: "SQL_ERROR", message: "SQL query failed: 404 - Space not found", meta: { status: 404 } },
+        { code: "NODE_ERROR", retryable: false, details: { reason: "space_not_hosted" } }],
+      [{ code: "SQL_DATABASE_NOT_FOUND", message: "SQL query failed: 404 - Space not found", meta: { status: 404 } },
+        { code: "NODE_ERROR", retryable: false, details: { reason: "space_not_hosted" } }],
+      [{ code: "SQL_DATABASE_NOT_FOUND", message: "SQL query failed: 404 - private text", meta: { status: 404 } },
+        { code: "NODE_ERROR", retryable: false, details: { reason: "sql_database_missing" } }],
+      [{ code: "SQL_ERROR", message: "SQL query failed: 400 - no such table: feed_responses", meta: { status: 400 } },
+        { code: "NODE_ERROR", retryable: false, details: { reason: "sql_database_missing" } }],
+      [{ code: "SQL_RESPONSE_TOO_LARGE", message: "private text" }, { code: "SQL_RESULT_LIMIT_EXCEEDED", retryable: false }],
+      [{ code: "SQL_ERROR", message: "private text" }, { code: "NODE_ERROR", retryable: true }],
+      [{ code: "node_unreachable", message: "private text" }, { code: "NODE_UNREACHABLE", retryable: true }],
+      [{ code: "registry_unavailable", message: "private text" }, { code: "REGISTRY_UNAVAILABLE", retryable: true }],
+      [{ code: "NODE_BUSY", message: "private text" }, { code: "NODE_ERROR", retryable: true }],
+    ] as const) {
+      const failure = { service: "sql", ...error };
+      for (const fail of [
+        // The SDK's SQL client gives this shorter error when it is asked to redact one.
+        async (_sql: string, _params?: SqlValue[], options?: { redactErrors?: boolean }) => ({
+          ok: false as const,
+          error: options?.redactErrors ? { ...failure, code: "SQL_ERROR", message: "SQL operation failed" } : failure,
+        }),
+        async () => { throw Object.assign(new Error(failure.message), failure); },
+      ]) {
+        outputDb.query = fail as never;
+        responsesDb.query = fail as never;
+        for (const [id, input] of Object.entries(inputs)) {
+          const result = await run(`tinycloud.feed.${id}`, context, { agent, ...input });
+          expect({ id, ...result.error }).toMatchObject({ id, ...expected });
+          if (!("details" in expected)) expect(result.error.details).toBeUndefined();
+          expect(JSON.stringify(result)).not.toMatch(/private text|SQL query failed/);
+        }
+      }
+    }
+  });
+
+  test("a createdAt must be an ISO date and time", () => {
+    const required = {
+      publish: card,
+      handling: { cardId: "c1", revision: 1, issuanceId: "i", responseId: "r", handlingId: "h", phase: "failed" },
+      reply: { cardId: "c1", text: "Hi." },
+    };
+    for (const [id, input] of Object.entries(required)) {
+      const accepts = (createdAt: string) => getOp(`tinycloud.feed.${id}`).input.safeParse({ agent: "a", ...input, createdAt }).success;
+      for (const value of [new Date().toISOString(), "2026-10-28T12:00:00Z", "2026-10-28T12:00:00.123456Z", "2026-10-28T14:00:00+02:00"]) {
+        expect([id, value, accepts(value)]).toEqual([id, value, true]);
+      }
+      for (const value of ["", "now", "2026-10-28", "Wed, 28 Oct 2026 12:00:00 GMT", "1793188800000", "2026-13-28T12:00:00Z", "2026-10-28T12:00:00Z\n"]) {
+        expect([id, value, accepts(value)]).toEqual([id, value, false]);
+      }
+    }
+  });
+
+  test("every Feed tool marks cardId as sensitive", () => {
+    for (const id of ["publish", "responses", "handling", "reply"]) {
+      expect(getOp(`tinycloud.feed.${id}`).sensitivity.input).toContain("/cardId");
+    }
   });
 });

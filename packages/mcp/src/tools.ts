@@ -514,7 +514,7 @@ export const TOOL_BINDINGS: readonly ToolBinding[] = [
   {
     name: "record_feed_handling",
     title: "Record Feed Handling",
-    description: "Record acknowledged, succeeded, or failed handling for an owner's TinyCloud One Feed response.",
+    description: "Record acknowledged, succeeded, or failed handling for an owner's TinyCloud One Feed response. Copy cardId, revision and issuanceId from the response: its first record is kept.",
     toolsets: ["feed"],
     operationId: "tinycloud.feed.handling",
     operationVersion: 1,
