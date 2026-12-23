@@ -18,6 +18,7 @@ import { WEBMCP_SCRIPT_PATH, agentDiscoveryRoutes } from "./agent-discovery.js";
 import { createTinyCloudEventsExtension, TINYCLOUD_EVENT_NAMES, type TinyCloudEventsOptions } from "./events.js";
 import { createOpenKeyTokenVerifier } from "./oauth.js";
 import { createTokenStatusChecker, type TokenStatusChecker, type TokenStatusConfig } from "./token-status.js";
+import { createOAuthGrantPuller, createSessionKeyRequestVerifier, deriveOAuthGrantEndpoint, type OAuthGrantPullConfig, type OAuthGrantPuller } from "./oauth-grant.js";
 import {
   createRateLimits,
   rateLimitedToolResult,
@@ -83,6 +84,8 @@ export interface HostedMcpConfig extends RemoteStoreConfig {
    * signed token claims are checked.
    */
   readonly introspection?: Omit<TokenStatusConfig, "resourceUrl">;
+  /** Optional override for pulling pre-approved single-consent OAuth grants (defaults to deriving from `introspection`). */
+  readonly oauthGrant?: OAuthGrantPullConfig;
   /**
    * Rate limits for the public connector. Omit to turn limiting off (the default); see `rate-limit.ts`.
    * State is in memory and per process.
@@ -162,9 +165,11 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
     }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
     surfaces.push(restricted);
     restrictedStores.push({ label: prefix, store: restricted.store });
+    const sessionKeyUrl = new URL("./oauth/session-key", restrictedUrl);
     for (const owned of [
       restrictedUrl,
       connectUrl,
+      sessionKeyUrl,
       new URL(getOAuthProtectedResourceMetadataUrl(restrictedUrl)),
     ]) {
       restrictedByPath.set(owned.pathname, restricted);
@@ -225,8 +230,26 @@ function createHostedSurface(
   limits: RateLimits | undefined = undefined,
 ): HostedSurface {
   const connectPath = config.approvalPath ?? "/connect";
+  const sessionKeyPath = new URL("./oauth/session-key", resourceUrl).pathname;
   const issuer = String(config.oauthMetadata.issuer);
   const jwksUri = String(config.oauthMetadata.jwks_uri);
+  const sessionKeyVerifier = createSessionKeyRequestVerifier({
+    issuer,
+    audience: resourceUrl.toString(),
+    jwksUri,
+  });
+  const oauthGrantPuller: OAuthGrantPuller | undefined = config.oauthGrant !== undefined
+    ? createOAuthGrantPuller(config.oauthGrant)
+    : config.introspection === undefined
+      ? undefined
+      : createOAuthGrantPuller({
+          endpoint: deriveOAuthGrantEndpoint(config.introspection.endpoint),
+          clientId: config.introspection.clientId,
+          clientSecret: config.introspection.clientSecret,
+          authMethod: config.introspection.authMethod,
+          timeoutMs: config.introspection.timeoutMs,
+          fetch: config.introspection.fetch,
+        });
   const verifier = createOpenKeyTokenVerifier({
     issuer,
     audience: resourceUrl.toString(),
@@ -603,6 +626,20 @@ function createHostedSurface(
         const blocked = refuseAddress(limits, request, "approval");
         if (blocked !== undefined) return blocked;
       }
+      if (url.pathname === sessionKeyPath) {
+        if (request.method !== "POST") return methodNotAllowed("POST");
+        const rawAuth = request.headers.get("authorization") ?? "";
+        const match = /^Bearer\s+(\S+)$/i.exec(rawAuth.trim());
+        if (!match) return json({ error: "unauthorized" }, 401);
+        let subject: string;
+        try {
+          ({ subject } = await sessionKeyVerifier.verify(match[1]!));
+        } catch {
+          return json({ error: "unauthorized" }, 401);
+        }
+        const ask = await store.prepareOAuthBootstrap(subject, { includePersonalCatalog: true });
+        return json(ask, 200);
+      }
       if (url.pathname === connectPath) {
         if (request.method !== "GET") return methodNotAllowed("GET");
         try {
@@ -745,7 +782,15 @@ function createHostedSurface(
       if (auth instanceof Response) {
         response = auth;
       } else {
-        const connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
+        let connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
+        if (!connected && oauthGrantPuller !== undefined && typeof subject === "string") {
+          const ownerDids = Array.isArray(auth.extra?.ownerDids)
+            ? auth.extra.ownerDids.filter((did): did is string => typeof did === "string")
+            : [];
+          if (ownerDids.length > 0) {
+            connected = await store.claimOAuthGrant(subject, ownerDids, oauthGrantPuller, auth.token);
+          }
+        }
         const connectAllowedByFilter = !readOnly && (toolsets === undefined || toolsets.includes("auth"));
         const callingConnect = connected && connectAllowedByFilter && request.method === "POST"
           ? await isConnectToolCall(request)

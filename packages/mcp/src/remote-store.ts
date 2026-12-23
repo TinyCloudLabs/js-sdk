@@ -60,6 +60,8 @@ import {
   type RetirementTargets,
 } from "./owner-record.js";
 import { retryReadOnConnectionReset } from "./node-keep-alive.js";
+import { TC_APPS_CATALOG_READ_ACTIONS, TC_APPS_DISCOVERY_ROOT } from "@tinycloud/operations/tc-apps";
+import type { OAuthGrantPuller } from "./oauth-grant.js";
 import { tenantFence } from "./tenant-fence.js";
 
 import type { McpOperationInvocation } from "./tools.js";
@@ -152,6 +154,25 @@ const BOOTSTRAP_PERMISSIONS: PermissionEntry[] = [
     actions: ["tinycloud.kv/get", "tinycloud.kv/list"],
   },
 ];
+
+const PERSONAL_CATALOG_PERMISSION: PermissionEntry = {
+  service: "tinycloud.kv",
+  space: "applications",
+  path: TC_APPS_DISCOVERY_ROOT,
+  actions: [...TC_APPS_CATALOG_READ_ACTIONS],
+};
+
+/** Negative-cache TTL (ms) after OpenKey reports no pre-approved single-consent grant. */
+const OAUTH_GRANT_MISS_TTL_MS = 30_000;
+
+export interface OAuthBootstrapAsk {
+  readonly sessionDid: string;
+  readonly sessionJwk: { readonly kty: "OKP"; readonly crv: "Ed25519"; readonly x: string };
+  readonly nodeHost: string;
+  readonly permissions: readonly PermissionEntry[];
+  readonly grantLifetimeSeconds: number;
+  readonly leaseLifetimeSeconds?: number;
+}
 
 export interface RemoteStoreConfig {
   readonly stateDir: string;
@@ -435,6 +456,10 @@ export class RemoteTenantStore {
   readonly #bootstrapProcessing = new Map<string, Promise<void>>();
   /** When this process last stored a bootstrap approval for each tenant (performance.now()). */
   readonly #bootstrapStoredAt = new Map<string, number>();
+  /** In-flight single-approval OAuth grant pulls coalesced per tenant state root. */
+  readonly #oauthGrantClaims = new Map<string, Promise<boolean>>();
+  /** Tenants where OpenKey recently reported no pre-approved OAuth grant (stateRoot -> monotonic ms). */
+  readonly #oauthGrantMissUntil = new Map<string, number>();
   readonly #linkCreations = new Map<string, Promise<string>>();
   readonly #collections = new Map<string, Promise<CollectionOutcome>>();
   /** Requests OpenKey's page has not opened yet: their results are discovered with the requester key. */
@@ -776,7 +801,7 @@ export class RemoteTenantStore {
     const tenantId = basename(stateRoot);
     for (const map of [
       this.#clearing, this.#activeSessions, this.#approvalEpochs, this.#scopedClearing, this.#clearedScoped,
-      this.#approvalProcessing, this.#bootstrapProcessing, this.#bootstrapStoredAt, this.#lastCalls,
+      this.#approvalProcessing, this.#bootstrapProcessing, this.#bootstrapStoredAt, this.#oauthGrantClaims, this.#oauthGrantMissUntil, this.#lastCalls,
       this.#idleSignalWrites, this.#liveExposureUntil, this.#droppedNativeGrants,
     ] as Array<Map<string, unknown>>) map.delete(stateRoot);
     this.#renewalRequired.delete(stateRoot);
@@ -798,6 +823,103 @@ export class RemoteTenantStore {
     return tenantFence.scope(async () => (await this.#ensureTenant(subject)).stateRoot);
   }
   /** Fast, local-only check of whether this tenant already holds a stored session (no network probe). */
+  /**
+   * Ensure a tenant's Ed25519 session key exists and return ONLY its public JWK and
+   * initial bootstrap permissions so OpenKey can sign the grant during OAuth consent (TC-2170).
+   */
+  async prepareOAuthBootstrap(
+    subject: string,
+    options: { readonly includePersonalCatalog?: boolean } = {},
+  ): Promise<OAuthBootstrapAsk> {
+    return tenantFence.scope(async () => {
+      const tenant = await this.#ensureTenant(subject);
+      const { kty, crv, x } = tenant.jwk;
+      if (kty !== "OKP" || crv !== "Ed25519" || typeof x !== "string" || x.length === 0) {
+        throw new Error("Tenant session key is not a valid Ed25519 JWK.");
+      }
+      const permissions: PermissionEntry[] = options.includePersonalCatalog
+        ? [...BOOTSTRAP_PERMISSIONS, PERSONAL_CATALOG_PERMISSION]
+        : [...BOOTSTRAP_PERMISSIONS];
+      const leaseLifetimeSeconds = this.#bootstrapGrantLifetimeSeconds < BOOTSTRAP_LEASE_SECONDS
+        ? BOOTSTRAP_LEASE_SECONDS
+        : undefined;
+      return {
+        sessionDid: tenant.sessionDid,
+        sessionJwk: { kty: "OKP", crv: "Ed25519", x },
+        nodeHost: this.#config.nodeHost,
+        permissions,
+        grantLifetimeSeconds: this.#bootstrapGrantLifetimeSeconds,
+        ...(leaseLifetimeSeconds === undefined ? {} : { leaseLifetimeSeconds }),
+      };
+    });
+  }
+
+  /**
+   * Pull and install a pre-approved single-consent bootstrap delegation from OpenKey if the
+   * tenant does not yet have a stored session. Returns true when a valid session is now stored.
+   */
+  async claimOAuthGrant(
+    subject: string,
+    ownerDids: readonly string[],
+    grantPuller: OAuthGrantPuller,
+    accessToken: string,
+  ): Promise<boolean> {
+    if (await this.hasStoredSession(subject)) return true;
+    return tenantFence.scope(async () => {
+      const tenant = await this.#ensureTenant(subject);
+      const missUntil = this.#oauthGrantMissUntil.get(tenant.stateRoot);
+      if (missUntil !== undefined && performance.now() < missUntil) return false;
+
+      const existing = this.#oauthGrantClaims.get(tenant.stateRoot);
+      if (existing !== undefined) return existing;
+
+      const claiming = (async (): Promise<boolean> => {
+        const pulled = await grantPuller.pull(accessToken, tenant.sessionDid);
+        if (pulled === null) {
+          this.#oauthGrantMissUntil.set(tenant.stateRoot, performance.now() + OAUTH_GRANT_MISS_TTL_MS);
+          return false;
+        }
+        try {
+          const { node, session } = await this.#restoreApproval(tenant, pulled.delegation, pulled.ownerDid);
+          if (!ownerDids.some((did) => samePrincipal(node.did, did))) {
+            return false;
+          }
+          if (!isCapabilitySubset(BOOTSTRAP_PERMISSIONS, node.getVerifiedSessionCapabilities()).subset) {
+            return false;
+          }
+          const approvedHost = this.#config.nodeHost;
+          if (pulled.renewal !== undefined) {
+            await this.#admitRenewal(tenant, node.did, session, pulled.renewal, approvedHost);
+          }
+          const profile = await readJson<Record<string, unknown>>(this.#profilePath(tenant.stateRoot));
+          await secureWrite(this.#profilePath(tenant.stateRoot), {
+            ...profile,
+            ownerDid: normalizeDid(node.did),
+            spaceId: session.spaceId,
+          });
+          await secureWrite(this.#sessionPath(tenant.stateRoot), {
+            authMethod: "openkey",
+            ...session,
+            activatedHosts: [new URL(approvedHost).origin],
+            ...(pulled.renewal === undefined ? {} : { renewal: pulled.renewal }),
+          });
+          this.#renewalRequired.delete(tenant.stateRoot);
+          this.#activeSessions.delete(tenant.stateRoot);
+          this.#oauthGrantMissUntil.delete(tenant.stateRoot);
+          this.#bootstrapStoredAt.set(tenant.stateRoot, performance.now());
+          return true;
+        } catch {
+          return false;
+        }
+      })().finally(() => {
+        this.#oauthGrantClaims.delete(tenant.stateRoot);
+      });
+
+      this.#oauthGrantClaims.set(tenant.stateRoot, claiming);
+      return claiming;
+    });
+  }
+
   async hasStoredSession(subject: string): Promise<boolean> {
     return tenantFence.scope(async () => {
       const stateRoot = this.tenantStateRoot(subject);
