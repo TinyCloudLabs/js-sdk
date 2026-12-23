@@ -125,9 +125,12 @@ test("hosted /mcp tools/list omits outputSchema, stays under 3,500 rough tokens,
   const wireBytes = Buffer.byteLength(JSON.stringify(listed), "utf8");
   const roughTokens = Math.ceil(wireBytes / 4);
 
-  expect(roughTokens).toBeLessThan(4500);
+  expect(roughTokens).toBeLessThan(5000);
   expect(listed.tools.map((t) => t.name)).toContain("connect_account");
   expect(listed.tools.map((t) => t.name)).toContain("get_apps_context");
+  expect(listed.tools.map((t) => t.name)).toContain("publish_share");
+  expect(listed.tools.map((t) => t.name)).toContain("open_share");
+  expect(listed.tools.map((t) => t.name)).toContain("manage_shares");
 
   for (const tool of listed.tools) {
     expect(tool.outputSchema).toBeUndefined();
@@ -160,7 +163,7 @@ test("connected tenant hides connect_account from tools/list and instructions, w
   const listed = await client.listTools();
   const names = listed.tools.map((t) => t.name);
   expect(names).not.toContain("connect_account");
-  expect(names).toHaveLength(17);
+  expect(names).toHaveLength(20);
 
   const instructions = client.getInstructions() ?? "";
   expect(instructions).not.toContain("connect_account");

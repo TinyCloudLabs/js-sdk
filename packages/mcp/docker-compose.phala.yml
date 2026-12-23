@@ -99,16 +99,21 @@ services:
             /mcp                                                /mcp;
             /healthz                                            /healthz;
             /connect                                            /connect;
+            /oauth/session-key                                  /oauth/session-key;
             /native/grant                                       /native/grant;
             /mcp/server-card                                    /mcp/server-card;
             /chatgpt/mcp                                        /chatgpt/mcp;
             /chatgpt/connect                                    /chatgpt/connect;
+            /chatgpt/oauth/session-key                          /chatgpt/oauth/session-key;
             /claude/mcp                                         /claude/mcp;
             /claude/connect                                     /claude/connect;
+            /claude/oauth/session-key                           /claude/oauth/session-key;
             /grok/mcp                                           /grok/mcp;
             /grok/connect                                       /grok/connect;
+            /grok/oauth/session-key                             /grok/oauth/session-key;
             /muse/mcp                                           /muse/mcp;
             /muse/connect                                       /muse/connect;
+            /muse/oauth/session-key                             /muse/oauth/session-key;
             /auth.md                                            /auth.md;
             /llms.txt                                           /llms.txt;
             /robots.txt                                         /robots.txt;
@@ -252,7 +257,7 @@ services:
               } else {
                 msg = strip_whitespace(string(.message) ?? "")
                 ts = format_timestamp!(now(), format: "%Y-%m-%dT%H:%M:%S%.3fZ")
-                tools = ["get_auth_status", "request_read_scope", "import_auth_grant", "list_account", "list_kv", "get_kv", "put_kv", "delete_kv", "read_page", "list_knowledge", "read_knowledge", "query_sql", "execute_sql", "get_secret", "check_secrets_status", "share_email", "get_apps_context", "read_app_records", "write_app_records", "query_app_records", "tinycloud_kv_get", "tinycloud_read", "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_apps_context", "tinycloud_apps_read", "tinycloud_apps_write", "tinycloud_apps_query", "connect_account", "tinycloud_connect"]
+                tools = ["get_auth_status", "request_read_scope", "import_auth_grant", "list_account", "list_kv", "get_kv", "put_kv", "delete_kv", "read_page", "list_knowledge", "read_knowledge", "query_sql", "execute_sql", "get_secret", "check_secrets_status", "share_email", "publish_share", "open_share", "manage_shares", "get_apps_context", "read_app_records", "write_app_records", "query_app_records", "tinycloud_kv_get", "tinycloud_read", "tinycloud_knowledge_list", "tinycloud_knowledge_read", "tinycloud_sql_schema_inspect", "tinycloud_sql_query", "tinycloud_sql_execute", "tinycloud_apps_context", "tinycloud_apps_read", "tinycloud_apps_write", "tinycloud_apps_query", "connect_account", "tinycloud_connect"]
                 surfaces = ["hosted", "chatgpt", "claude", "grok", "muse", "native"]
                 stable_codes = ["INPUT_INVALID", "OPERATION_NOT_FOUND", "OPERATION_VERSION_UNSUPPORTED", "PROFILE_NOT_FOUND", "PROFILE_POSTURE_NOT_ALLOWED", "PROFILE_OWNER_OPT_IN_REQUIRED", "PROFILE_MIGRATION_REQUIRED", "AUTH_REQUIRED", "PERMISSION_DENIED", "SESSION_NOT_FOUND", "PERMISSION_HINT_INVALID", "DELEGATION_ARTIFACT_INVALID", "DELEGATION_EXPIRED", "DELEGATION_AUDIENCE_MISMATCH", "DELEGATION_HOST_MISMATCH", "DELEGATION_REJECTED", "ENCRYPTION_NETWORK_UNRESOLVED", "NODE_UNREACHABLE", "NODE_NOT_RESPONDING", "DECRYPTION_DEPENDENCY_UNAVAILABLE", "NODE_IDENTITY_MISMATCH", "PARTIAL_NODE_WRITE", "RESOURCE_NOT_ROUTED", "REGISTRY_UNAVAILABLE", "NODE_NOT_FOUND", "NODE_REGISTRY_ENTRY_EXISTS", "NODE_ERROR", "STORAGE_QUOTA_EXCEEDED", "KV_NOT_FOUND", "KV_PRECONDITION_FAILED", "KV_CONFLICT", "KV_RESPONSE_TOO_LARGE", "SQL_QUERY_INVALID", "SQL_EXECUTION_FAILED", "SQL_RESULT_LIMIT_EXCEEDED", "SQL_VALUE_UNSAFE", "READ_SOURCE_CHANGED", "READ_CONTEXT_MISMATCH", "SECRET_READ_FAILED", "SECRET_DECRYPT_FAILED", "SECRET_LEGACY_ENVELOPE", "APPROVAL_REQUEST_EXPIRED", "APPROVAL_RESULT_EXPIRED", "APPROVAL_RESULT_INVALID", "APPROVAL_UNAVAILABLE", "OUTPUT_INVALID", "INTERNAL_ERROR"]
                 status_codes = ["ok", "unavailable", "authority_required", "approval_finishing", "setup_required", "COPY_PARTIAL", "PARTIAL"]

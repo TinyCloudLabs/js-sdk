@@ -186,7 +186,7 @@ const DEFAULT_PORTS: ShareEmailPorts = {
   revokePolicyRootV3,
 };
 
-function executeShareEmailOperation(
+export function executeShareEmailOperation(
   context: OperationContext,
   input: ShareEmailInput,
 ): Promise<OperationExecutionOutcome<ShareEmailOutput>> {

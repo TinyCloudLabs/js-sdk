@@ -7,6 +7,7 @@ import { readOperationDefinitions } from "./operations/read.js";
 import { readScopeOperationDefinitions } from "./operations/read-scope.js";
 import { secretsGetOperationDefinitions } from "./operations/secrets-get.js";
 import { shareEmailOperationDefinitions } from "./operations/share-email.js";
+import { shareOperationDefinitions } from "./operations/share.js";
 import { secretsStatusOperationDefinitions } from "./operations/secrets-status.js";
 import { sqlOperationDefinitions } from "./operations/sql.js";
 import { statusOperationDefinitions } from "./operations/status.js";
@@ -36,6 +37,7 @@ function registeredOperationDefinitions(): readonly OperationDefinition<any, any
     ...readOperationDefinitions,
     ...explorationOperationDefinitions,
     ...shareEmailOperationDefinitions,
+    ...shareOperationDefinitions,
     ...appsOperationDefinitions,
     ...sqlOperationDefinitions,
     ...secretsGetOperationDefinitions,

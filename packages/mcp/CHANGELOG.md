@@ -1,5 +1,26 @@
 # @tinycloud/mcp
 
+## 0.20.0
+
+### Minor Changes
+
+- 663573a: Add TinyCloud share and artifact tools (`publish_share`, `open_share`, `manage_shares`) to `@tinycloud/operations` and `@tinycloud/mcp` across hosted `/mcp` and local `stdio` surfaces: publish Markdown/HTML/text files or write-once versioned artifacts to anyone or one verified email address, open and verify share links or owned artifacts to inspect/edit/save new versions, list redacted share history and artifact versions, revoke shares so they fail closed, and renew renewable link shares within their renewal window.
+
+  Details: TC-1469
+
+### Patch Changes
+
+- Updated dependencies [663573a]
+  - @tinycloud/operations@0.16.0
+
+## 0.19.0
+
+### Minor Changes
+
+- 775d86c: Support single-approval OpenKey OAuth sign-in and bootstrap delegation: expose JWKS-authenticated `POST /oauth/session-key` (and per-surface `POST /<surface>/oauth/session-key`) returning only the tenant's public Ed25519 session key, and automatically pull and verify pre-approved bootstrap delegations from OpenKey's `/api/oauth/resource/mcp-grant` on the first authenticated MCP request.
+
+  Details: TC-2170, TC-1366
+
 ## 0.18.0
 
 ### Minor Changes
