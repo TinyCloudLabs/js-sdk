@@ -25,7 +25,7 @@ import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
 import {REVOCATIONS, revocationKey, revokedSet, signTombstone, verifyTombstone, type Tombstone} from './revocation.js'
 import {
-  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, joinWelcome, keepPublished, me as meOf, open, restoreUnpublished, seal,
+  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, joinWelcome, keepPublished, me as meOf, open, recordHolds, restoreUnpublished, seal,
   spentInvites, verifyRecord, type CommitRecord, type Room,
 } from './room-mls.js'
 
@@ -230,6 +230,11 @@ export async function latestRecord(node:RoomNode,account:string,room:string,opts
   let last:CommitRecord|undefined
   for await(const r of history(node,account,room,opts))last=r
   return last??fail(`Room ${room} was not found on this node.`)
+}
+/** Whether this device is in the room now: as its state tells it, or as the whole history does when the state is behind. */
+export async function isMember(node:RoomNode,c:RoomClient,opts:{recipients?:RecipientVerifiers}={}):Promise<boolean>{
+  const me=meOf(c.state)
+  return c.behind?recordHolds(await latestRecord(node,c.account,c.room,{revoked:c.revoked,...opts}),me):c.state.members.includes(me)
 }
 
 // ---------- commits with retry ----------

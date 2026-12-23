@@ -10,7 +10,7 @@ import { managerPermissions } from '../../dist/mls/agent-grant.js';
 import { main } from '../../dist/mls/v2/cli.js';
 import { memoryNode, wallet } from '../support-v2.mjs';
 import { timedEmailIssuer } from './email-proof.mjs';
-import { AGENT, ANYONE, connected, HOST, person, to } from './rooms.mjs';
+import { AGENT, ANYONE, HOST, person, reach, to } from './rooms.mjs';
 
 export const EMAIL = 'qa.guest@example.test';
 const DAY = 86_400_000;
@@ -28,7 +28,7 @@ export async function cliRooms(t, more = {}) {
     env: { COURIER_HOME: home }, stdout: (l) => out.push(l), stderr: (l) => err.push(l), readStdin: async () => stdin,
     fetch: async () => { throw new Error('no network in tests'); }, now: () => Date.now(), sleep: async () => {}, inviteAccess: node.access,
     ...more, recipients, credentialDeps: { verifyStored: issuer.verifyStored, ...more.credentialDeps },
-    connectRoom: async (scope) => { scopes.push(scope); return { node: connected(over ? over(node) : node, scope) }; },
+    connectRoom: async (scope) => { scopes.push(scope); return reach(over ? over(node) : node, scope); },
     nodeFactory: async () => ({
       credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
       getVerifiedSessionSpaces: () => [space], getVerifiedSessionCapabilities: () => managerPermissions().map((p) => ({ ...p, space })),

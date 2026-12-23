@@ -342,6 +342,8 @@ function inPublishedRoom(gi:GroupInfo,device:string){
   const key=ed25519KeyOfDid(device)
   return !!key&&!!tree?.some(l=>l.identity===device&&eq(l.key,key))
 }
+/** Whether a device is in the room after a record that was verified before. */
+export function recordHolds(record:CommitRecord,device:string):boolean{return inPublishedRoom(decodeGroupInfo(record.groupInfo).gi,device)}
 /**
  * What a record may say after the one before it. Members applying a record and devices reading the room from outside
  * both decide it here. `present` tells whether a device was in the room before the record.

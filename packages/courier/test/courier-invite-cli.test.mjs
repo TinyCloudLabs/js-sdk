@@ -161,6 +161,29 @@ test('a one-time link joins one device, asks for no proof, and says it was used 
   assert.equal(await x.members(), 2);
 });
 
+test('a guest that was removed joins again with a new link, and a member that opens another link does not use it up', async (t) => {
+  const x = await managed(t), link = async () => (await x.make('--once')).out[0].url, { id: room } = (await x.run('room', 'list', '--profile', 'me')).out[0];
+  const both = async (text) => {
+    for (const [from, to] of [['guest', 'me'], ['me', 'guest']]) {
+      const sent = await x.run('send', room, '--text', `${text} from ${from}`, '--profile', from);
+      assert.equal(sent.code, 0, sent.err);
+      const read = await x.run('read', room, '--profile', to);
+      assert.ok(read.out.some((m) => m.text === `${text} from ${from}`), read.err);
+    }
+  };
+  assert.equal((await x.join(await link(), 'guest')).out[0].already, false);
+  for (const p of ['me', 'guest', 'me']) assert.equal((await x.run('read', room, '--profile', p)).code, 0);
+  await both('first');
+  const spare = await link();
+  assert.equal((await x.join(spare, 'guest')).out[0].already, true);
+  await both('still here');
+  assert.equal((await x.run('room', 'remove', room, x.file('guest', 'session-key.json').did, '--profile', 'me')).code, 0);
+  const again = await x.join(spare, 'guest');
+  assert.equal(again.code, 0, again.err);
+  assert.equal(again.out[0].already, false);
+  await both('again');
+});
+
 test('a link is not opened without the person\'s consent', async (t) => {
   const x = await managed(t), { url } = (await x.make('--once')).out[0], reads = x.node.reads.length;
   const r = await x.run('join', url, '--profile', 'one');

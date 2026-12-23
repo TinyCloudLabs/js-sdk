@@ -327,6 +327,97 @@ test('checking other invites of a room leaves the connection of a guest in it as
   assert.deepEqual(x.g.rooms.problems(), {});
 });
 
+// ---------- another invite for a room the device knows ----------
+/** A guest that reads and posts with a ticket of its own, and has been removed from the room when `removed`. */
+async function guestOf({ removed = true } = {}) {
+  const x = await setup();
+  await x.g.rooms.join(await openLink(x.node, x.inv.url));
+  await settle(x.a, x.g);
+  await talk(x.room, x.a, x.g);
+  if (removed) await x.a.rooms.removeMember(x.room, x.g.key.did);
+  return x;
+}
+const inRoom = (x) => x.a.rooms.snapshot().rooms[0].members.includes(x.g.key.did);
+for (const [when, before] of [
+  ['right away', async () => {}],
+  ['after a read of its rooms', (x) => x.g.rooms.refresh()],
+  ['after it was started again', async (x) => { await x.g.rooms.close(); await x.g.open(); }],
+  ['after it was started again behind the room', (x) => loseplace(x.g, x.room)],
+]) for (const mode of ['anyone', 'once']) test(`a guest that was removed joins again with a new invite (${mode}, ${when})`, async () => {
+  const x = await guestOf();
+  await x.a.rooms.send(x.room, 'meanwhile');
+  const link = await openLink(x.node, (await x.a.rooms.invite(x.room, { mode })).url);
+  await before(x);
+  assert.equal((await x.g.rooms.checkInvite(link)).mode, mode);
+  assert.equal((await x.g.rooms.join(link)).already, false);
+  await settle(x.a, x.g);
+  assert.deepEqual([x.a.rooms.problems(), x.g.rooms.problems()], [{}, {}]);
+  assert.ok(inRoom(x));
+  await talk(x.room, x.a, x.g);
+  assert.ok(!x.g.texts().includes('meanwhile'));
+  await x.g.rooms.close(); await x.g.open();
+  await talk(x.room, x.g, x.a);
+});
+
+test('a guest that was removed is told when its new invite is over too, and nothing is saved', async () => {
+  const x = await guestOf(), inv = await x.a.rooms.invite(x.room, ANYONE), link = await openLink(x.node, inv.url);
+  await x.a.rooms.inviteOff(inv.inviteId);
+  const saved = x.g.vault.value, writes = x.node.writes.length;
+  await assert.rejects(x.g.rooms.join(link), (e) => e.problem === 'inactive');
+  assert.deepEqual([x.g.vault.value, x.node.writes.length], [saved, writes]);
+});
+
+for (const removed of [true, false]) for (const reads of [0, 3]) {
+  test(`opening another invite while the node is away changes nothing (${removed ? 'removed' : 'still in the room'}, after ${reads} reads)`, async () => {
+    const x = await guestOf({ removed }), inv = await x.a.rooms.invite(x.room, { mode: 'once' }), link = await openLink(x.node, inv.url);
+    if (!removed) await x.a.rooms.send(x.room, 'meanwhile');
+    let left = Infinity;
+    const count = (f) => async (...a) => { if (left-- <= 0) throw down(); return f(...a); };
+    x.g.on = wrap((n) => ({ get: count((...a) => n.get(...a)), list: count((...a) => n.list(...a)) })); await x.g.open();
+    const saved = x.g.vault.value, writes = x.node.writes.length, shown = x.g.rooms.snapshot().rooms;
+    left = reads;
+    await assert.rejects(x.g.rooms.join(link), (e) => e instanceof NodeError && e.code === 'unavailable');
+    assert.deepEqual([x.g.vault.value, x.node.writes.length, x.g.rooms.snapshot().rooms], [saved, writes, shown]);
+    assert.equal(standing(x.node, inv).link, 'open');
+    left = Infinity;
+    assert.equal((await x.g.rooms.join(link)).already, !removed);
+    await settle(x.a, x.g);
+    await talk(x.room, x.a, x.g);
+  });
+}
+
+test('a guest that opens a one-time invite of a room it is in does not use it up', async () => {
+  const x = await guestOf({ removed: false }), inv = await x.a.rooms.invite(x.room, { mode: 'once' }), link = await openLink(x.node, inv.url);
+  assert.equal((await x.g.rooms.checkInvite(link)).mode, 'once');
+  const { proof } = x.g.saved().rooms[x.room].client;
+  assert.equal((await x.g.rooms.join(link)).already, true);
+  await settle(x.a, x.g);
+  assert.deepEqual(x.g.saved().rooms[x.room].client.proof, proof);
+  assert.deepEqual(standing(x.node, inv, [x.a]), OPEN);
+  const h = await person(x.node, { name: 'H' });
+  assert.equal((await h.rooms.join(link)).already, false);
+  await settle(x.a, x.g, h);
+  await talk(x.room, x.a, x.g, h);
+});
+
+for (const waiting of [true, false]) {
+  test(`a guest whose ticket ended while it is in the room does not use another invite up (${waiting ? 'a newer ticket waits for it' : 'it has no other'})`, async () => {
+    const x = await setup(), any = await x.a.rooms.invite(x.room, ANYONE);
+    await x.g.rooms.join(await openLink(x.node, any.url));
+    if (waiting) await x.a.rooms.refresh();
+    x.node.revoked.add(parseInviteStub(any.url).ticketCid);
+    const inv = await x.a.rooms.invite(x.room, { mode: 'once' }), link = await openLink(x.node, inv.url);
+    assert.equal((await x.g.rooms.join(link)).already, true);
+    assert.deepEqual(Object.keys(x.g.rooms.problems()), waiting ? [] : [x.room]);
+    if (waiting) {
+      await settle(x.a, x.g);
+      await talk(x.room, x.a, x.g);
+    }
+    assert.deepEqual(x.g.rooms.snapshot().rooms.map((r) => r.id), [x.room]);
+    assert.deepEqual(standing(x.node, inv, [x.a]), OPEN);
+  });
+}
+
 /** A guest whose join for `w` did not reach the node, so its proof is saved; `edit` changes what was saved of the proof. */
 async function savedProof(edit) {
   const x = await setup(), w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), link = await openLink(x.node, inv.url);

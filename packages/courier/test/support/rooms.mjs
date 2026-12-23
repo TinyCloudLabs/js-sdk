@@ -14,16 +14,25 @@ export const down = () => new NodeError('unavailable', 'The node is unavailable.
 export const memoryVault = (value) => ({ value, fail: false, async load() { return this.value; }, async save(v) { if (this.fail) throw new Error('disk full'); this.value = v; }, close() {} });
 export async function newKey() { const d = await device(0); return { did: d.id, seed: base64urlnopad.decode(JSON.parse(d.secret).seed) }; }
 
+/** Whether the ticket a connection was opened with has ended at the node. */
+const ended = async (node, scope) => (await proofCids(scope.proof, canonicalAccount(scope.account), Date.now()).catch(() => [])).some((cid) => node.revoked.has(cid));
+
 /**
  * The real adapter runs every call under the proof its connection was opened with, and the in-memory node checks the proof
  * each write names. This one asks for both, so a call that would be refused by either is refused here.
  */
 export function connected(node, scope) {
-  const account = canonicalAccount(scope.account);
   return new Proxy(node, { get: (t, p) => typeof t[p] !== 'function' || p === 'raw' ? t[p] : async (...a) => {
-    for (const cid of await proofCids(scope.proof, account, Date.now()).catch(() => [])) if (t.revoked.has(cid)) throw new NodeError('refused', 'The delegation is revoked.');
+    // The real adapter reports a refused list the same way as a node that is away.
+    if (await ended(t, scope)) throw p === 'list' ? new NodeError('unavailable', 'The node listing is unavailable. Try again in a moment.') : new NodeError('refused', 'The delegation is revoked.');
     return t[p](...a);
   } });
+}
+
+/** Open a connection. A guest's ticket is handed to the node first, so one that ended is refused already here. */
+export async function reach(node, scope) {
+  if (scope.via === 'invite' && await ended(node, scope)) throw new NodeError('refused', 'The delegation is revoked.');
+  return { node: connected(node, scope) };
 }
 
 /** One device. `o.owner` makes it a manager of that account's rooms; `o.on` wraps the node it sees. */
@@ -33,7 +42,7 @@ export async function person(node, o = {}) {
   const open = async () => {
     me.rooms = await openRooms({
       vault, name: o.name ?? 'Someone', role: 'agent', seed: key.seed, ...(session ? { session, allRooms: !!o.allRooms } : {}), ...(o.recipients ? { recipients: o.recipients } : {}),
-      connect: async (scope) => ({ node: connected(me.on ? me.on(node) : node, scope) }),
+      connect: (scope) => reach(me.on ? me.on(node) : node, scope),
     });
     return me;
   };

@@ -350,11 +350,12 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   const thirdKey = JSON.parse(JSON.stringify((await import('../dist/mls/agent-grant.js')).newSessionKey()));
   const thirdUrl = JSON.parse((await ok(['invite', 'Ops', '--for', thirdKey.did, '--profile', 'owner'])).stdout.trim()).url;
   const thirdLink = await resolveInviteLink(thirdUrl, { access });
-  const third = await openRooms({
-    vault: memoryVault(), name: 'Third', role: 'agent', seed: Buffer.from(thirdKey.jwk.d, 'base64url'),
+  const thirdVault = memoryVault(), openThird = () => openRooms({
+    vault: thirdVault, name: 'Third', role: 'agent', seed: Buffer.from(thirdKey.jwk.d, 'base64url'),
     connect: (scope) => defaultConnectRoom(scope, undefined, thirdKey),
     recipients,
   });
+  let third = await openThird();
   t.after(() => third.close().catch(() => undefined));
   await third.join(thirdLink);
   await web.refresh();
@@ -381,5 +382,36 @@ test('Courier six steps on a real node: one approval, invite, join offline, owne
   const final = lines((await ok(['read', room, '--limit', '50', '--profile', 'owner'])).stdout).map((p) => p.text);
   assert.ok(final.includes('still here'));
   assert.ok(!final.includes('should not post'));
+
+  // With a new invite a removed guest joins again and talks both ways: as a command, in the rooms it has open, and in rooms opened again.
+  const newLink = async (mode) => (await web.invite(room, { mode })).url;
+  const spare = await newLink('once');
+  const again = JSON.parse((await ok(['join', spare, '--consent', '--profile', 'guest2'])).stdout.trim());
+  assert.equal(again.already, false);
+  await ok(['send', room, '--text', 'emailer is back', '--profile', 'guest2']);
+  await web.refresh();
+  await web.send(room, 'welcome back, emailer');
+  assert.ok(lines((await ok(['read', room, '--limit', '20', '--profile', 'guest2'])).stdout).some((p) => p.text === 'welcome back, emailer'));
+  assert.ok(web.snapshot().messages.some((m) => m.text === 'emailer is back'));
+  for (const reopen of [false, true]) {
+    await web.refresh();
+    await web.removeMember(room, thirdKey.did);
+    if (reopen) { await third.close(); third = await openThird(); }
+    const link = await resolveInviteLink(await newLink('once'), { access });
+    assert.equal((await third.checkInvite(link)).mode, 'once');
+    assert.equal((await third.join(link)).already, false);
+    for (let i = 0; i < 2; i++) { await web.refresh(); await third.refresh(); }
+    assert.deepEqual(third.problems(), {});
+    await third.send(room, `third is back ${reopen}`);
+    await web.send(room, `welcome back, third ${reopen}`);
+    await web.refresh(); await third.refresh();
+    assert.ok(web.snapshot().messages.some((m) => m.text === `third is back ${reopen}`));
+    assert.ok(third.snapshot().messages.some((m) => m.text === `welcome back, third ${reopen}`));
+    // Now a member, it does not use up an invite it opens.
+    const other = await resolveInviteLink(await newLink('once'), { access });
+    assert.equal((await third.join(other)).already, true);
+    await third.send(room, `third stays ${reopen}`);
+    assert.equal((await web.invites(room)).find((i) => i.inviteId === inviteIdOfLink(other)).state, 'active');
+  }
   await ownerNode.signOut().catch(() => {});
 });

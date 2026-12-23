@@ -64,6 +64,7 @@ export interface Rooms{
   /**
    * Join from the invite a link opens (`resolveInviteLink`). Nobody else needs to be online. Returns the room id. A device
    * that lost its place in the room takes it again this way, with the invite it joined by and a proof that is still valid.
+   * One that was removed joins again with a new invite, and one that is in the room does not use up another invite.
    */
   join(invite:InviteLink,opts?:{recipient?:RecipientProof}):Promise<{room:string;name:string;already:boolean}>
   /**
@@ -611,6 +612,32 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const scopeOf=(link:InviteLink)=>({account:link.account,spaceId:link.spaceId,host:link.host,via:'invite' as const})
   /** A connection under an invite's own ticket. It is the room's connection only once this device joined with that invite. */
   const connectWith=async(link:InviteLink)=>o.connect({...scopeOf(link),proof:await ticketForGuest(link,me)})
+  /**
+   * Read a room again because this device opens another invite for it. When the room can't be read over its own connection,
+   * its history is read once over a connection of that invite, which the room does not keep and which changes nothing when
+   * it fails too. Only the history tells whether this device is still in the room; a room it is in that still can't be read
+   * is listed in `problems`.
+   */
+  async function readAgain(r:Entry,link:InviteLink){
+    const reread=async()=>{if(await read(r)){await save();emit()}delete problems[link.room]}
+    let failed:unknown
+    try{return await reread()}
+    catch(e){if(!(e instanceof NodeError)&&!r.client.behind)throw e;failed=e}
+    const c=thaw(structuredClone(freeze(r.client))),proof=c.proof
+    let got:Message[],member:boolean
+    try{
+      const {node}=await connectWith(link)
+      got=await client.sync(node,c,recipients)
+      member=await client.isMember(node,c,recipients)
+    }catch(e){throw ofTicket(e)}
+    r.client=c
+    await receive(r,got)
+    if(member)problems[link.room]=trouble(failed)
+    else{r.removed=true;delete problems[link.room]}
+    await save();emit()
+    // A newer ticket of its own may have been waiting for this device.
+    if(member&&r.client.proof!==proof)await reread()
+  }
   async function checkInvite(link:InviteLink){
     const id=inviteIdOfLink(link),r=rooms.get(link.room)
     // A device that joined with this invite reads it with its own ticket, since the invite's may have ended.
@@ -718,9 +745,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     }),
     join:(link,opts={})=>run(async()=>{
       const known=rooms.get(link.room)
+      const same=!!known?.invite&&inviteIdOfLink(loadInvite(known.invite))===inviteIdOfLink(link)
+      if(known?.via==='invite'&&!known.removed&&!same)await readAgain(known,link)
       if(known&&!known.removed){
         if(!known.client.metaKey){await useKey(known,b64(link.metaKey));await save();emit()}
-        if(known.client.behind&&known.via==='invite'&&known.invite&&inviteIdOfLink(loadInvite(known.invite))===inviteIdOfLink(link)){
+        if(known.client.behind&&known.via==='invite'&&same){
           const before=known.recipient
           if(opts.recipient)known.recipient=opts.recipient
           try{await rejoin(known);delete problems[link.room]}
