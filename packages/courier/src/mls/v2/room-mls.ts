@@ -228,7 +228,9 @@ export function restoreUnpublished(g:Room){
 /** `after`, the state a commit made from `before`, is the durable one after all: its commit won, and trying other records against `before` had restored that. */
 export function keepPublished(before:Room,after:Room){
   const w=parseSecret(before),state=decode(clientStateDecoder,unb64(w.client)),next=parseSecret(after)
+  if(next.account!==w.account||next.room!==w.room||next.me!==w.me)fail('room state belongs to another room or device')
   if(!state)return
+  if(after.epoch<=Number(state.groupContext.epoch))fail('room state is not a later one')
   spentStates.add(stateDigest(w));bounded(spentStates)
   committed.add(epochKey(w,state));bounded(committed)
   const key=floorKey(w,state)
@@ -309,8 +311,8 @@ async function authorize(auth:CommitAuth,opts:VerifyOptions):Promise<VerifiedCap
 
 /**
  * Verify a record without group state, as a device that is about to join from its GroupInfo does:
- * the GroupInfo is for this room and epoch, signed by `auth.by`, carries the digest of `auth`, and
- * `auth.by` holds the capability its declared actions need.
+ * the GroupInfo is for this room and epoch, signed by `auth.by`, carries the digest of `auth` and the whole
+ * member tree with `auth.by` in it, and `auth.by` holds the capability its declared actions need.
  */
 export async function verifyRecord(record:CommitRecord,account:string,room:string,opts:VerifyOptions={}):Promise<{gi:GroupInfo}>{
   if(!record||record.v!==2||record.room!==room||!Number.isSafeInteger(record.epoch)||record.epoch<0)fail('malformed record')
@@ -323,6 +325,7 @@ export async function verifyRecord(record:CommitRecord,account:string,room:strin
   const ext=gi.extensions.find(e=>e.extensionType===AUTH_EXT)
   if(!ext||!eq(ext.extensionData as Uint8Array,authDigest(record.auth)))fail('groupInfo does not carry this record auth')
   if(!groupInfoSignedBy(bytes,ed25519KeyOfDid(record.auth.by)!))fail('groupInfo is not signed by the record signer')
+  if(!inPublishedRoom(gi,record.auth.by))fail('record signer is not in the published member tree')
   await authorize(record.auth,opts)
   return {gi}
 }
@@ -336,8 +339,8 @@ function inPublishedRoom(gi:GroupInfo,device:string){
   return !!key&&!!tree?.some(l=>l.identity===device&&eq(l.key,key))
 }
 /**
- * What a record may say after the one before it: the only place this is decided, so a member applying a record and a
- * device reading the room from outside always agree. `present` tells whether a device was in the room before the record.
+ * What a record may say after the one before it. Members applying a record and devices reading the room from outside
+ * both decide it here. `present` tells whether a device was in the room before the record.
  */
 function follow(prev:{at:number;off:readonly string[];spent:readonly string[]},auth:CommitAuth,present:(device:string)=>boolean):{spent:string[];off:string[]}{
   // A join under an invite that the room history has already turned off is refused. The test reads only the room

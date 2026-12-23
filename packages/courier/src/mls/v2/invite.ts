@@ -15,7 +15,7 @@ import {keccak_256} from '@noble/hashes/sha3.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
 import {
-  canonicalAccount, delegate, didKeyOf, ed25519KeyOfDid, proofAudiences, validRoomId, verifyCapabilityProof,
+  canonicalAccount, delegate, didKeyOf, ed25519KeyOfDid, lastLink, proofAudiences, validRoomId, verifyCapabilityProof,
   type CapabilityProof, type RevokedSet,
 } from './capability.js'
 
@@ -259,6 +259,18 @@ export async function issueInvite(args:{
 /** The guest's final hop: the invite did:key delegates room.join on the room to the guest device. */
 export async function ticketForGuest(link:InviteLink,guest:string):Promise<CapabilityProof>{
   return delegate(link.inviteTicket,{seed:link.inviteKey,audience:guest,account:link.account,grants:[{path:`rooms/${link.room}`,abilities:['room.join']}],extra:inviteAccess(link.spaceId,link.room,inviteIdOfLink(link),guest),expiresAt:Number.POSITIVE_INFINITY})
+}
+
+/** The ticket of an invite's own link inside `proof`: the first hop that hands the room to the invite key, signed by `issuer` when that is given. */
+export async function linkTicket(proof:CapabilityProof,inviteDid:string,issuer?:string):Promise<{cid:string;expiresAt:number}|undefined>{
+  const {root,hops=[]}=proof
+  let from=(await lastLink({root})).audience
+  for(let n=1;n<=hops.length;n++){
+    const {cid,audience,expiresAt}=await lastLink({root,hops:hops.slice(0,n)})
+    if(audience===inviteDid&&(issuer===undefined||from===issuer))return {cid,expiresAt}
+    from=audience
+  }
+  return undefined
 }
 
 // ---------- the invite a link stands for ----------

@@ -1,15 +1,16 @@
 // The rooms of one Courier profile or browser: what an app or the CLI works with. It keeps the MLS state, names,
 // messages and wakes in one vault, and talks to each room's node through `connect`. Browser-safe.
+import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import {CourierError} from '../../errors.js'
 import {EXT} from '../../keys.js'
 import type {CreatedInvite, InviteInfo, Member, Post, Snapshot, Vault} from '../contract.js'
 import {device as newDevice, type Device} from '../mls.js'
 import type {HooksLike} from '../ports.js'
-import {canonicalAccount, delegate, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
+import {canonicalAccount, delegate, didKeyOf, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
 import {legacyVaultMessage, loadInvite, saveInvite, upgradeVault, type HeldTicket, type SavedInvite, type SavedLink} from './cutover.js'
 import {InviteLinkProblem} from './bundle.js'
-import {inviteAccess, InviteFailure, inviteIdOfLink, parseRecipient, proofExpiry, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
+import {inviteAccess, InviteFailure, inviteIdOfLink, linkTicket, parseRecipient, proofExpiry, ticketForGuest, type InviteLink, type InviteMode, type RecipientProof, type RecipientVerifiers} from './invite.js'
 import {openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
 import {NodeError} from './node.js'
 import {revocationKey,signTombstone} from './revocation.js'
@@ -351,6 +352,12 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     for(const d of r.client.fresh??[]){asked.get(r.client.room)?.delete(d);if(r.upgraded)r.upgraded=r.upgraded.filter(x=>x!==d)}
     delete r.client.fresh
     const guest=(d:string)=>Object.values(r.client.invited??{}).some(l=>l.includes(d))
+    const own=new Map<number,Promise<Set<string>>>()
+    /** Whether a device came into the room with the account's own approval, as the room's history tells it. */
+    const approved=async(d:string,epoch:number)=>{
+      if(!own.has(epoch))own.set(epoch,nodeOf(r).then(node=>client.ownDevices(node,r.client,epoch,recipients)))
+      return own.get(epoch)!.then(l=>l.has(d),()=>false)
+    }
     for(const m of got){
       let body:Body
       try{body=JSON.parse(m.body) as Body}catch{continue}
@@ -363,7 +370,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       }else if(body.t==='hello'){
         if(body.needKey===true)answer=true
         // Only from a device that joined with the account's own approval. The ticket is the one this device made, if it did.
-        if(r.via==='account'&&typeof body.invite==='string'&&ID.test(body.invite)&&r.client.holders[m.device]&&!guest(m.device))(r.unused??={})[body.invite]??=''
+        if(r.via==='account'&&typeof body.invite==='string'&&ID.test(body.invite)&&r.client.holders[m.device]&&!guest(m.device)&&await approved(m.device,m.epoch))(r.unused??={})[body.invite]??=''
       }else if(body.t==='key'&&typeof body.metaKey==='string'){
         answer=false
         if(!r.client.metaKey)await useKey(r,body.metaKey)
@@ -401,8 +408,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   }
   async function post(r:Entry,body:Body){
     const node=await nodeOf(r), got:Message[]=[]
-    await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})
-    await receive(r,got)
+    try{await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})}finally{await receive(r,got)}
   }
   /** Run a change to the room. What the others wrote meanwhile is read with it, not lost. */
   async function change<T>(r:Entry,fn:(node:RoomNode,opts:{recipients?:RecipientVerifiers;received:(m:Message[])=>void})=>Promise<T>):Promise<T>{
@@ -444,9 +450,9 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     await client.saveDetails(node,r.client,{name:r.name,roster:r.roster})
     delete r.dirty
   }
-  /** Give guests a ticket cut from this device's own approval, so ending their invite does not end their access. */
+  /** Give guests a ticket cut from this device's own approval, so ending their invite does not end their access. Returns whether it sent any. */
   async function sendTickets(r:Entry,guests:{inviteId:string;d:string}[]){
-    if(!guests.length)return
+    if(!guests.length)return false
     const tickets:Record<string,CapabilityProof>={}
     const node=await nodeOf(r)
     for(const {inviteId,d} of guests){
@@ -464,6 +470,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     const sent=asked.get(r.client.room)??new Set<string>()
     asked.set(r.client.room,sent)
     for(const d of Object.keys(tickets))sent.add(d)
+    return true
   }
   const guestsOf=(r:Entry)=>Object.entries(r.client.invited).flatMap(([inviteId,ids])=>ids.filter(d=>d!==me&&r.client.state.members.includes(d)).map(d=>({inviteId,d})))
   async function renewTickets(r:Entry){
@@ -475,12 +482,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   async function settleGuests(r:Entry){
     const done=(d:string)=>!!r.upgraded?.includes(d)
     const fresh=guestsOf(r).filter(({inviteId,d})=>!done(d)&&!asked.get(r.client.room)?.has(d)&&(!r.holding?.[inviteId]||r.holding[inviteId]!.guests.includes(d)))
-    await sendTickets(r,fresh)
-    let changed=false
+    let changed=await sendTickets(r,fresh)
     for(const [inviteId,h] of Object.entries(r.holding??{})){
       // Someone who joined after the invite was turned off is not let stay.
       const late=(r.client.invited[inviteId]??[]).filter(d=>d!==me&&r.client.state.members.includes(d)&&!h.guests.includes(d))
-      if(late.length)await change(r,(node,opts)=>client.remove(node,r.client,late,opts))
+      if(late.length){await change(r,(node,opts)=>client.remove(node,r.client,late,opts));changed=true}
       if(h.guests.every(d=>!r.client.state.members.includes(d)||done(d))){
         await client.revokeTicket(await nodeOf(r),r.client,h.cid)
         delete r.holding![inviteId];changed=true
@@ -516,10 +522,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     for(const id of unfinished(r)){
       const t=r.client.tickets?.[id]
       if(r.finished?.[id]!=='link'||r.holding?.[id]||!t)continue
-      const live=!!t.cid&&t.expiresAt>now()
+      // The device that made the link saved its ticket's id with it.
+      const cid=s.links[id]?.ticketCid||t.cid, live=!!cid&&(t.expiresAt||Number.POSITIVE_INFINITY)>now()
       if(live&&(r.client.invited[id]??[]).some(d=>d!==me&&r.client.state.members.includes(d)&&!r.upgraded?.includes(d)))continue
       try{
-        if(live)await client.revokeTicket(await nodeOf(r),r.client,t.cid)
+        if(live)await client.revokeTicket(await nodeOf(r),r.client,cid)
         r.finished[id]='done';delete s.links[id];changed=true
       }catch{/* the next read tries again */}
     }
@@ -542,12 +549,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     const answer=await receive(r,got)
     if(r.client.behind){await rejoin(r);await save()}
     if(!r.client.state.members.includes(me)){r.removed=true;return true}
+    // What a send reads on the way is saved with it, so every send counts as a change.
+    let changed=answer
     if(answer)await post(r,{t:'key',from,metaKey:b64(r.client.metaKey!)})
     if(management(r)&&r.dirty)await saveNames(r)
-    let changed=false
     if(r.via==='account'){
-      changed=await closeUsedLinks(r)
-      if(root!==undefined&&r.ticketRoot!==root)await renewTickets(r)
+      changed=await closeUsedLinks(r)||changed
+      if(root!==undefined&&r.ticketRoot!==root){await renewTickets(r);changed=true}
       changed=await settleGuests(r)||changed
       changed=await endUsedTickets(r)||changed
       changed=(await endUnused(r)).changed||changed
@@ -684,15 +692,21 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       if(known&&!known.removed){
         if(!known.client.metaKey){await useKey(known,b64(link.metaKey));await save();emit()}
         if(known.client.behind&&known.via==='invite'&&known.invite&&inviteIdOfLink(loadInvite(known.invite))===inviteIdOfLink(link)){
+          const before=known.recipient
           if(opts.recipient)known.recipient=opts.recipient
-          try{await rejoin(known);delete problems[link.room]}finally{await save();emit()}
+          try{await rejoin(known);delete problems[link.room]}
+          catch(e){
+            // A proof that was refused does not replace the one saved earlier.
+            if(opts.recipient&&(badProof(e)||(e instanceof CourierError&&e.code==='needs-proof'))){if(before)known.recipient=before;else delete known.recipient}
+            throw e
+          }finally{await save();emit()}
         }
         return {room:link.room,name:known.name,already:true}
       }
       let e:Entry
       if(joinsAsOwner(account,link)){
         // The account's own device does not use the invite up, so a one-person invite is turned off instead.
-        e=await joinOwn(link.room,link.metaKey,{[inviteIdOfLink(link)]:(await lastLink(link.inviteTicket)).cid})
+        e=await joinOwn(link.room,link.metaKey,{[inviteIdOfLink(link)]:(await linkTicket(link.inviteTicket,didKeyOf(ed25519.getPublicKey(link.inviteKey)))??await lastLink(link.inviteTicket)).cid})
         await endUnused(e)
         await save()
       }else e=await joinInvited(link,opts.recipient)

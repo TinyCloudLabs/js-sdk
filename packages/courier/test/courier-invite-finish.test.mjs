@@ -2,7 +2,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inviteBundleKey, parseInviteStub } from '../dist/mls/v2/bundle.js';
-import { inviteStatusKey, parseRecipient } from '../dist/mls/v2/invite.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { CLOCK_SKEW_MS, delegate, didKeyOf } from '../dist/mls/v2/capability.js';
+import { inviteAccess, inviteIdOfLink, invitePolicyKey, inviteStatusKey, parseRecipient, ticketForGuest } from '../dist/mls/v2/invite.js';
+import { slotKey } from '../dist/mls/v2/log.js';
+import { commitMembership, externalJoin } from '../dist/mls/v2/room-mls.js';
 import * as client from '../dist/mls/v2/room.js';
 import { MANAGER, joinUrl, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
 import { down, person, restart, settle, stopAfterPublishing, walletProof, wrap } from './support/rooms.mjs';
@@ -40,6 +44,15 @@ async function loseplace(p, room) {
   const s = p.saved(); s.rooms[room].client.behind = true; p.vault.value = JSON.stringify(s);
   await p.open();
 }
+
+/** The link with one more hop for the invite key itself. */
+async function longer(link) {
+  const audience = didKeyOf(ed25519.getPublicKey(link.inviteKey));
+  const inviteTicket = await delegate(link.inviteTicket, { seed: link.inviteKey, audience, account: link.account, grants: [{ path: `rooms/${link.room}`, abilities: ['room.join'] }], extra: inviteAccess(link.spaceId, link.room, inviteIdOfLink(link)), expiresAt: Number.POSITIVE_INFINITY });
+  return { ...link, inviteTicket };
+}
+/** The node takes nothing under the ticket of the link any more. */
+const refused = async (node, link) => assert.rejects(node.put('x', 'y', await ticketForGuest(link, (await newDevice()).id)), /revoked/);
 
 // ---------- after the first use ----------
 test('a used one-person invite closes its link, and its ticket ends once the guest says it holds its own', async () => {
@@ -163,6 +176,56 @@ test('a link for anyone stays open after a join', async () => {
   await talk(x.room, x.a, x.g, h);
 });
 
+// ---------- the invite's own ticket ----------
+for (const [who, own] of [['the device that made it', true], ['another manager', false]]) {
+  test(`${who} ends the invite's own ticket after its guest joined`, async () => {
+    const x = await setup(), b = await x.second(), m = own ? x.a : b;
+    const link = await openLink(x.node, x.inv.url);
+    await x.g.rooms.join(await longer(link));
+    await (own ? b : x.a).rooms.close();
+    await settle(m, x.g);
+    assert.deepEqual(standing(x.node, x.inv, [m]), FINISHED);
+    await refused(x.node, link);
+    await talk(x.room, m, x.g);
+  });
+  for (const act of ['removeMember', 'inviteOff']) {
+    test(`${who} ends the invite's own ticket with ${act}`, async () => {
+      const x = await setup(), b = await x.second(), m = own ? x.a : b;
+      const link = await openLink(x.node, x.inv.url);
+      await x.g.rooms.join(await longer(link));
+      await (own ? b : x.a).rooms.close();
+      await m.rooms.refresh();
+      assert.equal(standing(x.node, x.inv).ticket, 'live');
+      if (act === 'removeMember') await m.rooms.removeMember(x.room, x.g.key.did);
+      else { await m.rooms.inviteOff(x.inv.inviteId); await settle(x.g, m); }
+      assert.equal(standing(x.node, x.inv).ticket, 'ended');
+      await refused(x.node, link);
+      if (act === 'inviteOff') await talk(x.room, m, x.g);
+    });
+  }
+}
+
+test('the device that made an invite ends the ticket it saved with the link', async () => {
+  const x = await setup(), any = await x.a.rooms.invite(x.room);
+  await x.g.rooms.join(await openLink(x.node, any.url));
+  await settle(x.a, x.g);
+  const inv = await x.a.rooms.invite(x.room, { recipient: x.g.key.did });
+  const link = await openLink(x.node, inv.url);
+  const me = x.g.saved(), grants = [{ path: `rooms/${x.room}`, abilities: ['room.join'] }], expiresAt = Number.POSITIVE_INFINITY;
+  const audience = didKeyOf(ed25519.getPublicKey(link.inviteKey));
+  const middle = await delegate(me.rooms[x.room].client.proof, { seed: x.g.key.seed, audience, account: link.account, grants, expiresAt });
+  const proof = await delegate(middle, { seed: link.inviteKey, audience: x.g.key.did, account: link.account, grants, expiresAt });
+  const policy = JSON.parse(await x.node.get(invitePolicyKey(inv.inviteId)));
+  await x.g.rooms.close();
+  const from = await client.latestRecord(x.node, link.account, x.room);
+  const { record } = await externalJoin(me.device, { account: link.account, room: x.room, from, proof, invite: { policy }, resync: true });
+  x.node.raw(slotKey(x.room, record.epoch, 0), JSON.stringify(record));
+  await x.g.open();
+  await settle(x.a, x.g);
+  assert.deepEqual(standing(x.node, inv, [x.a]), FINISHED);
+  await refused(x.node, link);
+});
+
 // ---------- a join that was cut short ----------
 for (const kind of ['did', 'wallet']) {
   test(`a join that stops right after it was published is finished later (${kind}), and the invite then finishes too`, async () => {
@@ -238,6 +301,65 @@ test('rooms saved without the newer fields load, and their used invites finish',
   await talk(x.room, x.a, x.g);
 });
 
+for (const again of [false, true]) {
+  test(`with rooms saved without the newer fields, a manager ${again ? 'waits for a guest that had joined again' : 'finishes the invite of a guest that is away'}`, async () => {
+    const x = await setup();
+    await x.g.rooms.join(await openLink(x.node, x.inv.url));
+    x.a.on = wrap(() => ({ del: async () => { throw down(); }, revokeDelegation: async () => { throw down(); } })); await x.a.open();
+    await settle(x.a, x.g);
+    if (again) { await loseplace(x.g, x.room); await settle(x.g, x.a); }
+    await x.a.rooms.close();
+    const s = x.a.saved(), r = s.rooms[x.room];
+    assert.deepEqual(r.upgraded, [x.g.key.did]);
+    for (const k of ['finished', 'unused', 'earlier']) delete r[k];
+    for (const k of ['tickets', 'joined', 'fresh']) delete r.client[k];
+    x.a.vault.value = JSON.stringify(s); x.a.on = undefined;
+    await x.a.open();
+    await settle(x.a);
+    assert.deepEqual(standing(x.node, x.inv, [x.a]), again ? USED : FINISHED);
+    await settle(x.g, x.a);
+    assert.deepEqual(standing(x.node, x.inv, [x.a]), FINISHED);
+    await talk(x.room, x.a, x.g);
+  });
+}
+
+// ---------- what is read on the way ----------
+for (const fails of [false, true]) {
+  test(`a message that arrives while a manager hands out tickets is kept${fails ? ' when the tickets do not go out' : ''}`, async () => {
+    const x = await setup(), any = await x.a.rooms.invite(x.room);
+    await x.g.rooms.join(await openLink(x.node, any.url));
+    let step = 0;
+    x.a.on = wrap((n) => ({
+      activate: async (...a) => { if (step === 0) throw down(); if (step++ === 1) await x.g.rooms.send(x.room, 'in between'); return n.activate(...a); },
+      create: async (k, ...a) => { if (fails && step && k.includes('/msg/')) throw down(); return n.create(k, ...a); },
+    }));
+    await x.a.open();
+    await x.a.rooms.refresh();
+    step = 1;
+    await x.a.rooms.refresh();
+    assert.equal(step, 2);
+    x.a.on = undefined; await x.a.open();
+    await x.a.rooms.refresh();
+    assert.deepEqual(x.a.texts(), ['in between']);
+  });
+}
+
+for (const [what, given] of [['is refused', (x, inv) => walletProof(wallet(), inv.inviteId, x.room, x.g.key.did)], ['has no signature', (x, inv, w) => ({ kind: 'wallet', identifier: w.account })]]) {
+  test(`a new proof that ${what} does not replace the saved one of a guest that lost its place`, async () => {
+    const x = await setup(), w = wallet(), inv = await x.a.rooms.invite(x.room, { recipient: w.account });
+    const link = await openLink(x.node, inv.url), proof = await walletProof(w, inv.inviteId, x.room, x.g.key.did);
+    await x.g.rooms.join(link, { recipient: proof });
+    await settle(x.a, x.g);
+    await loseplace(x.g, x.room);
+    // The link itself is closed by now; the guest kept what it opened.
+    await assert.rejects(x.g.rooms.join(link, { recipient: await given(x, inv, w) }), /proof/);
+    assert.deepEqual(x.g.saved().rooms[x.room].recipient, proof);
+    await settle(x.g, x.a);
+    assert.deepEqual(x.g.rooms.problems(), {});
+    await talk(x.room, x.a, x.g);
+  });
+}
+
 // ---------- the account's own devices ----------
 test('a one-person link that a device of the account opens is turned off, and a link for anyone stays on', async () => {
   const x = await setup();
@@ -252,6 +374,14 @@ test('a one-person link that a device of the account opens is turned off, and a 
   assert.deepEqual(standing(x.node, x.inv), OPEN);
   assert.deepEqual((await x.a.rooms.invites(x.room)).filter((i) => i.active).map((i) => i.inviteId).sort(), [any.inviteId, x.inv.inviteId].sort());
   await talk(x.room, x.a, b, c);
+});
+
+test('a device of the account that opens a link ends the invite\'s own ticket', async () => {
+  const x = await setup(), b = await person(x.node, { owner: x.owner, name: 'B' });
+  const mine = await x.a.rooms.invite(x.room, { recipient: b.key.did }), link = await openLink(x.node, mine.url);
+  await b.rooms.join(await longer(link));
+  assert.deepEqual(standing(x.node, mine), OFF);
+  await refused(x.node, link);
 });
 
 test('when the device that opened its own link cannot turn it off, another manager does', async () => {
@@ -272,6 +402,27 @@ test('only a device of the account can report a link as opened', async () => {
   await settle(x.a);
   assert.deepEqual(standing(x.node, x.inv, [x.a]), OPEN);
 });
+
+for (const how of ['joined with an invite before this manager came', 'was let in by a manager']) {
+  test(`a device that ${how} cannot report a link as opened`, async () => {
+    const x = await setup(), any = await x.a.rooms.invite(x.room), other = await newDevice();
+    const link = await openLink(x.node, any.url);
+    let c, m = x.a;
+    if (how.startsWith('joined')) { c = await joinUrl(x.node, other, any.url); m = await x.second(); await client.sync(x.node, c); }
+    else {
+      const dev = await newDevice(), proof = await x.owner.delegate(dev.id, [{ path: 'rooms/', abilities: MANAGER }]);
+      const own = await client.joinAsDevice(x.node, dev, { account: x.owner.account, room: x.room, proof });
+      c = await client.joinAdded(x.node, other, await client.admit(x.node, own, [other.packages[0]]), { account: x.owner.account, room: x.room, metaKey: link.metaKey, proof: await ticketForGuest(link, other.id) });
+    }
+    const { room, record } = await commitMembership(c.state, { proof: c.proof });
+    x.node.raw(slotKey(x.room, record.epoch, 0), JSON.stringify(record)); c.state = room;
+    await m.rooms.refresh();
+    assert.equal(m.saved().rooms[x.room].client.state.epoch, room.epoch);
+    await client.send(x.node, c, JSON.stringify({ t: 'hello', from: { name: 'X', role: 'agent' }, invite: x.inv.inviteId }));
+    await settle(m);
+    assert.deepEqual(standing(x.node, x.inv, [m]), OPEN);
+  });
+}
 
 test('removing a device turns off the unused invites that are bound to it, and no other', async () => {
   const x = await setup(), other = await newDevice();
@@ -307,6 +458,33 @@ test('revoking what a device joined with turns off the unused invites that are b
   assert.deepEqual([r.removed, r.ended, r.open], [[agent.id], [left.inviteId], []]);
   assert.equal(standing(node, left).off, true);
   assert.deepEqual(standing(node, theirs), OPEN);
+});
+
+for (const step of ['put', 'del']) {
+  test(`revoking again turns off an invite that was not turned off completely (${step})`, async () => {
+    const node = memoryNode(), w = wallet(), dev = await newDevice(), agent = await newDevice();
+    const c = await client.createRoom(node, dev, { account: w.account, room: 'team', name: 'Team', proof: await w.delegate(dev.id, [{ path: 'rooms/', abilities: MANAGER }]) });
+    const make = () => client.invite(node, c, dev, { spaceId: w.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'did', value: agent.id } });
+    const used = await make(), left = await make(), { ticketCid } = parseInviteStub(used.url);
+    await joinUrl(node, agent, used.url);
+    const real = node[step];
+    node[step] = async (k, ...a) => { if (k.includes(left.inviteId)) throw down(); return real(k, ...a); };
+    const first = await client.revoke(node, c, dev, ticketCid);
+    assert.deepEqual([first.removed, first.ended, first.open], [[agent.id], [], [left.inviteId]]);
+    node[step] = real;
+    const second = await client.revoke(node, c, dev, ticketCid);
+    assert.deepEqual([second.ended, second.open], [[left.inviteId], []]);
+    assert.ok(node.store.has(inviteStatusKey(left.inviteId)) && !node.store.has(inviteBundleKey(left.inviteId)));
+    assert.deepEqual((await client.revoke(node, c, dev, ticketCid)).ended, []);
+  });
+}
+
+test('an invite counts as one that can still be used until the allowed clock difference has passed', async () => {
+  const node = memoryNode(), w = wallet(), dev = await newDevice(), agent = await newDevice();
+  const c = await client.createRoom(node, dev, { account: w.account, room: 'team', name: 'Team', proof: await w.delegate(dev.id, [{ path: 'rooms/', abilities: MANAGER }]) });
+  const inv = await client.invite(node, c, dev, { spaceId: w.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'did', value: agent.id } });
+  assert.deepEqual(await client.invitesFor(node, c, [agent.id], inv.expiresAt + CLOCK_SKEW_MS), [inv.inviteId]);
+  assert.deepEqual(await client.invitesFor(node, c, [agent.id], inv.expiresAt + CLOCK_SKEW_MS + 1), []);
 });
 
 test('a device is named by its did:key exactly as it is written by that device', async () => {

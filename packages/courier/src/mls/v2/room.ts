@@ -16,7 +16,7 @@ import type {Device} from '../mls.js'
 import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, INVITE_OFF_MESSAGE, sealInviteBundle, stubOf} from './bundle.js'
 import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, lastLink, proofCids, validRoomId, type CapabilityProof} from './capability.js'
 import {
-  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, ticketForGuest, verifyInvitePolicy,
+  INVITES, invitePolicyKey, inviteIdOfLink, inviteStatusKey, isOffStatus, issueInvite, linkTicket, ticketForGuest, verifyInvitePolicy,
   type InviteJoin, type InviteLink, type InviteMode, type InvitePolicyV3, type Recipient, type RecipientProof, type RecipientVerifiers,
 } from './invite.js'
 import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from './log.js'
@@ -100,17 +100,16 @@ async function track(c:RoomClient,r:CommitRecord){
   for(const id of r.auth.actions.remove??[])delete c.holders[id]
   await trackInvite(c,r)
 }
-/** Remember who joined through an invite, and the ticket of a one-person invite, from a record that verified. */
-async function trackInvite(c:RoomClient,r:CommitRecord){
+/** Remember who joined through an invite, and the link's own ticket of a one-person invite, from a record that verified. */
+async function trackInvite(c:RoomClient,r:CommitRecord,fresh=true){
   const policy=r.auth.invite?.policy
   if(!policy||!r.auth.proof)return
   const l=(c.invited[policy.inviteId]??=[]);if(!l.includes(r.auth.by))l.push(r.auth.by)
   ;(c.joined??={})[r.auth.by]=Math.max(c.joined[r.auth.by]??0,r.epoch)
-  if(!c.fresh?.includes(r.auth.by))(c.fresh??=[]).push(r.auth.by)
+  if(fresh&&!c.fresh?.includes(r.auth.by))(c.fresh??=[]).push(r.auth.by)
   if(policy.mode!=='person'||c.tickets?.[policy.inviteId])return
-  // Its proof runs account, issuer, invite key, guest device: the link's ticket is the last but one.
-  const {root,hops=[]}=r.auth.proof, {cid,audience,expiresAt}=await lastLink({root,hops:hops.slice(0,-1)})
-  if(audience===policy.inviteDid)(c.tickets??={})[policy.inviteId]={cid,expiresAt}
+  // Without an id, the device that made the link still knows its ticket.
+  ;(c.tickets??={})[policy.inviteId]=await linkTicket(r.auth.proof,policy.inviteDid,policy.issuer)??{cid:'',expiresAt:policy.expiresAt}
 }
 
 /** Load the verified revocation tombstones written for one room, each stored under its own delegation id. */
@@ -407,27 +406,47 @@ export async function closeLink(node:RoomNode,c:RoomClient,inviteId:string){
 }
 /**
  * Look up in the room's history who used the one-person invites `ids`, for a device that did not see those joins or saved
- * its state before it kept their tickets. An invite the history does not name has no ticket to end. Fails when the
- * history cannot be read up to this device's epoch.
+ * its state before it kept their tickets. A device that joined more than once counts as one that joined again. An invite
+ * the history does not name has no ticket to end. Fails when the history cannot be read up to this device's epoch.
  */
 export async function learnInvites(node:RoomNode,c:RoomClient,ids:string[],opts:SyncOpts={}){
   const missing=ids.filter(id=>!c.tickets?.[id])
   if(!missing.length)return false
   let last=-1
+  const joins:Record<string,number>={}, found=new Set<string>()
   for await(const r of history(node,c.account,c.room,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})},c.state.epoch)){
     last=r.epoch
-    if(r.auth.invite&&missing.includes(r.auth.invite.policy.inviteId))await trackInvite(c,r)
+    if(!r.auth.invite)continue
+    joins[r.auth.by]=(joins[r.auth.by]??0)+1
+    if(missing.includes(r.auth.invite.policy.inviteId)){await trackInvite(c,r,false);found.add(r.auth.by)}
   }
   if(last<c.state.epoch)fail('The history of this room could not be read.')
+  for(const d of found)if(joins[d]!>1&&!c.fresh?.includes(d))(c.fresh??=[]).push(d)
   for(const id of missing)(c.tickets??={})[id]??={cid:'',expiresAt:0}
   return true
 }
-/** Unused one-person invites that are bound to one of `devices` and can still be used. */
+/** The devices that are in the room at `epoch` and last came in with the account's own approval, without an invite. Fails like `learnInvites`. */
+export async function ownDevices(node:RoomNode,c:RoomClient,epoch:number,opts:SyncOpts={}):Promise<Set<string>>{
+  const own=new Set<string>()
+  let last=-1
+  for await(const r of history(node,c.account,c.room,{revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})},epoch)){
+    last=r.epoch
+    if(r.kind!=='member'&&!r.auth.invite)own.add(r.auth.by);else if(r.kind==='external')own.delete(r.auth.by)
+    for(const d of [...(r.auth.actions.add??[]),...(r.auth.actions.remove??[])])own.delete(d)
+  }
+  if(last<epoch)fail('The history of this room could not be read.')
+  return own
+}
+/** Unused one-person invites that are bound to one of `devices` and can still be used, or were not turned off completely. */
 export async function invitesFor(node:RoomNode,c:RoomClient,devices:string[],now=Date.now()):Promise<string[]>{
   if(!devices.length)return []
-  const used=new Set([...spentInvites(c.state),...c.state.off])
-  return (await listInvites(node,c)).map(i=>i.policy)
-    .filter(p=>p.mode==='person'&&p.recipient?.kind==='did'&&devices.includes(p.recipient.value)&&!used.has(p.inviteId)&&p.expiresAt>now).map(p=>p.inviteId)
+  const out:string[]=[]
+  for(const {policy:p,off} of await listInvites(node,c)){
+    if(p.mode!=='person'||p.recipient?.kind!=='did'||!devices.includes(p.recipient.value)||spentInvites(c.state).includes(p.inviteId)||p.expiresAt+CLOCK_SKEW_MS<now)continue
+    if(off&&c.state.off.includes(p.inviteId)&&await node.get(inviteBundleKey(p.inviteId))===undefined)continue
+    out.push(p.inviteId)
+  }
+  return out
 }
 /** The node stops accepting an invite ticket. A refusal from the node is an error, never read as done. */
 export async function revokeTicket(node:RoomNode,c:RoomClient,ticketCid:string){
@@ -555,10 +574,14 @@ export async function saveDetails(node:RoomNode,c:RoomClient,d:Pick<RoomDetails,
 async function historyHolders(node:RoomNode,c:RoomClient,cid:string):Promise<string[]>{
   const ever=new Set<string>()
   const holders:Record<string,string[]>={}
+  const revoked=new Map([...c.revoked].filter(([id])=>id!==cid))
+  let prev:CommitRecord|undefined
   for(let e=0;e<=c.state.epoch;e++){
-    const w=await readWinner(slotStore(node,{root:''}),c.room,e,recordValidator(c.account,c.room,e,{})).catch(()=>undefined)
+    const read=(validate:(raw:string)=>Promise<CommitRecord>)=>readWinner(slotStore(node,{root:''}),c.room,e,validate).catch(()=>undefined)
+    // The winner is the record that continues the room, as members read it. Where that cannot be told, one that verifies on its own counts.
+    const w=(e===(prev?prev.epoch+1:0)?await read(nextValidator(c.account,c.room,prev,{revoked})):undefined)??await read(recordValidator(c.account,c.room,e,{}))
     if(!w)continue
-    const r=w.value
+    const r=prev=w.value
     if(r.auth.proof)try{holders[r.auth.by]=await proofCids(r.auth.proof,c.account,r.auth.at);if(holders[r.auth.by]!.includes(cid))ever.add(r.auth.by)}catch{/* skip */}
     for(const id of r.auth.actions.remove??[])delete holders[id]
   }

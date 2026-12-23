@@ -21,6 +21,7 @@ function reader(b:Uint8Array){
     if(size===3)throw new Error('malformed length')
     let n=first&0x3f
     for(let i=1;i<1<<size;i++)n=n*256+u8()
+    if(varint(n).length!==1<<size)throw new Error('length is not in its shortest form')
     return n
   }
   return {take,u8,vec:()=>take(length()),at:()=>o,end:()=>o===b.length,slice:(from:number)=>b.subarray(from,o)}
@@ -54,6 +55,7 @@ function readNodes(bytes:Uint8Array):(Node|undefined)[]{
     if(leaf){const l=readLeaf(r,nodes.length/2);nodes.push({leaf:l,raw:r.slice(from)})}
     else{r.vec();r.vec();r.vec();nodes.push({raw:r.slice(from)})}
   }
+  if(nodes.length&&!nodes[nodes.length-1])throw new Error('blank nodes at the end')
   return nodes
 }
 /** The tree hash of RFC 9420 (7.8) over the nodes as they were published. */
