@@ -2073,12 +2073,16 @@ export class TinyCloudWeb {
    * read. Only TinyCloud One and Home repair; elsewhere (or when OpenKey refuses) an
    * incomplete record gets `"needs-one"`.
    *
+   * Pass `signer` to sign these same bytes for this call when the restored wallet provider
+   * cannot sign. It must return the session owner's EIP-191 signature. It does not replace
+   * the session or change the signer for any other call.
+   *
    * Returns `"repaired"`, `"already-complete"`, `"absent"` (use
    * {@link TinyCloudWeb.ensureOwnerRegistryRecord}), `"needs-one"` or `"unavailable"`.
    * This method never throws.
    */
-  async repairOwnerRegistryRecord(): Promise<RegistryRepairOutcome> {
-    return this.withOwnerRegistry("unavailable", (registry, options) => registry.repairOwnerRegistryRecord(options));
+  async repairOwnerRegistryRecord(options?: { signer?: (message: string) => Promise<string> }): Promise<RegistryRepairOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, request) => registry.repairOwnerRegistryRecord(request), options?.signer);
   }
 
   /**
@@ -2090,11 +2094,15 @@ export class TinyCloudWeb {
    * record that needs clearing gets `"needs-one"`, before anything is signed. A sign-out or
    * account switch during the signature prompt is refused before the write.
    *
+   * Pass `signer` to sign these same bytes for this call when the restored wallet provider
+   * cannot sign. It must return the session owner's EIP-191 signature. It does not replace
+   * the session or change the signer for any other call.
+   *
    * Returns `"cleared"`, `"already-empty"`, `"absent"`, `"needs-one"` or `"unavailable"`.
    * This method never throws.
    */
-  async clearOwnerRegistryRecord(): Promise<RegistryClearOutcome> {
-    return this.withOwnerRegistry("unavailable", (registry, options) => registry.clearOwnerRegistryRecord(options));
+  async clearOwnerRegistryRecord(options?: { signer?: (message: string) => Promise<string> }): Promise<RegistryClearOutcome> {
+    return this.withOwnerRegistry("unavailable", (registry, request) => registry.clearOwnerRegistryRecord(request), options?.signer);
   }
 
   /**
