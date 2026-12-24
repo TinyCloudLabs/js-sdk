@@ -75,6 +75,8 @@ export interface RoomClient{
   fresh?:string[]
   /** The room holds a commit by this device that this state never applied: rejoin with resync. */
   behind?:boolean
+  /** Messages that were opened by a read that did not finish. They can't be opened again, so the next `sync` returns them. */
+  unread?:Message[]
 }
 export interface Message{key:string;epoch:number;device:string;sender:string;asAccount:boolean;body:string}
 
@@ -155,18 +157,19 @@ function deviceSeed(device:Device){
 /**
  * Read new messages of the current epoch, then apply the next epoch's winning record, until the room
  * is current. Garbage and invalid slots are skipped; a record that verifies standalone but does not
- * apply to this state is skipped too.
+ * apply to this state is skipped too. A read that fails partway keeps how far it came: the next one goes on from there
+ * and returns the messages of both.
  */
 export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:RecipientVerifiers}={}):Promise<Message[]>{
   c.revoked=await loadRevocations(node,c.account,c.room,c.revoked)
-  const out:Message[]=[]
+  const done=()=>{const got=c.unread??[];delete c.unread;return got}
   for(;;){
-    if(c.state.members.length===0)return out
+    if(c.state.members.length===0)return done()
     const next=c.state.epoch+1
     const first=await node.get(slotKey(c.room,next,0))
     // Read the epoch's messages after looking for the next commit: a message the sender saw land before that
     // commit is then always read before this device moves on.
-    out.push(...await readMessages(node,c))
+    await readMessages(node,c)
     let applied=false
     for(let slot=0;slot<SLOTS&&!applied;slot++){
       const raw=slot===0?first:await node.get(slotKey(c.room,next,slot))
@@ -174,33 +177,31 @@ export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:Recipien
       let r:CommitRecord
       try{r=JSON.parse(raw) as CommitRecord}catch{continue}
       const verify={revoked:c.revoked,...(opts.recipients?{recipients:opts.recipients}:{})}
-      try{c.state=await advance(c.state,r,verify);await track(c,r);delete c.seen[next-1];applied=true}
+      try{c.state=await advance(c.state,r,verify);await track(c,r);delete c.seen[next-1];delete c.behind;applied=true}
       catch(e){
         if((e as {fatal?:unknown})?.fatal===true)throw e
         // Our own valid commit that this state does not hold (a crash after publishing): rejoin, never fork.
-        if(r?.auth?.by===meOf(c.state)&&r.epoch===next&&await verifyRecord(r,c.account,c.room,verify).then(()=>true,()=>false)){c.behind=true;return out}
+        if(r?.auth?.by===meOf(c.state)&&r.epoch===next&&await verifyRecord(r,c.account,c.room,verify).then(()=>true,()=>false)){c.behind=true;return done()}
       }
     }
-    if(!applied)return out
+    if(!applied)return done()
   }
 }
-async function readMessages(node:RoomNode,c:RoomClient):Promise<Message[]>{
+/** Open the epoch's new messages into `c.unread`. Each one is kept in the same step that moves the state past it. */
+async function readMessages(node:RoomNode,c:RoomClient):Promise<void>{
   const epoch=c.state.epoch
-  const seen=new Set(c.seen[epoch]??[])
-  const out:Message[]=[]
+  const read=(c.seen[epoch]??=[]), seen=new Set(read)
   for(const key of (await node.list(messagesPrefix(c.room))).filter(k=>k.split('/').at(-2)===String(epoch)).sort()){
     if(seen.has(key))continue
-    seen.add(key)
     const raw=await node.get(key)
+    read.push(key)
     if(!raw)continue
     try{
       const o=await open(c.state,raw,{revoked:c.revoked})
       c.state=o.room
-      out.push({key,epoch,device:o.device,sender:o.sender,asAccount:o.asAccount,body:o.body})
+      ;(c.unread??=[]).push({key,epoch,device:o.device,sender:o.sender,asAccount:o.asAccount,body:o.body})
     }catch{/* not decryptable for this member */}
   }
-  c.seen[epoch]=[...seen]
-  return out
 }
 
 type HistoryOpts={revoked?:Map<string,number>;recipients?:RecipientVerifiers}
@@ -231,10 +232,17 @@ export async function latestRecord(node:RoomNode,account:string,room:string,opts
   for await(const r of history(node,account,room,opts))last=r
   return last??fail(`Room ${room} was not found on this node.`)
 }
-/** Whether this device is in the room now: as its state tells it, or as the whole history does when the state is behind. */
+/**
+ * Whether this device is in the room now: as its state tells it, or as the whole history does when the state is behind.
+ * Such a state lacks a commit of this device for the epoch after it, so a history that ends before that commit was not read
+ * to its end.
+ */
 export async function isMember(node:RoomNode,c:RoomClient,opts:{recipients?:RecipientVerifiers}={}):Promise<boolean>{
   const me=meOf(c.state)
-  return c.behind?recordHolds(await latestRecord(node,c.account,c.room,{revoked:c.revoked,...opts}),me):c.state.members.includes(me)
+  if(!c.behind)return c.state.members.includes(me)
+  const last=await latestRecord(node,c.account,c.room,{revoked:c.revoked,...opts})
+  if(last.epoch<=c.state.epoch)fail('The history of this room could not be read.')
+  return recordHolds(last,me)
 }
 
 // ---------- commits with retry ----------

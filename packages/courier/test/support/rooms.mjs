@@ -35,18 +35,21 @@ export async function reach(node, scope) {
   return { node: connected(node, scope) };
 }
 
-/** One device. `o.owner` makes it a manager of that account's rooms; `o.on` wraps the node it sees. */
+/**
+ * One device. `o.owner` makes it a manager of that account's rooms; `on` wraps the node it sees for each connection it opens.
+ * `servers` are the nodes at other hosts than HOST.
+ */
 export async function person(node, o = {}) {
   const key = o.key ?? await newKey(), vault = o.vault ?? memoryVault();
   const session = o.owner && { account: o.owner.did, spaceId: o.owner.space, host: HOST, proof: await o.owner.delegate(key.did, [{ path: 'rooms/', abilities: AGENT }]) };
   const open = async () => {
     me.rooms = await openRooms({
       vault, name: o.name ?? 'Someone', role: 'agent', seed: key.seed, ...(session ? { session, allRooms: !!o.allRooms } : {}), ...(o.recipients ? { recipients: o.recipients } : {}),
-      connect: (scope) => reach(me.on ? me.on(node) : node, scope),
+      connect: (scope) => reach(me.servers[scope.host] ?? (me.on ? me.on(node) : node), scope),
     });
     return me;
   };
-  const me = { key, vault, open, on: o.on, rooms: undefined, saved: () => JSON.parse(vault.value), texts: () => me.rooms.snapshot().messages.map((m) => m.text) };
+  const me = { key, vault, open, on: o.on, servers: {}, rooms: undefined, saved: () => JSON.parse(vault.value), texts: () => me.rooms.snapshot().messages.map((m) => m.text) };
   return open();
 }
 /** `node` with some calls replaced; `over` gets the node. */

@@ -284,11 +284,21 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
 
   const run=<T>(fn:()=>Promise<T>):Promise<T>=>{
     if(closed)return Promise.reject(new CourierError('closed','Courier is closed.'))
-    const p=queue.then(fn,fn);queue=p.catch(()=>{});return p
+    const p=queue.then(fn,fn).catch(async e=>{
+      // How far a room was read before this failed is saved too: its messages can't be opened again from an older state.
+      if([...rooms].some(([id,r])=>stored.get(id)!==r.client.state)){await save().catch(()=>{});emit()}
+      throw e
+    })
+    queue=p.catch(()=>{});return p
   }
+  /** The state of each room as it was last saved. */
+  const states=()=>new Map([...rooms].map(([id,r])=>[id,r.client.state]))
+  let stored=states()
   async function save(){
+    const current=states()
     s.rooms=Object.fromEntries([...rooms].map(([id,{dirty:_,client:c,...r}])=>[id,{...r,client:freeze(c)}]))
     await o.vault.save(JSON.stringify(s))
+    stored=current
   }
   const emit=()=>{const snap=snapshot();for(const l of listeners)try{l(snap)}catch{/* a listener's own problem */}}
   const entry=(room:string):Entry=>{
@@ -421,7 +431,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   }
   async function post(r:Entry,body:Body){
     const node=await nodeOf(r), got:Message[]=[]
-    try{await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})}finally{await receive(r,got)}
+    // What was read on the way is saved with the state that is past it, in case this device stops before it is received.
+    const persist=()=>{
+      const c=r.client
+      if(got.length)c.unread=got
+      try{return save()}finally{delete c.unread}
+    }
+    try{await client.send(node,r.client,JSON.stringify(body),{...recipients,persist,received:m=>{got.push(...m)}})}finally{await receive(r,got)}
   }
   /** Run a change to the room. What the others wrote meanwhile is read with it, not lost. */
   async function change<T>(r:Entry,fn:(node:RoomNode,opts:{recipients?:RecipientVerifiers;received:(m:Message[])=>void})=>Promise<T>):Promise<T>{
@@ -454,6 +470,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     if(r.via==='invite')next.proof=c.proof
     next.invited={...c.invited,...next.invited}
     if(c.tickets)next.tickets={...c.tickets,...next.tickets}
+    if(c.unread)next.unread=c.unread
     r.client=next
   }
   const management=(r:Entry)=>r.via==='account'&&!!r.client.metaKey
@@ -614,29 +631,28 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const connectWith=async(link:InviteLink)=>o.connect({...scopeOf(link),proof:await ticketForGuest(link,me)})
   /**
    * Read a room again because this device opens another invite for it. When the room can't be read over its own connection,
-   * its history is read once over a connection of that invite, which the room does not keep and which changes nothing when
-   * it fails too. Only the history tells whether this device is still in the room; a room it is in that still can't be read
-   * is listed in `problems`.
+   * its history is read once over a connection of that invite, which the room does not keep. That is only done for an invite
+   * of the same account, space and server: a room is read from its own server and no other. Only the history tells whether
+   * this device is still in the room; a room it is in that still can't be read is listed in `problems`.
    */
   async function readAgain(r:Entry,link:InviteLink){
     const reread=async()=>{if(await read(r)){await save();emit()}delete problems[link.room]}
     let failed:unknown
     try{return await reread()}
     catch(e){if(!(e instanceof NodeError)&&!r.client.behind)throw e;failed=e}
-    const c=thaw(structuredClone(freeze(r.client))),proof=c.proof
-    let got:Message[],member:boolean
+    if(link.account!==r.account||link.spaceId!==r.spaceId||link.host!==r.host)throw failed
+    const proof=r.client.proof
+    let member:boolean
     try{
       const {node}=await connectWith(link)
-      got=await client.sync(node,c,recipients)
-      member=await client.isMember(node,c,recipients)
+      await receive(r,await client.sync(node,r.client,recipients))
+      member=await client.isMember(node,r.client,recipients)
     }catch(e){throw ofTicket(e)}
-    r.client=c
-    await receive(r,got)
     if(member)problems[link.room]=trouble(failed)
     else{r.removed=true;delete problems[link.room]}
     await save();emit()
     // A newer ticket of its own may have been waiting for this device.
-    if(member&&r.client.proof!==proof)await reread()
+    if(member&&r.client.proof!==proof)try{await reread()}catch(e){problems[link.room]=trouble(e)}
   }
   async function checkInvite(link:InviteLink){
     const id=inviteIdOfLink(link),r=rooms.get(link.room)

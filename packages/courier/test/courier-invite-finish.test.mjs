@@ -418,6 +418,111 @@ for (const waiting of [true, false]) {
   });
 }
 
+/** A node that has what `node` holds now, except the keys that `keep` leaves out. */
+function copyOf(node, keep = () => true) {
+  const n = memoryNode();
+  for (const [k, v] of node.store) if (keep(k)) n.store.set(k, v);
+  for (const [k, v] of node.known) n.known.set(k, v);
+  return n;
+}
+const OTHER = 'https://other.example';
+/** Every call of a node that is away. */
+const AWAY = Object.fromEntries(['get', 'list', 'create', 'put', 'del'].map((k) => [k, async () => { throw down(); }]));
+/** The epoch of a commit, or -1 for any other key. */
+const commitOf = (k) => Number(/\/commits\/(\d+)\//.exec(k)?.[1] ?? -1);
+/** The guest's place in the room is behind a commit of its own that reached the node, and that is saved. */
+async function behindItsCommit(x) {
+  await loseplace(x.g, x.room);
+  stopAfterPublishing(x.g); await x.g.open();
+  await x.g.rooms.refresh().catch(() => {});
+  x.g.on = wrap(() => ({ create: AWAY.create })); x.g.vault.fail = false;
+  await x.g.open(); await x.g.rooms.refresh();
+  const { client: c } = x.g.saved().rooms[x.room];
+  assert.equal(c.behind, true);
+  assert.ok([...x.node.store.keys()].some((k) => commitOf(k) === c.state.epoch + 1));
+  return c.state.epoch;
+}
+
+for (const [what, prepare] of [
+  ['with a history that went on differently', async (x, link) => {
+    const other = copyOf(x.node), h = await person(other, { name: 'H' });
+    await h.rooms.join(link);
+    return other;
+  }],
+  ['with a shorter history, for a guest that lost its place', async (x) => { await loseplace(x.g, x.room); return copyOf(x.node, (k) => commitOf(k) < 1); }],
+]) test(`a room is read again only from its own server (another ${what})`, async () => {
+  const x = await guestOf({ removed: false }), link = await openLink(x.node, (await x.a.rooms.invite(x.room, ANYONE)).url);
+  await settle(x.a, x.g);
+  const other = await prepare(x, link);
+  let calls = 0;
+  x.g.servers[OTHER] = wrap((n) => ({ get: (...a) => { calls++; return n.get(...a); }, list: (...a) => { calls++; return n.list(...a); } }))(other);
+  x.g.on = wrap(() => AWAY); await x.g.open();
+  const saved = x.g.vault.value, shown = x.g.rooms.snapshot();
+  await assert.rejects(x.g.rooms.join({ ...link, host: OTHER }), (e) => e instanceof NodeError && e.code === 'unavailable');
+  assert.deepEqual([x.g.vault.value, x.g.rooms.snapshot(), calls], [saved, shown, 0]);
+  x.g.on = undefined; await x.g.open();
+  assert.equal((await x.g.rooms.join({ ...link, host: OTHER })).already, true);
+  const r = x.g.saved().rooms[x.room], before = JSON.parse(saved).rooms[x.room];
+  assert.deepEqual([r.host, r.spaceId, r.account, r.invite, calls], [before.host, before.spaceId, before.account, before.invite, 0]);
+  await settle(x.a, x.g);
+  assert.deepEqual([x.a.rooms.problems(), x.g.rooms.problems()], [{}, {}]);
+  await talk(x.room, x.a, x.g);
+});
+
+for (const where of ['the same server', 'another server']) {
+  test(`an invite of another account for the same room id leaves the room as it is (${where})`, async () => {
+    const x = await guestOf({ removed: false }), node = memoryNode(), b = await person(node, { owner: wallet(), name: 'B' });
+    const theirs = await openLink(node, (await b.rooms.invite(await b.rooms.createRoom('Other'), ANYONE)).url);
+    const link = { ...theirs, room: x.room, ...(where === 'another server' ? { host: OTHER } : {}) };
+    x.g.servers[OTHER] = node;
+    x.g.on = wrap(() => AWAY); await x.g.open();
+    const saved = x.g.vault.value, shown = x.g.rooms.snapshot();
+    await assert.rejects(x.g.rooms.join(link), (e) => e instanceof NodeError && e.code === 'unavailable');
+    assert.deepEqual([x.g.vault.value, x.g.rooms.snapshot()], [saved, shown]);
+    x.g.on = undefined; await x.g.open();
+    assert.equal((await x.g.rooms.join(link)).already, true);
+    const r = x.g.saved().rooms[x.room], before = JSON.parse(saved).rooms[x.room];
+    assert.deepEqual([r.host, r.spaceId, r.account, r.invite, r.name], [before.host, before.spaceId, before.account, before.invite, 'Team']);
+    await talk(x.room, x.a, x.g);
+  });
+}
+
+for (const [what, keep] of [['has only the start', () => 0], ['ends before the last commit of the guest', (epoch) => epoch]]) {
+  test(`a guest that lost its place is not taken for removed from a history that ${what}`, async () => {
+    const x = await guestOf({ removed: false }), link = await openLink(x.node, (await x.a.rooms.invite(x.room, ANYONE)).url);
+    const epoch = await behindItsCommit(x), short = copyOf(x.node, (k) => commitOf(k) <= keep(epoch));
+    // Its own connection fails, and the one of the invite answers with less than there is.
+    let opened = 0;
+    x.g.on = (n) => (opened++ ? short : wrap(() => AWAY)(n)); await x.g.open();
+    const saved = x.g.vault.value;
+    await assert.rejects(x.g.rooms.join(link), /The history of this room could not be read/);
+    assert.equal(opened, 2);
+    assert.equal(x.g.vault.value, saved);
+    assert.deepEqual(x.g.rooms.snapshot().rooms.map((r) => r.id), [x.room]);
+    x.g.on = undefined; await x.g.open();
+    await settle(x.g, x.a);
+    assert.deepEqual([x.a.rooms.problems(), x.g.rooms.problems()], [{}, {}]);
+    await talk(x.room, x.a, x.g);
+  });
+}
+
+test('a guest that is still in the room is told of a failed read with its newer ticket, and stays', async () => {
+  const x = await setup(), any = await x.a.rooms.invite(x.room, ANYONE);
+  await x.g.rooms.join(await openLink(x.node, any.url));
+  await x.a.rooms.refresh();
+  x.node.revoked.add(parseInviteStub(any.url).ticketCid);
+  const link = await openLink(x.node, (await x.a.rooms.invite(x.room, { mode: 'once' })).url);
+  let opened = 0;
+  x.g.on = (n) => (++opened === 3 ? wrap(() => AWAY)(n) : n); await x.g.open();
+  assert.equal((await x.g.rooms.join(link)).already, true);
+  assert.equal(opened, 3);
+  assert.deepEqual(x.g.rooms.problems(), { [x.room]: down().message });
+  x.g.on = undefined; await x.g.open();
+  await settle(x.g, x.a);
+  assert.deepEqual(x.g.rooms.problems(), {});
+  await talk(x.room, x.a, x.g);
+});
+
 /** A guest whose join for `w` did not reach the node, so its proof is saved; `edit` changes what was saved of the proof. */
 async function savedProof(edit) {
   const x = await setup(), w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), link = await openLink(x.node, inv.url);
