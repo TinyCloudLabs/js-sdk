@@ -12,7 +12,7 @@ A delegation stays without a start, as before, and so cannot be renewed, when:
 - the node refuses the default start as not yet valid, because your clock runs ahead of the node's. The delegation is then signed once more without a start. No wallet prompt is involved. `onPrepared` runs again, and the delegation it receives last is the one returned;
 - it is signed by the wallet (`forceWalletSign`).
 
-The expiry does not move. A delegation's signed period is its expiry minus its start, so with the default start it is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign exactly that length.
+The start does not change the expiry, which counts from when the delegation is signed: when `/info` has to be read first, from after that read. A request `delegateTo` refuses itself, such as one the session does not cover, is refused before anything is read. A delegation's signed period is its expiry minus its start, so with the default start it is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign exactly that length.
 
 `createDelegation` and the other helpers that go through `delegateTo` behave the same.
 

@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { PermissionEntry } from "@tinycloud/sdk-core";
-import { ownerFullAccess, principalDid } from "@tinycloud/sdk-core";
+import { PartialNodeWriteError } from "@tinycloud/sdk-services";
+import {
+  CaveatedDelegationUnsupportedError, PermissionNotInManifestError, SessionExpiredError,
+  ownerFullAccess, pkhDid, principalDid, signLocationRecordV2,
+} from "@tinycloud/sdk-core";
 import { NodeWasmBindings } from "./NodeWasmBindings";
 import { TinyCloudNode, type DelegateToOptions } from "./TinyCloudNode";
 import type { PortableDelegation } from "./delegation";
@@ -15,6 +19,8 @@ const FEATURE = "delegation-inherited-start-v1";
 const NOT_YET_VALID = () => new Response("Delegation expired or not yet valid", { status: 401 });
 const ENTRY: PermissionEntry = { service: "tinycloud.kv", space: "default", path: "items/", actions: ["tinycloud.kv/get"] };
 
+type NodeConfig = NonNullable<ConstructorParameters<typeof TinyCloudNode>[0]>;
+
 let originalFetch: typeof globalThis.fetch;
 /** What the node's `/info` answers, how often it was asked, and how it answers the next `/delegate` calls (then: accepts). */
 let info: () => Response | Promise<Response>;
@@ -22,20 +28,33 @@ let infoReads: number;
 let answers: (() => Response)[];
 /** The authorization of every `/delegate` call, refused ones included. */
 let sent: string[];
+/** Every request, the registry's included, as `METHOD url`. */
+let requested: string[];
+/** The location record the registry answers with; without one every owner is unregistered. */
+let registered: Awaited<ReturnType<typeof signLocationRecordV2>> | undefined;
+const NODES = [
+  { did: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK", url: "https://first-node.test" },
+  { did: "did:key:z6MkjkxcrsuBXGxVYAZFC1hPUViiRXLC5Kup4G9aBkFoPimV", url: "https://second-node.test" },
+];
 const lists = (...features: string[]) => () => Response.json({ protocol: 1, version: "1.0.0", features });
 beforeEach(() => {
   info = lists(FEATURE);
   infoReads = 0;
   answers = [];
   sent = [];
+  requested = [];
+  registered = undefined;
   originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requested.push(`${init?.method ?? "GET"} ${String(input)}`);
     const metadata = unregisteredLocationRegistryResponse(input, REGISTRY_ORIGIN, init);
-    if (metadata) return metadata;
     const url = String(input);
+    if (metadata) return registered && url.includes("/v2/") ? Response.json({ record: registered }) : metadata;
+    const nodeId = NODES.find((node) => url.startsWith(node.url))?.did;
+    if (url.endsWith("/node-keys")) return Response.json({ nodeDid: nodeId });
     if (url.endsWith("/info")) {
       infoReads += 1;
-      return info();
+      return nodeId === undefined ? info() : Response.json({ ...await (await info()).json(), nodeId });
     }
     if (url.endsWith("/delegate") && init?.method === "POST") {
       sent.push(new Headers(init.headers).get("Authorization")!);
@@ -46,11 +65,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setSystemTime();
 });
 
 async function signedIn(
   key: string,
-  access: Partial<ReturnType<typeof ownerFullAccess>> = ownerFullAccess(),
+  access: Partial<NodeConfig> = ownerFullAccess(),
   onPrompt?: () => void,
 ): Promise<TinyCloudNode> {
   const signer = new PrivateKeySigner(key.padStart(64, "0"));
@@ -66,15 +86,17 @@ async function signedIn(
     host: "https://tinycloud.test",
     autoCreateSpace: false,
     ...access,
-  } as ConstructorParameters<typeof TinyCloudNode>[0]);
+  } as NodeConfig);
   await node.signIn();
+  await node.waitForAccountRegistrySync();
   return node;
 }
 
 /** `owner`'s session in a node without a signer, as the CLI restores it: it has no node features of its own. */
-async function restoredFrom(owner: TinyCloudNode): Promise<TinyCloudNode> {
-  const restored = new TinyCloudNode({ tinycloudRegistryUrl: REGISTRY_ORIGIN, wasmBindings: new NodeWasmBindings(), host: "https://tinycloud.test" });
-  await restored.restoreSession({ ...owner.restorableSession!, tinycloudHosts: ["https://tinycloud.test"] });
+async function restoredFrom(owner: TinyCloudNode, config: Partial<NodeConfig> = {}): Promise<TinyCloudNode> {
+  const host = config.host ?? "https://tinycloud.test";
+  const restored = new TinyCloudNode({ tinycloudRegistryUrl: REGISTRY_ORIGIN, wasmBindings: new NodeWasmBindings(), ...config, host } as NodeConfig);
+  await restored.restoreSession({ ...owner.restorableSession!, tinycloudHosts: [host] });
   return restored;
 }
 
@@ -281,5 +303,230 @@ describe("a default start the node refuses as not yet valid", () => {
     answers = [NOT_YET_VALID];
     await expect(old.delegateTo(RECIPIENT, [ENTRY], { expiry: "10m" })).rejects.toThrow(/not yet valid/);
     expect(sent).toHaveLength(1);
+  });
+});
+
+/** Registers `owner`'s default space on both {@link NODES}, with no node for encryption. */
+async function register(owner: TinyCloudNode, key: string): Promise<void> {
+  const { spaceId } = owner.restorableSession!;
+  const signer = new PrivateKeySigner(key.padStart(64, "0"));
+  registered = await signLocationRecordV2({
+    version: 2, subject: pkhDid(spaceId.split(":")[4]!, 1), nodes: NODES,
+    spaces: [{ space: spaceId.toLowerCase(), nodes: NODES.map(({ did }) => ({ did, mode: "read-write" as const })) }],
+    encryptionNode: null, updated_at: "2026-10-18T00:00:00.000Z", sequence: 1,
+  }, { type: "did:pkh", signMessage: (message) => signer.signMessage(message) });
+}
+const encryptionNetwork = (owner: TinyCloudNode): PermissionEntry => {
+  const [, , , chain, address] = owner.restorableSession!.spaceId.split(":");
+  return { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:did:pkh:eip155:${chain}:${address}:default`, actions: ["tinycloud.encryption/decrypt"] };
+};
+
+describe("a grant activated on several nodes", () => {
+  const delegates = () => requested.filter((request) => request.startsWith("POST "));
+  const both = NODES.map(({ url }) => `POST ${url}/delegate`);
+
+  test("both refuse the default start as not yet valid: it is signed once more without one, for both", async () => {
+    const owner = await signedIn("1");
+    await register(owner, "1");
+    const restored = await restoredFrom(owner);
+    sent = [];
+    requested = [];
+    answers = [NOT_YET_VALID, NOT_YET_VALID];
+    const { delegation } = await grant(restored, RECIPIENT, ENTRY);
+    expect(delegates()).toEqual([...both, ...both]);
+    expect(sent.map((authorization) => "nbf" in payload(authorization))).toEqual([true, true, false, false]);
+    expect(delegation.delegationHeader.Authorization).toBe(sent[3]!);
+  });
+
+  test("one accepts and one refuses: it is not signed again, and the caller learns which node holds it", async () => {
+    const owner = await signedIn("1");
+    await register(owner, "1");
+    const accepts = () => Response.json({ activated: [owner.restorableSession!.spaceId], skipped: [] });
+    for (const [order, holds] of [[[accepts, NOT_YET_VALID], 0], [[NOT_YET_VALID, accepts], 1]] as const) {
+      const restored = await restoredFrom(owner);
+      sent = [];
+      requested = [];
+      answers = [...order];
+      const error = await grant(restored, RECIPIENT, ENTRY).catch((thrown: Error) => thrown);
+      expect(error).toBeInstanceOf(PartialNodeWriteError);
+      expect((error as PartialNodeWriteError).succeeded).toEqual([NODES[holds]!.url]);
+      expect(delegates()).toEqual(both);
+      expect(sent.map((authorization) => "nbf" in payload(authorization))).toEqual([true, true]);
+    }
+  });
+
+  test("a resource no node serves does not keep the start off the grant the others get", async () => {
+    const owner = await signedIn("1");
+    await register(owner, "1");
+    const restored = await restoredFrom(owner);
+    requested = [];
+    const { delegation } = await restored.delegateTo(RECIPIENT, [ENTRY, encryptionNetwork(owner)], { expiry: "1h" });
+    expect(delegates()).toEqual(both);
+    expect(signed(delegation)).toHaveProperty("nbf");
+  });
+});
+
+describe("the nodes asked for a default start", () => {
+  // The two production names of one node; `fetch` is a stub, nothing leaves the process.
+  const NODE = "https://node.tinycloud.xyz";
+  const TEE = "https://tee.node.tinycloud.xyz";
+  const teeOnly = (url: string) => url === TEE;
+  const item = (path: string, space = "default"): PermissionEntry => ({ ...ENTRY, space, path });
+  const nodeRequests = () => requested.filter((request) => !request.includes(REGISTRY_ORIGIN));
+
+  test("a restored session asks exactly the nodes the grant is activated on, at the origin it is activated on", async () => {
+    const owner = await signedIn("1", { ...ownerFullAccess(), host: NODE });
+    for (const [name, entries, origins] of [
+      ["an ordinary path", [item("items/")], [NODE]],
+      ["a vault path", [item("vault/items")], [TEE]],
+      ["the KV root", [item("")], [TEE]],
+      ["the secrets space", [item("vault/secrets/", "secrets")], [TEE]],
+      ["a vault path beside an ordinary one", [item("items/"), item("vault/items")], [TEE]],
+      ["an encryption network", [encryptionNetwork(owner)], [TEE]],
+      ["an encryption network beside an ordinary path", [item("items/"), encryptionNetwork(owner)], [NODE, TEE]],
+    ] as const) {
+      const restored = await restoredFrom(owner, { host: NODE });
+      requested = [];
+      const { delegation } = await restored.delegateTo(RECIPIENT, [...entries], { expiry: "1h" });
+      expect({ name, requests: nodeRequests().sort() }).toEqual({ name, requests: [
+        ...origins.map((origin) => `GET ${origin}/info`), ...origins.map((origin) => `POST ${origin}/delegate`),
+      ] });
+      expect({ name, start: "nbf" in signed(delegation) }).toEqual({ name, start: true });
+    }
+  });
+
+  test("where only the end-to-end origin is accepted, no other one is asked and the start is signed", async () => {
+    const owner = await signedIn("1", { ...ownerFullAccess(), host: NODE });
+    for (const [name, entry] of [
+      ["a vault path", item("vault/items")], ["the KV root", item("")], ["the secrets space", item("vault/secrets/", "secrets")], ["an encryption network", encryptionNetwork(owner)],
+    ] as const) {
+      const restored = await restoredFrom(owner, { host: NODE, acceptDestination: teeOnly });
+      requested = [];
+      const { delegation } = await grant(restored, RECIPIENT, entry);
+      expect({ name, requests: nodeRequests() }).toEqual({ name, requests: [`GET ${TEE}/info`, `POST ${TEE}/delegate`] });
+      expect({ name, start: "nbf" in signed(delegation) }).toEqual({ name, start: true });
+    }
+  });
+
+  test("a signed-in session uses the list from sign-in for either name of its node, and asks nothing", async () => {
+    const owner = await signedIn("1", { ...ownerFullAccess(), host: NODE, acceptDestination: teeOnly });
+    for (const entry of [item("vault/items"), item(""), item("vault/secrets/", "secrets"), encryptionNetwork(owner)]) {
+      requested = [];
+      const { delegation } = await grant(owner, RECIPIENT, entry);
+      expect({ path: entry.path, requests: nodeRequests() }).toEqual({ path: entry.path, requests: [`POST ${TEE}/delegate`] });
+      expect({ path: entry.path, start: "nbf" in signed(delegation) }).toEqual({ path: entry.path, start: true });
+    }
+  });
+
+  test("a received vault grant passed on asks and activates on the same origin", async () => {
+    const owner = await signedIn("1", { ...ownerFullAccess(), host: NODE });
+    const holder = await signedIn("2", { prefix: "default", host: NODE, defaultActions: { capabilities: { "": ["tinycloud.capabilities/read"] } } });
+    const { delegation: received } = await grant(owner, principalDid(holder.sessionDid), item("vault/items"));
+    const restored = await restoredFrom(holder, { host: NODE, acceptDestination: teeOnly });
+    await restored.useRuntimeDelegation(received);
+    requested = [];
+    const { delegation } = await grant(restored, RECIPIENT, item("vault/items", received.spaceId), { expiry: "10m" });
+    expect(nodeRequests()).toEqual([`GET ${TEE}/info`, `POST ${TEE}/delegate`]);
+    expect(signed(delegation).prf).toEqual([received.cid]);
+    expect(signed(delegation).nbf!).toBeGreaterThanOrEqual(signed(received).nbf!);
+  });
+
+  test("a new sign-in asks again", async () => {
+    const node = await signedIn("1");
+    const probes = () => Reflect.get(node, "_nodeFeatureProbes") as Map<string, unknown>;
+    probes().set("https://other-node.test", Promise.resolve([]));
+    await node.signIn();
+    expect([...probes().keys()]).toEqual([]);
+  });
+});
+
+describe("the clock of a grant whose node is asked first", () => {
+  const SLOW_MS = 5_000;
+  /** `/info` answers `answer` after {@link SLOW_MS} on a clock that otherwise stands still. */
+  const slowly = (answer: () => Response | Promise<Response>) => () => {
+    setSystemTime(new Date(Date.now() + SLOW_MS));
+    return answer();
+  };
+  const freeze = () => {
+    const ms = Math.ceil(Date.now() / 1000) * 1000;
+    setSystemTime(new Date(ms));
+    return ms / 1000;
+  };
+  const OFFLINE = () => Promise.reject(new Error("offline"));
+
+  test("the expiry and the start count from when the node has answered, or could not", async () => {
+    const owner = await signedIn("1");
+    for (const [answer, starts] of [[lists(FEATURE), true], [lists(), false], [OFFLINE, false]] as const) {
+      const restored = await restoredFrom(owner);
+      const asked = freeze();
+      info = slowly(answer);
+      const { delegation } = await restored.delegateTo(RECIPIENT, [ENTRY], { expiry: 3_000 });
+      const answered = asked + SLOW_MS / 1000;
+      expect(signed(delegation).exp).toBe(answered + 3);
+      expect(signed(delegation).nbf).toBe(starts ? answered - 60 : undefined);
+      setSystemTime();
+    }
+  });
+
+  test("the same holds for a received grant passed on, and an explicit start keeps the time of the call", async () => {
+    const { holder, received } = await holderOf(new Date(Date.now() - 600_000));
+    const restored = await restoredFrom(holder);
+    await restored.useRuntimeDelegation(received);
+    const asked = freeze();
+    info = slowly(lists(FEATURE));
+    const entry = { ...ENTRY, space: received.spaceId };
+    const explicit = signed((await restored.delegateTo(RECIPIENT, [entry], { expiry: 3_000, notBefore: new Date() })).delegation);
+    expect([explicit.nbf, explicit.exp]).toEqual([asked, asked + 3]);
+    const passedOn = signed((await restored.delegateTo(RECIPIENT, [entry], { expiry: 3_000 })).delegation);
+    expect([passedOn.nbf, passedOn.exp]).toEqual([asked + 5 - 60, asked + 5 + 3]);
+  });
+
+  test("a session that comes within a minute of its end meanwhile is refused, and nothing is signed", async () => {
+    const restored = await restoredFrom(await signedIn("1", { ...ownerFullAccess(), sessionExpirationMs: 10 * 60_000 }));
+    const end = restored.sessionEnd!.getTime();
+    setSystemTime(new Date(end - 62_000));
+    info = slowly(lists(FEATURE));
+    sent = [];
+    let prepared = 0;
+    const refused = await restored.delegateTo(RECIPIENT, [ENTRY], { expiry: 3_000, onPrepared: async () => { prepared += 1; } }).catch((error: Error) => error);
+    expect(refused).toBeInstanceOf(SessionExpiredError);
+    expect({ prepared, sent }).toEqual({ prepared: 0, sent: [] });
+  });
+
+  test("the grant signed once more without a start keeps the expiry of the first", async () => {
+    const restored = await restoredFrom(await signedIn("1"));
+    const asked = freeze();
+    info = slowly(lists(FEATURE));
+    sent = [];
+    answers = [() => { setSystemTime(new Date(Date.now() + 1_000)); return NOT_YET_VALID(); }];
+    await restored.delegateTo(RECIPIENT, [ENTRY], { expiry: 30_000 });
+    expect(sent.map(payload).map(({ nbf, exp }) => ({ nbf, exp }))).toEqual([{ nbf: asked + 5 - 60, exp: asked + 35 }, { nbf: undefined, exp: asked + 35 }]);
+  });
+});
+
+describe("a grant refused here", () => {
+  test("makes no request, on a signed-in and on a restored session", async () => {
+    const owner = await signedIn("1");
+    const { holder, received } = await holderOf();
+    const secrets = `${owner.restorableSession!.spaceId.split(":").slice(0, -1).join(":")}:secrets`;
+    const asked: { name: string; restored: boolean; requested: string[] }[] = [];
+    for (const [name, node, entries, options, refusal] of [
+      ["not covered", owner, [{ ...ENTRY, space: "another-space" }], {}, PermissionNotInManifestError],
+      ["not covered by the received grant", holder, [{ ...ENTRY, space: received.spaceId, path: "other/" }], {}, PermissionNotInManifestError],
+      ["caveated", owner, [{ ...ENTRY, caveats: [{ only: "items/a" }] }], {}, CaveatedDelegationUnsupportedError],
+      ["several spaces", owner, [ENTRY, { ...ENTRY, space: secrets, path: "vault/secrets/" }], {}, /must target the same space/],
+      ["an expiry that is none", owner, [ENTRY], { expiry: -1 }, /positive finite number/],
+      ["an explicit start ahead", owner, [ENTRY], { notBefore: new Date(Date.now() + 600_000) }, /in the future/],
+    ] as [string, TinyCloudNode, PermissionEntry[], DelegateToOptions, (new (...args: never[]) => Error) | RegExp][]) {
+      for (const session of [node, await restoredFrom(node)]) {
+        if (node === holder && session !== holder) await session.useRuntimeDelegation(received);
+        requested = [];
+        const error = await session.delegateTo(RECIPIENT, entries, options).then(() => undefined, (thrown: Error) => thrown);
+        if (refusal instanceof RegExp) expect(error?.message).toMatch(refusal);
+        else expect(error).toBeInstanceOf(refusal);
+        if (requested.length > 0) asked.push({ name, restored: session !== node, requested });
+      }
+    }
+    expect(asked).toEqual([]);
   });
 });
