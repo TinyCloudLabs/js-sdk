@@ -6,7 +6,7 @@ import { walletProof as proofOf, walletProofMessage } from '../../dist/mls/v2/pr
 import { recipientOf } from '../../dist/mls/v2/recipient.js';
 import { NodeError } from '../../dist/mls/v2/node.js';
 import { openRooms } from '../../dist/mls/v2/workspace.js';
-import { MANAGER } from '../support-v2.mjs';
+import { MANAGER, memoryNode } from '../support-v2.mjs';
 
 export const HOST = 'https://node.example';
 export const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -37,11 +37,11 @@ export async function reach(node, scope) {
 
 /**
  * One device. `o.owner` makes it a manager of that account's rooms; `on` wraps the node it sees for each connection it opens.
- * `servers` are the nodes at other hosts than HOST.
+ * `servers` are the nodes at other hosts than HOST; `host` is how the owner's approval writes the host.
  */
 export async function person(node, o = {}) {
   const key = o.key ?? await newKey(), vault = o.vault ?? memoryVault();
-  const session = o.owner && { account: o.owner.did, spaceId: o.owner.space, host: HOST, proof: await o.owner.delegate(key.did, [{ path: 'rooms/', abilities: AGENT }]) };
+  const session = o.owner && { account: o.owner.did, spaceId: o.owner.space, host: o.host ?? HOST, proof: await o.owner.delegate(key.did, [{ path: 'rooms/', abilities: AGENT }]) };
   const open = async () => {
     me.rooms = await openRooms({
       vault, name: o.name ?? 'Someone', role: 'agent', seed: key.seed, ...(session ? { session, allRooms: !!o.allRooms } : {}), ...(o.recipients ? { recipients: o.recipients } : {}),
@@ -55,6 +55,16 @@ export async function person(node, o = {}) {
 /** `node` with some calls replaced; `over` gets the node. */
 export const wrap = (over) => (node) => { const o = over(node); return new Proxy(node, { get: (t, p) => p in o ? o[p] : t[p] }); };
 export const settle = async (...people) => { for (let i = 0; i < 3; i++) for (const p of people) await p.rooms.refresh(); };
+/** What a device keeps of a join with this invite that is not finished. */
+export const keptJoin = (saved, inviteId) => Object.entries(saved.joining ?? {}).find(([key]) => key.startsWith(inviteId))?.[1];
+/** A node that has what `node` holds now, except the keys that `keep` leaves out. */
+export function copyOf(node, keep = () => true) {
+  const n = memoryNode();
+  for (const [k, v] of node.store) if (keep(k)) n.store.set(k, v);
+  for (const [k, v] of node.known) n.known.set(k, v);
+  for (const cid of node.revoked) n.revoked.add(cid);
+  return n;
+}
 /** An invite for anyone, and one for a single recipient: an email address, a did:key, an account, or `x:<id>`. */
 export const ANYONE = { mode: 'anyone' };
 export const to = (raw, label) => ({ mode: 'for', recipient: raw.startsWith('did:key:') ? recipientOf('did', raw) : raw.startsWith('x:') ? recipientOf('x', raw.slice(2)) : raw.includes('@') ? recipientOf('email', raw) : recipientOf('wallet', raw), ...(label ? { label } : {}) });

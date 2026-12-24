@@ -72,6 +72,7 @@ test('a policy with an unknown version, mode, kind or key is refused by whoever 
     [named, { recipient: undefined }, /malformed invite policy/], [any, { recipient: named.recipient }, /malformed invite policy/],
     [any, { label: '@alice' }, /malformed invite policy/], [named, { requirements: [] }, /malformed invite policy/],
     [named, { recipient: { ...named.recipient, handle: 'alice' } }, /malformed invite recipient/], [named, { recipient: [named.recipient] }, /malformed invite recipient/],
+    ...[undefined, '', 'node.example', 'https://node.example/', 'https://NODE.example', 'https://node.example:443', 'http://node.example'].map((host) => [any, { host }, /malformed invite policy/]),
     [any, { ticketCid: 'bafy' }, /malformed invite ticket/], [any, { inviteId: 'iv0000000000000000000000' }, /invite id does not match its key/],
     [any, { expiresAt: any.expiresAt + 1 }, /malformed invite window/], [any, { expiresAt: seconds(any.at) }, /malformed invite window/],
   ];

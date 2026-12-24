@@ -14,7 +14,7 @@
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import {DEFAULT_HOST} from '../../keys.js'
-import {sameSpace} from '../space.js'
+import {hostOf, sameSpace} from '../space.js'
 import {canonicalAccount, cidOfDigest, courierSpace, didKeyOf, issueUcan, lastLink, ucanCid, ucanDigest, validRoomId, verifyCapabilityProof, type CapabilityProof} from './capability.js'
 import {linkMarker, linkMarkerQuery, linkProblem, OLD_LINK_MESSAGE} from './compat.js'
 import {DEFAULT_APP_ORIGIN, INVITES, inviteIdFor, inviteStatusKey, isOffStatus, type InviteLink} from './invite.js'
@@ -76,11 +76,7 @@ export interface InviteStub{
   oneTime:boolean
 }
 
-function hostOrigin(raw:string):string{
-  const url=new URL(raw)
-  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&/^(localhost|127\.0\.0\.1)$/.test(url.hostname)))throw new InviteFailure('the node host must use https')
-  return url.origin
-}
+const hostOrigin=(raw:string):string=>{const host=hostOf(raw);if(!host)throw new InviteFailure('the node host must use https');return host}
 const accountPart=(account:string)=>{
   const [chainId,address]=account.slice('did:pkh:eip155:'.length).split(':') as [string,string]
   return `${chainId}.${base64urlnopad.encode(Uint8Array.from({length:20},(_,i)=>Number.parseInt(address.slice(2+i*2,4+i*2),16)))}`

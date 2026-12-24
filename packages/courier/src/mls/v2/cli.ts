@@ -30,7 +30,7 @@ import type { KV } from '../../inbox.js';
 import { checkMlsApproval, createMlsRequest, readMlsOrders } from '../private-me.js';
 import { canonicalAccount } from './capability.js';
 import { linkProblem } from './compat.js';
-import { INVITE_PROBLEM_MESSAGES, InviteLinkProblem, inviteProblem, LinkVersionError, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
+import { INVITE_PROBLEM_MESSAGES, InviteLinkProblem, inviteProblem, LinkVersionError, parseInviteStub, resolveInviteLink, type InviteAccess, type InviteStub } from './bundle.js';
 import type { InviteLink } from './invite.js';
 import { createWalletLookup, createXHandleLookup, parseRecipientInput, RecipientError, resolveRecipient, type WalletLookup, type XHandleLookup } from './lookup.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
@@ -712,8 +712,8 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
 // ---------- join ----------
 
 /** What this profile saved of an invite it used or started to use; the invite's link may have closed since. */
-function savedInvite(dir: string, inviteId: string, now: number) {
-  try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), inviteId, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
+function savedInvite(dir: string, stub: InviteStub, now: number) {
+  try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), stub, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
 }
 
 /** What went wrong, with the real time to wait when the service gave one. */
@@ -779,7 +779,7 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {
     throw new AgentError('awaiting-grant', `Profile ${name} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name}\` first, or join with another --profile.`);
   }
-  const saved = savedInvite(dir, stub.inviteId, deps.now());
+  const saved = savedInvite(dir, stub, deps.now());
   let link: InviteLink;
   try { link = saved?.invite ?? await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
   writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));

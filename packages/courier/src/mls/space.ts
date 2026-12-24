@@ -15,3 +15,11 @@ export function sameSpace(a: unknown, b: unknown): boolean {
   const ka = spaceKey(a);
   return ka !== undefined && ka === spaceKey(b);
 }
+
+/** The origin of a room's server as links, policies and saved joins name it, or undefined when it does not use https. */
+export function hostOf(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let url: URL;
+  try { url = new URL(raw); } catch { return undefined; }
+  return url.protocol === 'https:' || (url.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) ? url.origin : undefined;
+}

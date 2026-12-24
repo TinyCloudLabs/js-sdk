@@ -12,7 +12,7 @@ import { NodeError } from '../dist/mls/v2/node.js';
 import { wallet } from './support-v2.mjs';
 import { cliRooms, EMAIL } from './support/cli.mjs';
 import { testIssuer, xClaims } from './support/credentials.mjs';
-import { wrap } from './support/rooms.mjs';
+import { keptJoin, wrap } from './support/rooms.mjs';
 
 const DAY = 86_400_000, HANDLES = { alice: '4422' };
 const lookups = () => {
@@ -240,7 +240,7 @@ async function endedProof(t) {
   x.replace(wrap(() => ({ create: async () => { throw new NodeError('unavailable', 'The node could not be reached.'); } })));
   const cut = await x.join(url, 'guest');
   assert.match(cut.err, /^error\[unavailable\]/);
-  assert.ok(x.file('guest', 'rooms.json').joining[inviteId].recipient.evidence, 'kept while the node cannot be reached');
+  assert.ok(keptJoin(x.file('guest', 'rooms.json'), inviteId).recipient.evidence, 'kept while the node cannot be reached');
   x.replace(undefined);
   mock.timers.tick(11 * 60_000);
   return { ...x, url, inviteId };
@@ -259,7 +259,7 @@ test('a saved proof that ended is not asked for again after `courier invite off`
 });
 
 test('a saved proof that ended is asked for again only for the same recipient, once the node answers', async (t) => {
-  const x = await endedProof(t), saved = () => x.file('guest', 'rooms.json').joining[x.inviteId];
+  const x = await endedProof(t), saved = () => keptJoin(x.file('guest', 'rooms.json'), x.inviteId);
   x.replace(wrap(() => ({ get: async () => { throw new NodeError('unavailable', 'The node could not be reached.'); } })));
   assert.match((await x.join(x.url, 'guest')).err, /^error\[unavailable\]/);
   assert.ok(saved(), 'kept while the node cannot be reached');

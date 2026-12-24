@@ -6,7 +6,7 @@ import { advance } from '../dist/mls/v2/room-mls.js';
 import * as client from '../dist/mls/v2/room.js';
 import { memoryNode, newDevice, openLink, seedOf, wallet } from './support-v2.mjs';
 import { timedEmailIssuer } from './support/email-proof.mjs';
-import { person, restart, settle, stopAfterPublishing, to, walletProof } from './support/rooms.mjs';
+import { keptJoin, person, restart, settle, stopAfterPublishing, to, walletProof } from './support/rooms.mjs';
 
 const EMAIL = 'qa.guest@example.test', MINUTE = 60_000;
 test.beforeEach(() => mock.timers.enable({ apis: ['Date'], now: Date.now() }));
@@ -59,7 +59,7 @@ test('after ten minutes the saved proof is dropped, nothing is published, and a 
   assert.equal((await x.g.rooms.savedInvite(x.inv.inviteId)).recipient.ready, false);
   for (let i = 0; i < 2; i++) await assert.rejects(x.g.rooms.join(x.link), (e) => e.code === 'needs-proof' && e.message === `The saved proof for ${EMAIL} has ended. Get a fresh one, then join again with your invite link.`);
   assert.equal(joins(x.node), before);
-  assert.deepEqual(x.g.saved().joining[x.inv.inviteId].recipient, { kind: 'email', identifier: EMAIL });
+  assert.deepEqual(keptJoin(x.g.saved(), x.inv.inviteId).recipient, { kind: 'email', identifier: EMAIL });
   const { invite } = await x.g.rooms.savedInvite(x.inv.inviteId);
   await x.g.rooms.join(invite, { recipient: await x.proof() });
   await talk(x);

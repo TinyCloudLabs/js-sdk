@@ -7,10 +7,11 @@ import {EXT} from '../../keys.js'
 import type {CreatedInvite, InviteInfo, InviteState, Member, Post, Snapshot, Vault} from '../contract.js'
 import {device as newDevice, type Device} from '../mls.js'
 import type {HooksLike} from '../ports.js'
-import {canonicalAccount, delegate, didKeyOf, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
+import {hostOf} from '../space.js'
+import {canonicalAccount, courierSpace, delegate, didKeyOf, lastLink, verifyCapabilityProof, type CapabilityProof} from './capability.js'
 import {ROOM_FORMAT} from './compat.js'
 import {legacyVaultMessage, loadInvite, olderRoomsNotice, saveInvite, VAULT_FORMAT, type HeldTicket, type SavedInvite} from './cutover.js'
-import {InviteLinkProblem} from './bundle.js'
+import {InviteLinkProblem, type InviteStub} from './bundle.js'
 import {inviteAccess, inviteIdOfLink, isOneTime, ticketForGuest, type InviteFor, type InviteLink, type InvitePolicyV4} from './invite.js'
 import {metaKeyPath, openDetails, roomPrefix, type RoomRosterEntry} from './meta.js'
 import {NodeError} from './node.js'
@@ -78,10 +79,11 @@ export interface Rooms{
   removeMember(room:string,member:string):Promise<void>
   send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<Post>
   /**
-   * What is saved of the invite with this id (`parseInviteStub`), when this device joined with it or started to. Look here
-   * before opening the link: the link of a one-time invite closes once it was used.
+   * What is saved of the invite a link names (`parseInviteStub`), when this device joined with it or started to. Look here
+   * before opening the link: the link of a one-time invite closes once it was used. An id alone does not say which server
+   * the link names, so give the whole stub where there is one.
    */
-  savedInvite?(inviteId:string):Promise<KnownInvite|undefined>
+  savedInvite?(invite:string|InviteStub):Promise<KnownInvite|undefined>
   /** Messages that ask for this agent's attention since the last call. */
   takeWakes():Promise<Post[]>
   /** Lines to show the person about invites that needed attention, since the last call. */
@@ -127,7 +129,7 @@ interface State{
   v:typeof VAULT_FORMAT;device:Device;rooms:Record<string,StoredRoom>
   /** Invite id -> what this device calls the recipient. Only here: never in the room, never at the node. */
   inviteLabels?:Record<string,string>
-  /** Invites this device is joining with, until the room is saved. */
+  /** Invites this device is joining with, until the room is saved. Each belongs to its account, space and server too (`joinKey`). */
   joining?:Record<string,Pick<StoredRoom,'recipient'>&{invite:SavedInvite}>
   messages:Post[];wakes:Post[];woken:string[]
   notices?:string[]
@@ -210,14 +212,23 @@ export interface KnownInvite{
   proof?:CapabilityProof
 }
 const proofReady=(p:SavedProof,now:number):p is RecipientProof=>!!p.evidence&&proofExpiry(p as RecipientProof)>now
-/** Find an invite in the saved rooms of a device (the vault's content). */
-export function findInvite(saved:unknown,inviteId:string,now=Date.now()):KnownInvite|undefined{
+interface Place{account:string;spaceId:string;host:string}
+/** The account, space and server of a room, written in one way. */
+const placeOf=(p:Place)=>[p.account,p.spaceId.toLowerCase(),hostOf(p.host)??p.host].join(' ')
+/** An invite as one link names it. The same invite id at another place is another key. */
+const joinKey=(link:InviteLink)=>`${inviteIdOfLink(link)} ${placeOf(link)}`
+/**
+ * Find an invite in the saved rooms of a device (the vault's content). With the stub of a link only what was saved for
+ * the link's own account and server counts.
+ */
+export function findInvite(saved:unknown,wanted:string|InviteStub,now=Date.now()):KnownInvite|undefined{
   if(!isObj(saved))return undefined
   const s=saved as Partial<State>
+  const {inviteId,place}=typeof wanted==='string'?{inviteId:wanted,place:undefined}:{inviteId:wanted.inviteId,place:placeOf({...wanted,spaceId:courierSpace(wanted.account)})}
   const known=(e:{invite?:SavedInvite;recipient?:SavedProof}|undefined,state:KnownInvite['state'],proof?:CapabilityProof):KnownInvite|undefined=>{
     try{
       const invite=loadInvite(e!.invite!),r=e!.recipient
-      if(inviteIdOfLink(invite)!==inviteId)return undefined
+      if(inviteIdOfLink(invite)!==inviteId||(place&&placeOf(invite)!==place))return undefined
       return {invite,state,...(r?{recipient:{kind:r.kind,identifier:r.identifier,ready:proofReady(r,now)}}:{}),...(proof?{proof}:{})}
     }catch{return undefined}
   }
@@ -225,7 +236,9 @@ export function findInvite(saved:unknown,inviteId:string,now=Date.now()):KnownIn
     const k=r.removed?undefined:known(r,r.client?.behind?'behind':'joined',r.client?.proof)
     if(k)return k
   }
-  return known(s.joining?.[inviteId],'joining')
+  const joins=Object.values(s.joining??{}).flatMap(j=>known(j,'joining')??[])
+  // An id alone does not tell joins at different servers apart.
+  return joins.length===1?joins[0]:undefined
 }
 
 const freeze=({metaKey,revoked,...c}:RoomClient):StoredClient=>({...c,...(metaKey?{metaKey:b64(metaKey)}:{}),revoked:[...revoked]})
@@ -284,23 +297,32 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
 
   const run=<T>(fn:()=>Promise<T>):Promise<T>=>{
     if(closed)return Promise.reject(new CourierError('closed','Courier is closed.'))
-    const p=queue.then(fn,fn).catch(async e=>{
-      // How far a room was read before this failed is saved too: its messages can't be opened again from an older state.
-      if([...rooms].some(([id,r])=>stored.get(id)!==r.client.state)){await save().catch(()=>{});emit()}
-      throw e
-    })
+    const p=queue.then(fn,fn).catch(async e=>{await keepUp();throw e})
     queue=p.catch(()=>{});return p
   }
-  /** The state of each room as it was last saved. */
-  const states=()=>new Map([...rooms].map(([id,r])=>[id,r.client.state]))
-  let stored=states()
-  async function save(){
-    const current=states()
+  /** What the vault keeps. A room whose state no longer has this device in it is one it was removed from. */
+  const text=()=>{
+    for(const r of rooms.values())if(!r.client.state.members.includes(me))r.removed=true
     s.rooms=Object.fromEntries([...rooms].map(([id,{dirty:_,client:c,...r}])=>[id,{...r,client:freeze(c)}]))
-    await o.vault.save(JSON.stringify(s))
+    return JSON.stringify(s)
+  }
+  /** What was last saved, and whether the listeners were told since. */
+  let stored=text(),shown=true
+  async function save(){
+    const current=text()
+    shown=false
+    await o.vault.save(current)
     stored=current
   }
-  const emit=()=>{const snap=snapshot();for(const l of listeners)try{l(snap)}catch{/* a listener's own problem */}}
+  const emit=()=>{shown=true;const snap=snapshot();for(const l of listeners)try{l(snap)}catch{/* a listener's own problem */}}
+  /**
+   * After a call that failed, wherever it stopped: what is not saved yet is saved, and what the listeners were not told
+   * they are told. Messages that were read can't be opened again from an older state.
+   */
+  async function keepUp(){
+    if(text()!==stored)await save().catch(()=>{})
+    if(!shown)emit()
+  }
   const entry=(room:string):Entry=>{
     const r=rooms.get(room)
     if(!r||r.removed)throw new CourierError('no-room','You are not in that room.')
@@ -575,7 +597,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     return {changed,...(failed?{failed}:{})}
   }
   async function read(r:Entry){
-    const before=r.client.state.epoch
+    const before=r.client.state
     const got=await client.sync(await nodeOf(r),r.client,recipients)
     const answer=await receive(r,got)
     if(r.client.behind){await rejoin(r);await save()}
@@ -591,7 +613,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       changed=await endUsedTickets(r)||changed
       changed=(await endUnused(r)).changed||changed
     }else if(r.confirm){await post(r,{t:'ticket-ok',from});delete r.confirm;changed=true}
-    return changed||got.length>0||r.client.state.epoch!==before
+    return changed||got.length>0||r.client.state!==before
   }
   function trouble(e:unknown){return e instanceof Error?e.message:'The room could not be read.'}
 
@@ -607,7 +629,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     }
     const e:Entry={account:r.account,spaceId:r.spaceId,host:r.host,via:r.via,...(r.invite?{invite:r.invite}:{}),...(r.recipient?{recipient:r.recipient}:{}),...(r.unused?{unused:r.unused}:{}),name:r.name??NAMELESS,roster:[],client:c,...(r.via==='account'&&root?{ticketRoot:root}:{})}
     rooms.set(id,e)
-    if(r.invite)settled(inviteIdOfLink(loadInvite(r.invite)))
+    if(r.invite)settled(joinKey(loadInvite(r.invite)))
     await save()
     if(c.metaKey)try{const d=await client.details(await nodeOf(e),{account:e.account,room:id,metaKey:c.metaKey});e.name=d.name;adopt(e,d.roster)}catch{/* the key arrives with the next message */}
     learn(e,me,from,self)
@@ -618,9 +640,9 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     return e
   }
   /** Forget an invite kept for a join that is now finished or refused; `before` is what was kept for it earlier. */
-  function settled(inviteId:string,before?:NonNullable<State['joining']>[string]){
-    if(before)(s.joining??={})[inviteId]=before
-    else if(s.joining){delete s.joining[inviteId];if(!Object.keys(s.joining).length)delete s.joining}
+  function settled(key:string,before?:NonNullable<State['joining']>[string]){
+    if(before)(s.joining??={})[key]=before
+    else if(s.joining){delete s.joining[key];if(!Object.keys(s.joining).length)delete s.joining}
   }
   /** The invite can't be used again. One that is `newer`, or whose node was away, may still be. */
   const over=(e:unknown)=>(e instanceof RoomFailure&&e.code!==undefined)||(e instanceof InviteLinkProblem&&['expired','used','off','inactive','damaged'].includes(e.problem))
@@ -636,11 +658,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
    * this device is still in the room; a room it is in that still can't be read is listed in `problems`.
    */
   async function readAgain(r:Entry,link:InviteLink){
-    const reread=async()=>{if(await read(r)){await save();emit()}delete problems[link.room]}
+    const reread=async()=>{const changed=await read(r);delete problems[link.room];if(changed){await save();emit()}}
     let failed:unknown
     try{return await reread()}
     catch(e){if(!(e instanceof NodeError)&&!r.client.behind)throw e;failed=e}
-    if(link.account!==r.account||link.spaceId!==r.spaceId||link.host!==r.host)throw failed
+    if(placeOf(link)!==placeOf(r))throw failed
     const proof=r.client.proof
     let member:boolean
     try{
@@ -652,13 +674,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     else{r.removed=true;delete problems[link.room]}
     await save();emit()
     // A newer ticket of its own may have been waiting for this device.
-    if(member&&r.client.proof!==proof)try{await reread()}catch(e){problems[link.room]=trouble(e)}
+    if(member&&r.client.proof!==proof)try{await reread()}catch(e){problems[link.room]=trouble(e);await keepUp()}
   }
   async function checkInvite(link:InviteLink){
-    const id=inviteIdOfLink(link),r=rooms.get(link.room)
+    const key=joinKey(link),r=rooms.get(link.room)
     // A device that joined with this invite reads it with its own ticket, since the invite's may have ended.
-    const mine=r&&!r.removed&&r.invite&&inviteIdOfLink(loadInvite(r.invite))===id?r:undefined
-    const saved=(mine??s.joining?.[id])?.recipient
+    const mine=r&&!r.removed&&r.invite&&joinKey(loadInvite(r.invite))===key?r:undefined
+    const saved=(mine??s.joining?.[key])?.recipient
     try{
       let node:RoomNode
       if(mine)node=await nodeOf(mine)
@@ -671,15 +693,15 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       return policy
     }catch(e){
       const problem=mine?e:ofTicket(e)
-      if(!mine&&s.joining?.[id]&&over(problem)){settled(id);await save()}
+      if(!mine&&s.joining?.[key]&&over(problem)){settled(key);await save()}
       throw problem
     }
   }
   /** Join with an invite. It is saved with its proof first, so a join that was cut short can be repeated while the proof is valid. */
   async function joinInvited(link:InviteLink,given?:RecipientProof){
-    const id=inviteIdOfLink(link),before=s.joining?.[id]
+    const key=joinKey(link),before=s.joining?.[key]
     const saved:NonNullable<State['joining']>[string]={invite:saveInvite(link),...(given??before?.recipient?{recipient:given??before!.recipient!}:{})}
-    ;(s.joining??={})[id]=saved
+    ;(s.joining??={})[key]=saved
     const recipient=usable(saved)
     await save()
     if(!recipient&&saved.recipient){await checkInvite(link);needsProof(saved.recipient)}
@@ -692,13 +714,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       })
     }catch(e){
       // The device is in the room by now, so the invite did its work.
-      if(rooms.has(link.room)&&!s.joining?.[id])throw e
+      if(rooms.has(link.room)&&!s.joining?.[key])throw e
       const problem=ofTicket(e)
-      if(over(problem)||(await lastLink(link.inviteTicket)).expiresAt<=now())settled(id)
+      if(over(problem)||(await lastLink(link.inviteTicket)).expiresAt<=now())settled(key)
       else if(badProof(e)){
         // A proof that was refused is not kept. One saved earlier stays, unless it was the one that was refused.
         if(before&&!given)usable(before,true)
-        settled(id,before)
+        settled(key,before)
       }else return Promise.reject(e)
       await save()
       throw problem
@@ -723,7 +745,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     for(const id of ids){
       if(rooms.has(id)||retired.has(id))continue
       if(await isRetired(node,id)){retired.add(id);continue}
-      try{await joinOwn(id);delete problems[id];changed=true}catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false}
+      try{await joinOwn(id);delete problems[id];changed=true}catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false;if(rooms.has(id))changed=true}
     }
     return changed
   }
@@ -761,7 +783,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     }),
     join:(link,opts={})=>run(async()=>{
       const known=rooms.get(link.room)
-      const same=!!known?.invite&&inviteIdOfLink(loadInvite(known.invite))===inviteIdOfLink(link)
+      const same=!!known?.invite&&joinKey(loadInvite(known.invite))===joinKey(link)
       if(known?.via==='invite'&&!known.removed&&!same)await readAgain(known,link)
       if(known&&!known.removed){
         if(!known.client.metaKey){await useKey(known,b64(link.metaKey));await save();emit()}
@@ -800,7 +822,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       return {inviteId:made.inviteId,url:made.url,...whom,...(name?{label:name}:{}),expiresAt:new Date(made.expiresAt).toISOString()}
     }),
     checkInvite:link=>run(()=>checkInvite(link)),
-    savedInvite:id=>run(async()=>findInvite({...s,rooms:Object.fromEntries(rooms)},id,now())),
+    savedInvite:invite=>run(async()=>findInvite({...s,rooms:Object.fromEntries(rooms)},invite,now())),
     invites:room=>run(async()=>{
       const out:InviteInfo[]=[]
       for(const r of room?[entry(room)]:[...rooms.values()].filter(x=>!x.removed&&x.via==='account')){
@@ -825,18 +847,16 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         const cid=live(r,id,policy.ticketCid)
         const guests=(r.client.invited[id]??[]).filter(d=>d!==me&&r.client.state.members.includes(d))
         const waiting=guests.filter(d=>!(r.upgraded??[]).includes(d))
-        try{
-          if(cid&&waiting.length){
-            // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
-            ;(r.holding??={})[id]={cid,guests}
-            await change(r,(n,opts)=>client.inviteOff(n,r.client,id,undefined,opts))
-            await settleGuests(r)
-          }else{
-            await change(r,(n,opts)=>client.inviteOff(n,r.client,id,cid,opts))
-            if(cid)finish(r,id)
-          }
-        }catch(e){await save().catch(()=>{});throw e}
-        await save();return
+        if(cid&&waiting.length){
+          // Those guests still reach the room through this ticket; it ends once each holds a ticket of its own.
+          ;(r.holding??={})[id]={cid,guests}
+          await change(r,(n,opts)=>client.inviteOff(n,r.client,id,undefined,opts))
+          await settleGuests(r)
+        }else{
+          await change(r,(n,opts)=>client.inviteOff(n,r.client,id,cid,opts))
+          if(cid)finish(r,id)
+        }
+        await save();emit();return
       }
       throw new CourierError('no-invite','There is no invitation with that id.')
     }),
@@ -901,12 +921,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     }),
     takeWakes:()=>run(async()=>{
       const out=s.wakes
-      if(out.length){s.wakes=[];await save()}
+      // What could not be saved as taken is still there to take.
+      if(out.length)try{s.wakes=[];await save()}catch(e){s.wakes=out;throw e}
       return out
     }),
     takeNotices:()=>run(async()=>{
       const out=s.notices??[]
-      if(out.length){delete s.notices;await save()}
+      if(out.length)try{delete s.notices;await save()}catch(e){s.notices=out;throw e}
       return out
     }),
     listen:()=>run(async()=>{

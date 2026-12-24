@@ -13,6 +13,7 @@
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import type {Device} from '../mls.js'
+import {hostOf} from '../space.js'
 import {bundleOf, buildInviteLink, inviteBundleKey, InviteLinkProblem, sealInviteBundle, stubOf} from './bundle.js'
 import {canonicalAccount, CLOCK_SKEW_MS, didKeyOf, ed25519KeyOfDid, lastLink, proofCids, validRoomId, type CapabilityProof} from './capability.js'
 import {
@@ -194,7 +195,7 @@ async function readMessages(node:RoomNode,c:RoomClient):Promise<void>{
   for(const key of (await node.list(messagesPrefix(c.room))).filter(k=>k.split('/').at(-2)===String(epoch)).sort()){
     if(seen.has(key))continue
     const raw=await node.get(key)
-    read.push(key)
+    read.push(key);seen.add(key)
     if(!raw)continue
     try{
       const o=await open(c.state,raw,{revoked:c.revoked})
@@ -372,8 +373,8 @@ export async function policyOf(node:RoomNode,link:InviteLink,revoked:Map<string,
     throw e
   }
   const ticket=await lastLink(link.inviteTicket).then(l=>l.cid,()=>undefined)
-  // The sealed invite and the policy describe one invite: the same space, ticket, end and use.
-  if(policy.inviteId!==id||policy.spaceId!==link.spaceId||policy.ticketCid!==ticket||policy.proof.root!==link.inviteTicket.root||policy.expiresAt!==link.expiresAt||isOneTime(policy)!==link.oneTime)throw new InviteLinkProblem('damaged')
+  // The sealed invite and the policy describe one invite: the same space, server, ticket, end and use.
+  if(policy.inviteId!==id||policy.spaceId!==link.spaceId||policy.host!==hostOf(link.host)||policy.ticketCid!==ticket||policy.proof.root!==link.inviteTicket.root||policy.expiresAt!==link.expiresAt||isOneTime(policy)!==link.oneTime)throw new InviteLinkProblem('damaged')
   if(now>policy.expiresAt)throw new InviteLinkProblem('expired')
   return policy
 }

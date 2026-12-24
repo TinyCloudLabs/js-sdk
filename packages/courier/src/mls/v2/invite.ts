@@ -15,11 +15,13 @@
 // joins is signed by the guest device and proves the invite in one chain.
 //
 // The policy names the ticket (its id at the node) and ends at the same moment, so every manager knows from the policy
-// alone what to end, and a join counts only when it comes through exactly that ticket.
+// alone what to end, and a join counts only when it comes through exactly that ticket. It also names the room's server,
+// and a link for any other server is not taken for this invite.
 import {ed25519} from '@noble/curves/ed25519.js'
 import {sha256} from '@noble/hashes/sha2.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
+import {hostOf} from '../space.js'
 import {
   canonicalAccount, CLOCK_SKEW_MS, delegate, didKeyOf, ed25519KeyOfDid, lastLink, proofLinks, validRoomId, verifyCapabilityProof,
   type CapabilityProof, type RevokedSet,
@@ -43,6 +45,8 @@ interface InvitePolicyBase{
   account:string
   room:string
   spaceId:string
+  /** Origin of the TinyCloud node that stores the room. */
+  host:string
   /** did:key whose seed is the link's inviteKey. The ticket is delegated to it. */
   inviteDid:string
   /** The ticket's delegation id at the node. */
@@ -84,7 +88,7 @@ function policyBytes(p:UnsignedInvitePolicyV4){
   out.set(POLICY_LABEL);out.set(body,POLICY_LABEL.length)
   return out
 }
-const POLICY_KEYS=['v','inviteId','account','room','spaceId','mode','inviteDid','ticketCid','expiresAt','issuer','proof','at','sig'] as const
+const POLICY_KEYS=['v','inviteId','account','room','spaceId','host','mode','inviteDid','ticketCid','expiresAt','issuer','proof','at','sig'] as const
 /** A policy is read whole or not at all: an unknown version, mode, recipient kind or key makes it another Courier's. */
 function policyShape(p:unknown):asserts p is InvitePolicyV4{
   if(!isObj(p))fail('not an invite policy')
@@ -95,7 +99,7 @@ function policyShape(p:unknown):asserts p is InvitePolicyV4{
   if(!hasKeys(p as Record<string,unknown>,q.mode==='for'?[...POLICY_KEYS,'recipient']:POLICY_KEYS))fail('malformed invite policy')
   if(q.mode==='for'&&!validRecipient(q.recipient))fail('malformed invite recipient')
   if(typeof q.inviteId!=='string'||!canonicalAccount(q.account)||q.account!==canonicalAccount(q.account)||!validRoomId(q.room))fail('malformed invite policy')
-  if(typeof q.spaceId!=='string'||!q.spaceId)fail('malformed invite policy')
+  if(typeof q.spaceId!=='string'||!q.spaceId||!q.host||q.host!==hostOf(q.host))fail('malformed invite policy')
   if(!ed25519KeyOfDid(q.inviteDid)||q.inviteId!==inviteIdFor(q.inviteDid))fail('invite id does not match its key')
   if(typeof q.ticketCid!=='string'||!/^b[a-z2-7]{58}$/.test(q.ticketCid))fail('malformed invite ticket')
   if(!Number.isSafeInteger(q.expiresAt)||q.expiresAt%1000!==0||!Number.isSafeInteger(q.at)||q.expiresAt<=q.at)fail('malformed invite window')
@@ -183,6 +187,7 @@ export async function issueInvite(args:InviteFor&{
 }):Promise<IssuedInvite>{
   const account=canonicalAccount(args.account)??fail('invalid account')
   if(!validRoomId(args.room))fail('invalid room')
+  const host=hostOf(args.host)??fail('the node host must use https')
   const at=args.at??Date.now()
   const issuer=didKeyOf(ed25519.getPublicKey(args.seed))
   const inviteSeed=ed25519.utils.randomSecretKey()
@@ -193,11 +198,11 @@ export async function issueInvite(args:InviteFor&{
   const ticket=await delegate(args.proof,{seed:args.seed,audience:inviteDid,account,grants:[{path:`rooms/${args.room}`,abilities:['room.join']}],extra:inviteAccess(args.spaceId,args.room,inviteId),expiresAt:wanted})
   const {cid:ticketCid,expiresAt}=await lastLink(ticket)
   if(expiresAt<=at)fail('the approval behind this invite has ended')
-  const body={v:4,inviteId,account,room:args.room,spaceId:args.spaceId,mode:args.mode,
+  const body={v:4,inviteId,account,room:args.room,spaceId:args.spaceId,host,mode:args.mode,
     ...(args.recipient!==undefined?{recipient:args.recipient}:{}),inviteDid,ticketCid,expiresAt,issuer,proof:args.proof,at} as UnsignedInvitePolicyV4
   const policy={...body,sig:base64urlnopad.encode(ed25519.sign(policyBytes(body),args.seed))} as InvitePolicyV4
   await verifyInvitePolicy(policy,{account,room:args.room})
-  return {policy,ticket,inviteSeed,link:{v:5,account,room:args.room,spaceId:args.spaceId,host:args.host,inviteKey:inviteSeed,inviteTicket:ticket,metaKey:args.metaKey,expiresAt,oneTime:isOneTime(policy)}}
+  return {policy,ticket,inviteSeed,link:{v:5,account,room:args.room,spaceId:args.spaceId,host,inviteKey:inviteSeed,inviteTicket:ticket,metaKey:args.metaKey,expiresAt,oneTime:isOneTime(policy)}}
 }
 /** The guest's final hop: the invite did:key delegates room.join on the room to the guest device. */
 export async function ticketForGuest(link:InviteLink,guest:string):Promise<CapabilityProof>{

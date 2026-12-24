@@ -11,7 +11,7 @@ import { commitMembership, externalJoin } from '../dist/mls/v2/room-mls.js';
 import { NodeError } from '../dist/mls/v2/node.js';
 import * as client from '../dist/mls/v2/room.js';
 import { MANAGER, joinUrl, memoryNode, newDevice, openLink, wallet } from './support-v2.mjs';
-import { ANYONE, down, person, restart, settle, stopAfterPublishing, to, walletProof, wrap } from './support/rooms.mjs';
+import { ANYONE, copyOf, down, keptJoin, person, restart, settle, stopAfterPublishing, to, walletProof, wrap } from './support/rooms.mjs';
 
 const REVOCATIONS = 'xyz.tinycloud.courier/revocations/';
 /** Where an invite stands: its sealed copy, its ticket at the node, and whether anything says it was turned off. */
@@ -280,7 +280,7 @@ test('an invite kept for a join is dropped when it is refused for good and stays
   const x = await setup(), link = await openLink(x.node, x.inv.url);
   x.g.on = wrap(() => ({ create: async () => { throw down(); } })); await x.g.open();
   await assert.rejects(x.g.rooms.join(link), (e) => e.code === 'unavailable');
-  assert.ok(x.g.saved().joining[x.inv.inviteId]);
+  assert.ok(keptJoin(x.g.saved(), x.inv.inviteId));
   await x.a.rooms.inviteOff(x.inv.inviteId);
   x.g.on = undefined; await x.g.open();
   const { invite } = await x.g.rooms.savedInvite(x.inv.inviteId);
@@ -292,7 +292,7 @@ test('an invite kept for a join is dropped when it is refused for good and stays
   const w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), one = await person(x.node, { name: 'One' }), two = await openLink(x.node, inv.url);
   await one.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, one.key.did) });
   await assert.rejects(x.g.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, x.g.key.did) }), /already used/);
-  assert.equal(x.g.saved().joining?.[inv.inviteId], undefined);
+  assert.equal(keptJoin(x.g.saved(), inv.inviteId), undefined);
 });
 
 test('a guest whose first message is refused right after its join keeps the room', async () => {
@@ -374,10 +374,12 @@ for (const removed of [true, false]) for (const reads of [0, 3]) {
     let left = Infinity;
     const count = (f) => async (...a) => { if (left-- <= 0) throw down(); return f(...a); };
     x.g.on = wrap((n) => ({ get: count((...a) => n.get(...a)), list: count((...a) => n.list(...a)) })); await x.g.open();
-    const saved = x.g.vault.value, writes = x.node.writes.length, shown = x.g.rooms.snapshot().rooms;
+    // Approvals that ended may be remembered.
+    const kept = () => { const s = x.g.saved(); delete s.rooms[x.room].client.revoked; return s; };
+    const saved = kept(), writes = x.node.writes.length, shown = x.g.rooms.snapshot().rooms;
     left = reads;
     await assert.rejects(x.g.rooms.join(link), (e) => e instanceof NodeError && e.code === 'unavailable');
-    assert.deepEqual([x.g.vault.value, x.node.writes.length, x.g.rooms.snapshot().rooms], [saved, writes, shown]);
+    assert.deepEqual([kept(), x.node.writes.length, x.g.rooms.snapshot().rooms], [saved, writes, shown]);
     assert.equal(standing(x.node, inv).link, 'open');
     left = Infinity;
     assert.equal((await x.g.rooms.join(link)).already, !removed);
@@ -418,13 +420,6 @@ for (const waiting of [true, false]) {
   });
 }
 
-/** A node that has what `node` holds now, except the keys that `keep` leaves out. */
-function copyOf(node, keep = () => true) {
-  const n = memoryNode();
-  for (const [k, v] of node.store) if (keep(k)) n.store.set(k, v);
-  for (const [k, v] of node.known) n.known.set(k, v);
-  return n;
-}
 const OTHER = 'https://other.example';
 /** Every call of a node that is away. */
 const AWAY = Object.fromEntries(['get', 'list', 'create', 'put', 'del'].map((k) => [k, async () => { throw down(); }]));
@@ -529,9 +524,9 @@ async function savedProof(edit) {
   x.g.on = wrap(() => ({ create: async () => { throw down(); } })); await x.g.open();
   await assert.rejects(x.g.rooms.join(link, { recipient: await walletProof(w, inv.inviteId, x.room, x.g.key.did) }), (e) => e.code === 'unavailable');
   await x.g.rooms.close();
-  const s = x.g.saved(); edit(s.joining[inv.inviteId].recipient); x.g.vault.value = JSON.stringify(s);
+  const s = x.g.saved(); edit(keptJoin(s, inv.inviteId).recipient); x.g.vault.value = JSON.stringify(s);
   x.g.on = undefined; await x.g.open();
-  return { ...x, w, inv, invite: (await x.g.rooms.savedInvite(inv.inviteId)).invite, kept: () => x.g.saved().joining?.[inv.inviteId] };
+  return { ...x, w, inv, invite: (await x.g.rooms.savedInvite(inv.inviteId)).invite, kept: () => keptJoin(x.g.saved(), inv.inviteId) };
 }
 
 for (const [problem, end] of [

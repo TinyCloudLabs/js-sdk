@@ -23,12 +23,14 @@ export async function cliRooms(t, more = {}) {
   const a = await person(node, { owner, name: 'A', recipients });
   const room = await a.rooms.createRoom('Team');
   const scopes = [], out = [], err = [];
+  /** The nodes at other hosts than HOST. */
+  const servers = {};
   let over, space;
   const deps = {
     env: { COURIER_HOME: home }, stdout: (l) => out.push(l), stderr: (l) => err.push(l), readStdin: async () => stdin,
-    fetch: async () => { throw new Error('no network in tests'); }, now: () => Date.now(), sleep: async () => {}, inviteAccess: node.access,
+    fetch: async () => { throw new Error('no network in tests'); }, now: () => Date.now(), sleep: async () => {}, inviteAccess: (session, delegation, host) => (servers[host] ?? node).access(session, delegation),
     ...more, recipients, credentialDeps: { verifyStored: issuer.verifyStored, ...more.credentialDeps },
-    connectRoom: async (scope) => { scopes.push(scope); return reach(over ? over(node) : node, scope); },
+    connectRoom: async (scope) => { scopes.push(scope); const n = servers[scope.host] ?? node; return reach(over ? over(n, scope) : n, scope); },
     nodeFactory: async () => ({
       credentialHolderDid: '', async restoreSession(s) { this.credentialHolderDid = s.verificationMethod.split('#')[0]; },
       getVerifiedSessionSpaces: () => [space], getVerifiedSessionCapabilities: () => managerPermissions().map((p) => ({ ...p, space })),
@@ -39,7 +41,7 @@ export async function cliRooms(t, more = {}) {
   const run = async (...argv) => {
     out.length = 0; err.length = 0; scopes.length = 0;
     const code = await main(argv, { prog: 'courier', deps });
-    return { code, out: out.map((l) => JSON.parse(l)), err: err.join('\n'), via: scopes.map((s) => s.via) };
+    return { code, out: out.map((l) => JSON.parse(l)), err: err.join('\n'), via: scopes.map((s) => s.via), hosts: [...new Set(scopes.map((s) => s.host))] };
   };
   const dir = (p) => join(home, 'profiles', p);
   const file = (p, f) => JSON.parse(readFileSync(join(dir(p), f), 'utf8'));
@@ -56,5 +58,5 @@ export async function cliRooms(t, more = {}) {
     const { did } = file(p, 'session-key.json'), requirement = emailProofRequirement(EMAIL);
     await new StoredCredentialSource(dir(p), issuer.verifyStored).store({ result: await issuer.issueResult(EMAIL, did), requirement, requirementDigest: await credentialRequirementDigest(requirement), holderDid: did, now: new Date() });
   }
-  return { node, owner, a, room, run, manage, credential, file, dir, replace: (f) => { over = f; }, join: (url, p, ...more) => run('join', url, '--consent', '--profile', p, ...more), invite: (recipient) => a.rooms.invite(room, recipient ? to(recipient) : ANYONE), joined: async () => { await a.rooms.refresh(); return a.rooms.snapshot().rooms[0].members.length; } };
+  return { node, servers, owner, a, room, run, manage, credential, file, dir, replace: (f) => { over = f; }, join: (url, p, ...more) => run('join', url, '--consent', '--profile', p, ...more), invite: (recipient) => a.rooms.invite(room, recipient ? to(recipient) : ANYONE), joined: async () => { await a.rooms.refresh(); return a.rooms.snapshot().rooms[0].members.length; } };
 }
