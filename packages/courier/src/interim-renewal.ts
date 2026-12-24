@@ -120,8 +120,9 @@ function signedWindow(serialized: string | undefined): { notBefore?: number; exp
 /**
  * Longest lifetime this peer is known to accept, from the delegation it gave us:
  * 7 days (or less, or unknown) means 7 days; longer means that lifetime, capped at INTERIM_PERIOD_MS.
- * The lifetime is exact only when `nbf` is signed: by default the SDK signs one 60 seconds before the delegation was made, so
- * its lifetime reads up to 60 seconds over the one asked for, within the skew allowed here; an older SDK signs none. A signed
+ * The lifetime is exact only when `nbf` is signed: by default the SDK signs one 60 seconds before the delegation was made on a
+ * node that supports it, so its lifetime reads up to 60 seconds over the one asked for, within the skew allowed here; otherwise
+ * it signs none. A signed
  * `nbf` is the peer's own claim: it must not lie in the future (beyond skew) and must give a lifetime above 0 and at most INTERIM_PERIOD_MS
  * (+ skew), else the inbound is treated as unknown. Without `nbf` the signed expiry still proves a lifetime of at least what
  * remains of it, read in three tiers so a 0.10 peer (which refuses anything over 30 days) is never sent a longer grant:

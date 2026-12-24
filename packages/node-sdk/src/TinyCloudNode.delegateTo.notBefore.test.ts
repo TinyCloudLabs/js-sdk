@@ -8,7 +8,7 @@ import { startUnregisteredLocationRegistry, type UnregisteredLocationRegistry } 
 /**
  * `delegateTo({ notBefore })` must reach the WASM signer as whole seconds (its sixth argument) on both signing
  * paths, and a delegation asked for without it must reach the signer with the default start: 60 seconds before now, never
- * before the start its parent was signed with. Here the signer is a mock that records its arguments; what the Rust signer
+ * before the start its parent was signed with. The node of these sessions lists the feature that start needs. Here the signer is a mock that records its arguments; what the Rust signer
  * puts in the UCAN is covered by `TinyCloudNode.defaultGrantStart.test.ts`.
  */
 
@@ -95,6 +95,8 @@ Expiration Time: ${sessionExpiry.toISOString()}${sessionStart === undefined ? ""
   Reflect.set(node, "auth", {
     resolveResourceDestinations: async () => [{ url: "https://tinycloud.test" }],
     nodeIdForHost: () => node.did,
+    nodeFeaturesKnown: true,
+    nodeFeatures: ["delegation-inherited-start-v1"],
     tinyCloudSession: {
       address: ADDRESS,
       chainId: 1,

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 import {
   extractSiweExpiration,
   isSecretKeyEntry,
   legacyParamsToPermissionEntries,
+  refusedAsNotYetValid,
   resolveExpiryMs,
   signedGrantStartSecs,
 } from "./delegateToHelpers";
@@ -241,5 +243,29 @@ Expiration Time: 2026-05-06T00:00:00.000Z${line}`;
       expect(signedGrantStartSecs(authorization)).toBeUndefined();
     }
     expect(signedGrantStartSecs("cacao", "not a siwe message")).toBeUndefined();
+  });
+});
+
+describe("refusedAsNotYetValid", () => {
+  const refusal = { success: false, status: 401, error: "Delegation expired or not yet valid\n" };
+  const several = (succeeded: string[], ...causes: unknown[]) =>
+    new PartialNodeWriteError(succeeded, causes.map((cause, index) => ({ url: `https://${index}.test`, cause })));
+
+  test("one node, or every node of several, gave exactly that answer", () => {
+    expect(refusedAsNotYetValid(Object.assign(new Error("x"), { cause: refusal }))).toBe(true);
+    expect(refusedAsNotYetValid(several([], refusal, refusal))).toBe(true);
+  });
+
+  test("not when a node accepted the grant, a node answered something else, or the text is only in the message", () => {
+    for (const error of [
+      several(["https://ok.test"], refusal),
+      several([], refusal, { ...refusal, status: 403 }),
+      several([], refusal, new Error("offline")),
+      several([]),
+      new Error("401 - Delegation expired or not yet valid"),
+      Object.assign(new Error("x"), { cause: { ...refusal, error: "Child delegation not_before precedes parent not_before" } }),
+      refusal,
+      undefined,
+    ]) expect(refusedAsNotYetValid(error)).toBe(false);
   });
 });

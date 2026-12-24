@@ -15,6 +15,7 @@ import {
   SiweMessage,
   EXPIRY,
 } from "@tinycloud/sdk-core";
+import { PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 /**
  * Convert legacy `createDelegation` params into one {@link PermissionEntry}
@@ -207,4 +208,19 @@ export function defaultNotBeforeSecs(parentStarts: readonly (number | undefined)
     );
   }
   return start;
+}
+
+/**
+ * Whether activation failed because every node asked refused the delegation as outside its signed period, so that no
+ * node holds it. The node answers the same for one that has ended and one that has not started.
+ */
+export function refusedAsNotYetValid(error: unknown): boolean {
+  const refused = (cause: unknown): boolean => {
+    const { status, error: text } = (cause ?? {}) as { status?: unknown; error?: unknown };
+    return status === 401 && typeof text === "string" && text.trim() === "Delegation expired or not yet valid";
+  };
+  if (error instanceof PartialNodeWriteError) {
+    return error.succeeded.length === 0 && error.failed.length > 0 && error.failed.every(({ cause }) => refused(cause));
+  }
+  return error instanceof Error && refused((error as { cause?: unknown }).cause);
 }

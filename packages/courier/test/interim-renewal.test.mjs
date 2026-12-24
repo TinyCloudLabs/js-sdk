@@ -160,6 +160,24 @@ test('half-life issuance records its successor before conditional publication an
   assert.ok(f.counts.saves.some(peer => peer.outbound.some(entry => entry.cid === 'new')));
 });
 
+test('a grant the SDK had to sign twice leaves only the second in the pairing: ledger, marker and preparation', async () => {
+  const f = lifecycleFixture();
+  const once = f.node.delegateTo;
+  f.node.delegateTo = async (audience, entries, options) => {
+    // The node refused the first one's default start; the SDK hands over the second before it is activated.
+    await options.onPrepared({ cid: 'refused' });
+    const result = await once(audience, entries, options);
+    await options.onPrepared(result.delegation);
+    return result;
+  };
+  assert.equal((await maintainOutbound(f.node, f.profile, f.peer, f.save)).state, 'renewed');
+  assert.deepEqual(f.counts.saves.map(peer => peer.interim?.preparing?.cid).filter((cid, i, all) => cid && cid !== all[i - 1]), ['refused', 'new']);
+  assert.equal(f.peer.interim.preparing, undefined);
+  assert.deepEqual(f.peer.outbound.map(entry => entry.cid), ['prior', 'new']);
+  assert.deepEqual(f.counts.revoke, []);
+  assert.doesNotMatch(JSON.stringify([f.profile, f.stored()]), /refused/);
+});
+
 test('publication CAS loss records cleanup before revoking the signed successor', async () => {
   const f = lifecycleFixture(); f.failCas();
   await assert.rejects(maintainOutbound(f.node, f.profile, f.peer, f.save), /changed|conflict/);

@@ -25,7 +25,7 @@ function jwt(payload) {
   return `${bytes}.${sign(null, Buffer.from(bytes), signingKey).toString('base64url')}`;
 }
 
-/** The delegation the peer gave us, with a signed lifetime of `lifetimeMs`; `signedNbf: false` matches grants from an SDK that signed no start. */
+/** The delegation the peer gave us, with a signed lifetime of `lifetimeMs`; `signedNbf: false` matches grants signed without a start. */
 function inboundOf(lifetimeMs, at = Math.floor(Date.now() / 1000) * 1000, signedNbf = true) {
   const authorization = jwt({ iss: peerDid, aud: courierDid, ...(signedNbf ? { nbf: Math.floor(at / 1000) } : {}), exp: Math.floor((at + lifetimeMs) / 1000), prf: ['x'], att: {} });
   const delegation = { cid: 'inbound', delegationHeader: { Authorization: authorization }, expiry: new Date(at + lifetimeMs) };
@@ -58,7 +58,7 @@ test('a grant with the SDK\'s default start, 60 seconds before it was made, is r
   const late = made + 85 * DAY;
   assert.equal(peerRenewalLimitMs({ inbound: inboundOf(90 * DAY + 60_000, made - 60_000) }, late), INTERIM_PERIOD_MS);
   assert.equal(peerRenewalLimitMs({ inbound: inboundOf(90 * DAY, made, false) }, late), SEVEN);
-  // Every Courier that can sign the default start also says it accepts the full period, and that answer comes first.
+  // Every Courier whose SDK can sign the default start also says it accepts the full period, and that answer comes first.
   for (const signedNbf of [true, false]) {
     assert.equal(peerRenewalLimitMs({ inbound: inboundOf(25 * DAY, made, signedNbf), peerDelegationDays: 90 }, made), INTERIM_PERIOD_MS);
   }

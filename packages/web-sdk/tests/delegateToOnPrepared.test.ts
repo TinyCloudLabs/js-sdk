@@ -51,6 +51,8 @@ const OWNER = "0x0000000000000000000000000000000000000001";
 const SPACE = `tinycloud:pkh:eip155:1:${OWNER}:default`;
 
 let events: string[] = [];
+let signedStarts: unknown[] = [];
+let refuseNext = false;
 let registry: UnregisteredLocationRegistry;
 let activation: Bun.Server<undefined>;
 
@@ -69,8 +71,9 @@ mock.module("@tinycloud/web-sdk-wasm", () => ({
     ensureEip55: (address: string) => address,
     makeSpaceId: (address: string, chainId: number, prefix: string) =>
       `tinycloud:pkh:eip155:${chainId}:${address}:${prefix}`,
-    createDelegation: () => {
+    createDelegation: (...args: unknown[]) => {
       events.push("sign");
+      signedStarts.push(args[5]);
       return {
         delegation: "web-ucan-delegation",
         cid: "bafyweb",
@@ -137,7 +140,7 @@ const siwe = [
  * A TinyCloudWeb whose real underlying TinyCloudNode holds a session that
  * covers the requested KV read, so `delegateTo` takes the session-key path.
  */
-async function makeSignedInWeb(): Promise<InstanceType<typeof TinyCloudWeb>> {
+async function makeSignedInWeb(nodeFeatures: string[] = []): Promise<InstanceType<typeof TinyCloudWeb>> {
   const tcw = new TinyCloudWeb({
     tinycloudRegistryUrl: registry.url.origin,
     tinycloudHosts: [activation.url.origin],
@@ -150,6 +153,8 @@ async function makeSignedInWeb(): Promise<InstanceType<typeof TinyCloudWeb>> {
   Object.assign(internals._node, {
     auth: {
       resolveResourceDestinations: async () => [{ url: activation.url.origin }],
+      nodeFeaturesKnown: true,
+      nodeFeatures,
       tinyCloudSession: {
         address: OWNER,
         chainId: 1,
@@ -176,12 +181,18 @@ const permission = {
 
 beforeEach(() => {
   events = [];
+  signedStarts = [];
+  refuseNext = false;
   registry = startUnregisteredLocationRegistry();
   activation = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       events.push(`fetch:${request.url}`);
+      if (refuseNext) {
+        refuseNext = false;
+        return new Response("Delegation expired or not yet valid", { status: 401 });
+      }
       return new Response(JSON.stringify({ activated: [], skipped: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -226,4 +237,18 @@ test("tcw.delegateTo rejects with the onPrepared error and never activates", asy
   ).rejects.toBe(failure);
 
   expect(events).toEqual(["sign", "hook"]);
+});
+
+test("tcw.delegateTo signs a default start only on a node that lists the feature, and drops it once if refused as not yet valid", async () => {
+  await (await makeSignedInWeb()).delegateTo(BOB_DID, [permission]);
+  expect(signedStarts).toEqual([undefined]);
+
+  signedStarts = [];
+  events = [];
+  refuseNext = true;
+  const before = Math.floor(Date.now() / 1000);
+  await (await makeSignedInWeb(["delegation-inherited-start-v1"])).delegateTo(BOB_DID, [permission]);
+  expect(signedStarts).toEqual([expect.any(Number), undefined]);
+  expect(Math.abs((signedStarts[0] as number) - (before - 60))).toBeLessThanOrEqual(1);
+  expect(events.map((event) => event.replace(/:.*\//, ":"))).toEqual(["sign", "fetch:delegate", "sign", "fetch:delegate"]);
 });

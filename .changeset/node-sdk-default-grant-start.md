@@ -4,13 +4,17 @@
 "@tinycloud/courier": patch
 ---
 
-`delegateTo` now signs a start time on every session-key delegation, so the delegation can be renewed. Without the `notBefore` option the start is 60 seconds before now, but never before the signed start of the grant it is delegated from. A `notBefore` you pass is used exactly as before.
+`delegateTo` now signs a start time on session-key delegations, so they can be renewed. This takes effect with a node whose `/info` lists the feature `delegation-inherited-start-v1`. Without the `notBefore` option the start is 60 seconds before now, but never before the signed start of the grant it is delegated from. A `notBefore` you pass is used exactly as before, on every node.
 
-The expiry does not move. A delegation's signed period is its expiry minus its start, so by default it is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign exactly that length.
+A delegation stays without a start, as before, and so cannot be renewed, when:
 
-`createDelegation` and the other helpers that go through `delegateTo` get the same default. Wallet-signed delegations (`forceWalletSign`) are unchanged.
+- the node does not list the feature, or its `/info` cannot be read (when a delegation goes to several nodes: when that is so for any of them);
+- the node refuses the default start as not yet valid, because your clock runs ahead of the node's. The delegation is then signed once more without a start. No wallet prompt is involved. `onPrepared` runs again, and the delegation it receives last is the one returned;
+- it is signed by the wallet (`forceWalletSign`).
 
-Use this with a TinyCloud node that accepts a delegation without a start under one that has a start. An earlier node refuses it, which affects a recipient who opens the grant with its own wallet session, or who passes it on with an older SDK.
+The expiry does not move. A delegation's signed period is its expiry minus its start, so with the default start it is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign exactly that length.
+
+`createDelegation` and the other helpers that go through `delegateTo` behave the same.
 
 Courier counts renewal timing from when it issued a grant, as before.
 
