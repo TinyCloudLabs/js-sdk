@@ -94,6 +94,9 @@ export interface VerifyOptions{
 export type RoomFailureCode='invite-used'|'invite-off'
 export class RoomFailure extends Error {constructor(message:string,readonly code?:RoomFailureCode){super(`room: ${message}`);this.name='RoomFailure'}}
 const fail=(message:string,code?:RoomFailureCode):never=>{throw new RoomFailure(message,code)}
+const STALE='stale room state'
+/** The state that was used is not the latest one of this device in this process. */
+export const isStale=(e:unknown)=>e instanceof RoomFailure&&e.message.startsWith(`room: ${STALE}`)
 
 // ---------- encoding ----------
 const b64=(b:Uint8Array)=>base64urlnopad.encode(b)
@@ -196,12 +199,12 @@ function parseSecret(g:Room):RoomSecret{
 function load(g:Room):Loaded{
   const w=parseSecret(g)
   const hash=stateDigest(w)
-  if(spentStates.has(hash))fail('stale room state')
+  if(spentStates.has(hash))fail(STALE)
   const state=decode(clientStateDecoder,unb64(w.client))
   if(!state)return fail('malformed room state')
   if(!eq(state.groupContext.groupId,groupIdFor(w.account,w.room)))fail('group binding mismatch')
   const floor=floors.get(floorKey(w,state))
-  if(floor&&(state.groupContext.epoch<floor.epoch||hash!==floor.hash))fail('stale room state: resync required')
+  if(floor&&(state.groupContext.epoch<floor.epoch||hash!==floor.hash))fail(`${STALE}: resync required`)
   return {w,state,hash}
 }
 function save(w:RoomSecret,state:ClientState,spent?:string):Room{
@@ -214,7 +217,7 @@ function save(w:RoomSecret,state:ClientState,spent?:string):Room{
   return {state:JSON.stringify(next),room:w.room,account:w.account,members,epoch:Number(state.groupContext.epoch),off:next.off??[]}
 }
 function requireActive(state:ClientState){if(state.groupActiveState.kind!=='active')fail('not an active member of this room')}
-function requireUncommitted(w:RoomSecret,state:ClientState){if(committed.has(epochKey(w,state)))fail('stale room state: epoch already committed')}
+function requireUncommitted(w:RoomSecret,state:ClientState){if(committed.has(epochKey(w,state)))fail(`${STALE}: epoch already committed`)}
 /** Transaction recovery: restore the last durable state after its commit lost the race for an epoch slot. */
 export function restoreUnpublished(g:Room){
   let w:RoomSecret

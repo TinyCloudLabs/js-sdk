@@ -26,7 +26,7 @@ import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
 import {REVOCATIONS, revocationKey, revokedSet, signTombstone, verifyTombstone, type Tombstone} from './revocation.js'
 import {
-  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, joinWelcome, keepPublished, me as meOf, open, recordHolds, restoreUnpublished, seal,
+  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, isStale, joinWelcome, keepPublished, me as meOf, open, recordHolds, restoreUnpublished, seal,
   spentInvites, verifyRecord, type CommitRecord, type Room,
 } from './room-mls.js'
 
@@ -195,13 +195,16 @@ async function readMessages(node:RoomNode,c:RoomClient):Promise<void>{
   for(const key of (await node.list(messagesPrefix(c.room))).filter(k=>k.split('/').at(-2)===String(epoch)).sort()){
     if(seen.has(key))continue
     const raw=await node.get(key)
-    read.push(key);seen.add(key)
-    if(!raw)continue
-    try{
+    if(raw)try{
       const o=await open(c.state,raw,{revoked:c.revoked})
       c.state=o.room
       ;(c.unread??=[]).push({key,epoch,device:o.device,sender:o.sender,asAccount:o.asAccount,body:o.body})
-    }catch{/* not decryptable for this member */}
+    }catch(e){
+      // A state that is not the device's latest opens nothing: the message stays unread for the one that is.
+      if(isStale(e))throw e
+      /* not decryptable for this member */
+    }
+    read.push(key);seen.add(key)
   }
 }
 

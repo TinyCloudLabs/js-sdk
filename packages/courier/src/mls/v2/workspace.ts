@@ -2,6 +2,7 @@
 // messages and wakes in one vault, and talks to each room's node through `connect`. Browser-safe.
 import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
+import {sameTinyCloudNode} from '@tinycloud/sdk-core'
 import {CourierError} from '../../errors.js'
 import {EXT} from '../../keys.js'
 import type {CreatedInvite, InviteInfo, InviteState, Member, Post, Snapshot, Vault} from '../contract.js'
@@ -80,10 +81,9 @@ export interface Rooms{
   send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<Post>
   /**
    * What is saved of the invite a link names (`parseInviteStub`), when this device joined with it or started to. Look here
-   * before opening the link: the link of a one-time invite closes once it was used. An id alone does not say which server
-   * the link names, so give the whole stub where there is one.
+   * before opening the link: the link of a one-time invite closes once it was used.
    */
-  savedInvite?(invite:string|InviteStub):Promise<KnownInvite|undefined>
+  savedInvite?(invite:InviteStub):Promise<KnownInvite|undefined>
   /** Messages that ask for this agent's attention since the last call. */
   takeWakes():Promise<Post[]>
   /** Lines to show the person about invites that needed attention, since the last call. */
@@ -215,20 +215,19 @@ const proofReady=(p:SavedProof,now:number):p is RecipientProof=>!!p.evidence&&pr
 interface Place{account:string;spaceId:string;host:string}
 /** The account, space and server of a room, written in one way. */
 const placeOf=(p:Place)=>[p.account,p.spaceId.toLowerCase(),hostOf(p.host)??p.host].join(' ')
+/** Whether two rooms are at one place. A server can have two names; what is saved, signed and connected to keeps the one it has. */
+const samePlace=(a:Place,b:Place)=>placeOf({...a,host:''})===placeOf({...b,host:''})&&sameTinyCloudNode(hostOf(a.host)??a.host,hostOf(b.host)??b.host)
 /** An invite as one link names it. The same invite id at another place is another key. */
 const joinKey=(link:InviteLink)=>`${inviteIdOfLink(link)} ${placeOf(link)}`
-/**
- * Find an invite in the saved rooms of a device (the vault's content). With the stub of a link only what was saved for
- * the link's own account and server counts.
- */
-export function findInvite(saved:unknown,wanted:string|InviteStub,now=Date.now()):KnownInvite|undefined{
+/** Find a link's invite in the saved rooms of a device (the vault's content). Only what was saved for the link's own account and server counts. */
+export function findInvite(saved:unknown,stub:InviteStub,now=Date.now()):KnownInvite|undefined{
   if(!isObj(saved))return undefined
   const s=saved as Partial<State>
-  const {inviteId,place}=typeof wanted==='string'?{inviteId:wanted,place:undefined}:{inviteId:wanted.inviteId,place:placeOf({...wanted,spaceId:courierSpace(wanted.account)})}
+  const place=placeOf({...stub,spaceId:courierSpace(stub.account)})
   const known=(e:{invite?:SavedInvite;recipient?:SavedProof}|undefined,state:KnownInvite['state'],proof?:CapabilityProof):KnownInvite|undefined=>{
     try{
       const invite=loadInvite(e!.invite!),r=e!.recipient
-      if(inviteIdOfLink(invite)!==inviteId||(place&&placeOf(invite)!==place))return undefined
+      if(inviteIdOfLink(invite)!==stub.inviteId||placeOf(invite)!==place)return undefined
       return {invite,state,...(r?{recipient:{kind:r.kind,identifier:r.identifier,ready:proofReady(r,now)}}:{}),...(proof?{proof}:{})}
     }catch{return undefined}
   }
@@ -236,9 +235,11 @@ export function findInvite(saved:unknown,wanted:string|InviteStub,now=Date.now()
     const k=r.removed?undefined:known(r,r.client?.behind?'behind':'joined',r.client?.proof)
     if(k)return k
   }
-  const joins=Object.values(s.joining??{}).flatMap(j=>known(j,'joining')??[])
-  // An id alone does not tell joins at different servers apart.
-  return joins.length===1?joins[0]:undefined
+  for(const j of Object.values(s.joining??{})){
+    const k=known(j,'joining')
+    if(k)return k
+  }
+  return undefined
 }
 
 const freeze=({metaKey,revoked,...c}:RoomClient):StoredClient=>({...c,...(metaKey?{metaKey:b64(metaKey)}:{}),revoked:[...revoked]})
@@ -306,21 +307,22 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     s.rooms=Object.fromEntries([...rooms].map(([id,{dirty:_,client:c,...r}])=>[id,{...r,client:freeze(c)}]))
     return JSON.stringify(s)
   }
-  /** What was last saved, and whether the listeners were told since. */
-  let stored=text(),shown=true
-  async function save(){
+  /** What was last saved, what could not be saved since, and whether the listeners were told since. */
+  let stored=text(),unsaved:string|undefined,shown=true
+  async function put(){
     const current=text()
-    shown=false
-    await o.vault.save(current)
-    stored=current
+    try{await o.vault.save(current);stored=current}catch(e){unsaved=current;throw e}
   }
+  async function save(){shown=false;await put()}
   const emit=()=>{shown=true;const snap=snapshot();for(const l of listeners)try{l(snap)}catch{/* a listener's own problem */}}
   /**
    * After a call that failed, wherever it stopped: what is not saved yet is saved, and what the listeners were not told
-   * they are told. Messages that were read can't be opened again from an older state.
+   * they are told. Messages that were read can't be opened again from an older state. What can't be saved now is saved by
+   * the next call that saves, by the next refresh or when this is closed; the listeners know of it already.
    */
   async function keepUp(){
-    if(text()!==stored)await save().catch(()=>{})
+    const current=text()
+    if(current!==stored){if(current!==unsaved)shown=false;await put().catch(()=>{})}
     if(!shown)emit()
   }
   const entry=(room:string):Entry=>{
@@ -662,7 +664,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     let failed:unknown
     try{return await reread()}
     catch(e){if(!(e instanceof NodeError)&&!r.client.behind)throw e;failed=e}
-    if(placeOf(link)!==placeOf(r))throw failed
+    if(!samePlace(link,r))throw failed
     const proof=r.client.proof
     let member:boolean
     try{
@@ -767,8 +769,10 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         catch(e){problems[id]=trouble(e);if(e instanceof NodeError)connected=false;changed=true}
       }
       if(o.allRooms&&session)try{changed=await discover()||changed}catch(e){connected=false;problems['']=trouble(e)}
-      if(changed)await save()
-      if(changed||was!==connected)emit()
+      const news=changed||was!==connected
+      if(news)shown=false
+      if(changed||text()!==stored)await put()
+      if(news)emit()
     }),
     createRoom:name=>run(async()=>{
       const clean=label(name,'The room name')
@@ -938,6 +942,11 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       }
       return out
     }),
-    async close(){if(closed)return;const last=queue;closed=true;await last;await o.vault.close()},
+    async close(){
+      if(closed)return
+      const last=queue
+      closed=true;await last
+      try{if(text()!==stored)await put()}finally{await o.vault.close()}
+    },
   }
 }

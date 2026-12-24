@@ -499,7 +499,9 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       delete existing.request;
     }
     // Every local check runs before a short code is redeemed: an OpenKey code works only once.
-    let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
+    // A profile that only joined by link has no node of its own yet; its rooms keep the server each was joined on.
+    const current = existing && (existing.kind !== 'guest' || existing.pinned) ? existing.host : DEFAULT_HOST;
+    let host = checkOrigin(flags.host ?? current, 'The node host');
     // Without --host the profile follows the node the owner registered; a --host given once stays pinned.
     const pinned = flags.host !== undefined || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST;
@@ -511,7 +513,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     const key = ensureKey(dir);
     if (existing && existing.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
     let installed = existing ? loadGrant(dir, existing) : undefined;
-    if (installed && host !== existing!.host) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
+    if (installed && host !== current) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
     const saved = readPrivate(join(dir, VAULT));
     if (saved !== undefined) {
       try { JSON.parse(saved); } catch { throw new AgentError('bad-profile', `The rooms of profile ${name} could not be read.`); }
@@ -773,7 +775,7 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const key = ensureKey(dir);
   if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
   if (!profile) {
-    profile = { v: 2, name, host: stub.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
+    profile = { v: 2, name, host: DEFAULT_HOST, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
   }
   if (label) profile.label = label;
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {

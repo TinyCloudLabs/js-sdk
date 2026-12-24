@@ -156,6 +156,103 @@ test('a device that only lost its place is not taken for removed, and comes back
   assert.ok(x.a.texts().includes('back'));
 });
 
+// ---------- a save that failed ----------
+const LATER = [['the next refresh', (p) => p.rooms.refresh()], ['closing', (p) => p.rooms.close()]];
+/** The guest of `x` can save again; what it could not save is saved by `later`, and the device is opened again in this process. */
+async function recovered(x, app, later) {
+  const told = app.times;
+  x.g.vault.fail = false; x.g.on = undefined;
+  await later(x.g);
+  assert.equal(app.times, told, 'the app knew of it already');
+  await x.g.rooms.close();
+  await x.g.open();
+  assert.deepEqual(x.g.rooms.problems(), {});
+}
+for (const [when, later] of LATER) {
+  test(`a message whose save failed is saved by ${when}`, async () => {
+    const x = await pair(), app = listen(x.g);
+    await x.a.rooms.send(x.room, 'one');
+    x.g.vault.fail = true;
+    await assert.rejects(x.g.rooms.refresh(), /disk full/);
+    assert.deepEqual(app.texts(), ['one']);
+    await recovered(x, app, later);
+    assert.deepEqual(x.g.texts(), ['one']);
+    await x.g.rooms.refresh();
+    await x.g.rooms.send(x.room, 'mine'); await x.a.rooms.refresh();
+    assert.deepEqual([x.g.texts(), x.a.texts()], [['one', 'mine'], ['one', 'mine']]);
+    assert.deepEqual([x.g.rooms.problems(), x.a.rooms.problems()], [{}, {}]);
+  });
+
+  test(`a device's own message whose last save failed is saved by ${when}`, async () => {
+    const x = await pair();
+    x.g.on = wrap((n) => ({ create: async (k, ...a) => { const r = await n.create(k, ...a); if (k.includes('/msg/')) x.g.vault.fail = true; return r; } }));
+    await x.g.open();
+    const app = listen(x.g);
+    await assert.rejects(x.g.rooms.send(x.room, 'mine'), /disk full/);
+    assert.deepEqual(app.texts(), ['mine']);
+    await recovered(x, app, later);
+    assert.deepEqual(x.g.texts(), ['mine']);
+    await x.g.rooms.send(x.room, 'again'); await x.a.rooms.refresh();
+    assert.deepEqual(x.a.texts(), ['mine', 'again']);
+  });
+
+  test(`a room that a device was removed from does not come back when saving that failed and ${when} saves it`, async () => {
+    const x = await pair();
+    // Removed by a device that leaves the approvals alone, so the node still answers.
+    const dev = await newDevice(), proof = await x.owner.delegate(dev.id, [{ path: 'rooms/', abilities: AGENT }]);
+    await client.remove(x.node, await client.joinAsDevice(x.node, dev, { account: x.owner.account, room: x.room, proof }), [x.g.key.did]);
+    const app = listen(x.g);
+    x.g.vault.fail = true;
+    await assert.rejects(x.g.rooms.send(x.room, 'mine'), /no longer in the room/);
+    assert.deepEqual(roomsOf(app.last), []);
+    await recovered(x, app, later);
+    assert.deepEqual(roomsOf(x.g.rooms.snapshot()), []);
+    assert.equal(x.g.saved().rooms[x.room].removed, true);
+  });
+}
+
+test('while nothing can be saved, an app is told what changed, and each change once', async () => {
+  const x = await pair();
+  let away = false;
+  x.g.on = (n) => new Proxy(n, { get: (t, p) => (away ? AWAY(t) : t)[p] }); await x.g.open();
+  const app = listen(x.g);
+  await x.a.rooms.send(x.room, 'one');
+  x.g.vault.fail = true;
+  const refreshed = async () => { await assert.rejects(x.g.rooms.refresh(), /disk full/); return [app.times, app.texts(), app.last.connected]; };
+  assert.deepEqual(await refreshed(), [1, ['one'], true]);
+  assert.deepEqual(await refreshed(), [1, ['one'], true]);
+  away = true;
+  assert.deepEqual(await refreshed(), [2, ['one'], false]);
+  away = false;
+  assert.deepEqual(await refreshed(), [3, ['one'], true]);
+});
+
+test('closing waits for the call that is running, saves once more, and closes the vault also when that fails', async () => {
+  const x = await pair();
+  let closed = 0;
+  x.g.vault.close = () => { closed++; };
+  await x.a.rooms.send(x.room, 'one');
+  x.g.vault.fail = true;
+  const reading = assert.rejects(x.g.rooms.refresh(), /disk full/);
+  await assert.rejects(x.g.rooms.close(), /disk full/);
+  await reading;
+  assert.equal(closed, 1);
+});
+
+test('a device with nothing new writes nothing when it is refreshed and closed', async () => {
+  const x = await pair();
+  for (const v of [undefined, 6, 5]) {
+    if (v) x.g.vault.value = JSON.stringify({ ...x.g.saved(), v });
+    const before = x.g.vault.value, save = x.g.vault.save;
+    let saves = 0;
+    x.g.vault.save = async function (t) { saves++; return save.call(this, t); };
+    await x.g.open(); await x.g.rooms.close();
+    await x.g.open(); await x.g.rooms.refresh(); await x.g.rooms.close();
+    x.g.vault.save = save;
+    assert.deepEqual([saves, x.g.vault.value === before], [0, true], `v${v}`);
+  }
+});
+
 // ---------- other calls that stop partway ----------
 test('a room is shown when the first message after its join does not go out', async () => {
   const x = await pair(), h = await person(x.node, { name: 'H' });
@@ -210,6 +307,35 @@ test('an app that is told of a room that is read again no longer finds the earli
 });
 
 // ---------- one read ----------
+test('a message that an earlier state of the device can not open stays unread, and arrives in a new process', async () => {
+  const x = await pair(), earlier = x.g.vault.value;
+  await x.a.rooms.send(x.room, 'one'); await x.g.rooms.refresh();
+  assert.deepEqual(x.g.texts(), ['one']);
+  await x.g.rooms.close();
+  x.g.vault.value = earlier;
+  await x.g.open();
+  await x.a.rooms.send(x.room, 'two'); await x.g.rooms.refresh();
+  assert.match(x.g.rooms.problems()[x.room], /stale room state/);
+  assert.deepEqual(x.g.texts(), []);
+  const seen = (s) => Object.values(s.rooms[x.room].client.seen).flat();
+  assert.deepEqual(seen(x.g.saved()), seen(JSON.parse(earlier)));
+  const out = await new Promise((done, fail) => {
+    const child = execFile(process.execPath, [fileURLToPath(new URL('./support/reopen.mjs', import.meta.url))], { maxBuffer: 1 << 26 }, (e, o) => (e ? fail(e) : done(JSON.parse(o))));
+    child.stdin.end(JSON.stringify({ room: x.room, text: 'mine', vault: x.g.vault.value, did: x.g.key.did, seed: [...x.g.key.seed], store: [...x.node.store], known: [...x.node.known], revoked: [...x.node.revoked] }));
+  });
+  assert.deepEqual([out.texts, out.problems], [['one', 'two', 'mine'], {}]);
+});
+
+test('a message that nobody can open is skipped, and the others arrive', async () => {
+  const x = await pair();
+  await x.a.rooms.send(x.room, 'one');
+  const key = [...x.node.store.keys()].find((k) => k.includes('/msg/'));
+  x.node.store.set(`${key.slice(0, key.lastIndexOf('/') + 1)}00000000000000000000000000`, 'not a message');
+  await x.g.rooms.refresh();
+  await x.a.rooms.send(x.room, 'two'); await x.g.rooms.refresh();
+  assert.deepEqual([x.g.texts(), x.g.rooms.problems()], [['one', 'two'], {}]);
+});
+
 test('a device that lost its place and can read on from what it has does not join again', async () => {
   const x = await pair();
   await loseplace(x.g, x.room);

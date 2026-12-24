@@ -262,12 +262,12 @@ for (const kind of ['did', 'wallet']) {
 
     await restart(x.g);
     assert.deepEqual(x.g.rooms.snapshot().rooms, []);
-    const known = await x.g.rooms.savedInvite(inv.inviteId);
+    const known = await x.g.rooms.savedInvite(parseInviteStub(inv.url));
     assert.equal(known.state, 'joining');
     assert.deepEqual(known.recipient, recipient && { kind: 'wallet', identifier: w.account, ready: true });
     assert.equal((await x.g.rooms.join(known.invite)).already, false);
     assert.equal(x.g.saved().joining, undefined);
-    assert.equal((await x.g.rooms.savedInvite(inv.inviteId)).state, 'joined');
+    assert.equal((await x.g.rooms.savedInvite(parseInviteStub(inv.url))).state, 'joined');
     // The manager was not started again in between.
     await settle(x.a, x.g);
     assert.deepEqual(standing(x.node, inv, [x.a]), FINISHED);
@@ -283,11 +283,11 @@ test('an invite kept for a join is dropped when it is refused for good and stays
   assert.ok(keptJoin(x.g.saved(), x.inv.inviteId));
   await x.a.rooms.inviteOff(x.inv.inviteId);
   x.g.on = undefined; await x.g.open();
-  const { invite } = await x.g.rooms.savedInvite(x.inv.inviteId);
+  const { invite } = await x.g.rooms.savedInvite(parseInviteStub(x.inv.url));
   await assert.rejects(x.g.rooms.join(invite), (e) => e.problem === 'inactive');
   assert.equal(x.g.saved().joining, undefined);
   await x.g.open();
-  assert.equal(await x.g.rooms.savedInvite(x.inv.inviteId), undefined);
+  assert.equal(await x.g.rooms.savedInvite(parseInviteStub(x.inv.url)), undefined);
   // Used by another device.
   const w = wallet(), inv = await x.a.rooms.invite(x.room, to(w.account)), one = await person(x.node, { name: 'One' }), two = await openLink(x.node, inv.url);
   await one.rooms.join(two, { recipient: await walletProof(w, inv.inviteId, x.room, one.key.did) });
@@ -303,7 +303,7 @@ test('a guest whose first message is refused right after its join keeps the room
   assert.deepEqual(x.g.rooms.snapshot().rooms.map((r) => r.id), [x.room]);
   assert.ok(x.g.saved().rooms[x.room]);
   assert.equal(x.g.saved().joining, undefined);
-  assert.equal((await x.g.rooms.savedInvite(x.inv.inviteId)).state, 'joined');
+  assert.equal((await x.g.rooms.savedInvite(parseInviteStub(x.inv.url))).state, 'joined');
   x.g.on = undefined; await x.g.open();
   assert.equal((await x.g.rooms.join(link)).already, true);
   await settle(x.a, x.g);
@@ -526,7 +526,7 @@ async function savedProof(edit) {
   await x.g.rooms.close();
   const s = x.g.saved(); edit(keptJoin(s, inv.inviteId).recipient); x.g.vault.value = JSON.stringify(s);
   x.g.on = undefined; await x.g.open();
-  return { ...x, w, inv, invite: (await x.g.rooms.savedInvite(inv.inviteId)).invite, kept: () => keptJoin(x.g.saved(), inv.inviteId) };
+  return { ...x, w, inv, invite: (await x.g.rooms.savedInvite(parseInviteStub(inv.url))).invite, kept: () => keptJoin(x.g.saved(), inv.inviteId) };
 }
 
 for (const [problem, end] of [

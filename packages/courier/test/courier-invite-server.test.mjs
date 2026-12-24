@@ -89,19 +89,18 @@ test('a link for another server that was opened first does not stand in for the 
   const stub = parseInviteStub(x.inv.url);
   assert.equal(await x.g.rooms.savedInvite(stub), undefined);
   assert.equal((await x.g.rooms.savedInvite({ ...stub, host: OTHER })).invite.host, OTHER);
+  // An id does not say whose invite it is, or where.
+  assert.equal(await x.g.rooms.savedInvite(x.inv.inviteId).catch(() => undefined), undefined);
   // The proof given for that link is not used for this one.
   await assert.rejects(x.g.rooms.join(x.link), /proof/);
   x.g.on = noWrites; await x.g.open();
   await assert.rejects(x.g.rooms.join(x.link, x.opts), (e) => e.code === 'unavailable');
   assert.deepEqual(joinsAt(x.g.saved()), [HOST, OTHER]);
-  // An id alone does not tell the two apart.
-  assert.equal(await x.g.rooms.savedInvite(x.inv.inviteId), undefined);
   x.g.on = undefined; await x.g.open();
   assert.equal((await x.g.rooms.savedInvite(stub)).invite.host, HOST);
   assert.equal((await x.g.rooms.join(x.link)).already, false);
   await talk(x);
   assert.equal((await x.g.rooms.savedInvite(stub)).state, 'joined');
-  assert.equal((await x.g.rooms.savedInvite(x.inv.inviteId)).state, 'joined');
 });
 
 test('an invite of another account with the same id is a join of its own', async () => {
@@ -118,6 +117,57 @@ test('an invite of another account with the same id is a join of its own', async
   assert.equal((await x.g.rooms.join(x.link)).already, false);
   await talk(x);
 });
+
+// ---------- a server with two names ----------
+const NODE = 'https://node.tinycloud.xyz', TEE = 'https://tee.node.tinycloud.xyz';
+/** A guest that joined a room under the server's `first` name, and a manager that makes its next invite under the `second`. */
+async function twoNames(first, second) {
+  const node = memoryNode(), owner = wallet(), a = await person(node, { owner, name: 'A', host: first }), b = await person(node, { owner, name: 'B', host: second, allRooms: true }), g = await person(node, { name: 'G' });
+  const room = await a.rooms.createRoom('Team');
+  await g.rooms.join(await openLink(node, (await a.rooms.invite(room, ANYONE)).url));
+  await settle(a, b, g);
+  const again = async () => { await settle(a, b); return openLink(node, (await b.rooms.invite(room, ANYONE)).url); };
+  const talk = async () => {
+    await settle(a, b, g);
+    await b.rooms.send(room, 'from b'); await g.rooms.send(room, 'from g'); await settle(a, b, g);
+    assert.ok(g.texts().includes('from b') && b.texts().includes('from g'));
+    assert.deepEqual(g.rooms.problems(), {});
+  };
+  return { a, b, g, room, again, talk, host: () => g.saved().rooms[room].host, remove: () => a.rooms.removeMember(room, g.key.did) };
+}
+for (const [first, second] of [[NODE, TEE], [TEE, NODE]]) {
+  test(`a guest that was removed joins again with an invite made under the other name of its server (${second})`, async () => {
+    const x = await twoNames(first, second);
+    await x.remove();
+    const link = await x.again();
+    assert.equal(link.host, second);
+    assert.equal((await x.g.rooms.join(link)).already, false);
+    assert.equal(x.host(), second);
+    await x.talk();
+  });
+  test(`a guest that is still in the room keeps the name it joined with (${first})`, async () => {
+    const x = await twoNames(first, second);
+    assert.equal((await x.g.rooms.join(await x.again())).already, true);
+    assert.equal(x.host(), first);
+    await x.talk();
+  });
+}
+for (const like of ['https://node.tinycloud.xyz.example', 'https://node2.tinycloud.xyz', 'https://node.tinycloud.xyz:8443', 'http://node.tinycloud.xyz']) {
+  test(`a server with a similar name is another server (${like})`, async () => {
+    for (const [first, second] of [[NODE, like], [like, NODE], [TEE, like]]) {
+      const x = await twoNames(NODE, NODE);
+      const link = await x.again();
+      await x.remove();
+      // The room of the guest is saved under `first`, and the link names `second`.
+      await x.g.rooms.close();
+      const s = x.g.saved(); s.rooms[x.room].host = first; x.g.vault.value = JSON.stringify(s);
+      await x.g.open();
+      await assert.rejects(x.g.rooms.join({ ...link, host: second }), (e) => e.code === 'refused');
+      const { host, removed } = x.g.saved().rooms[x.room];
+      assert.deepEqual([host, removed], [first, undefined]);
+    }
+  });
+}
 
 // ---------- the command ----------
 for (const who of ['anyone', 'email']) for (const first of ['the other link', 'the invite']) for (const other of ['is away', 'takes nothing', 'answers']) {

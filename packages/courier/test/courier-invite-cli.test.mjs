@@ -1,18 +1,20 @@
 // `courier invite`, `courier id` and `courier join` as commands: what they take, what they print, and how they end.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
+import { registryOwnerSubjectV1, signLocationRecordV2 } from '@tinycloud/sdk-core';
 import { StoredXCredentials } from '../dist/credential-source.js';
+import { DEFAULT_HOST } from '../dist/mls/agent-grant.js';
 import { invitePolicyKey, inviteStatusKey, ONCE_LIFETIME_MS } from '../dist/mls/v2/invite.js';
 import { RecipientError } from '../dist/mls/v2/lookup.js';
-import { parseInviteStub } from '../dist/mls/v2/bundle.js';
+import { buildInviteLink, bundleOf, inviteBundleKey, parseInviteStub, sealInviteBundle, stubOf } from '../dist/mls/v2/bundle.js';
 import { device } from '../dist/mls/mls.js';
 import { NodeError } from '../dist/mls/v2/node.js';
-import { wallet } from './support-v2.mjs';
+import { memoryNode, openLink, wallet } from './support-v2.mjs';
 import { cliRooms, EMAIL } from './support/cli.mjs';
 import { testIssuer, xClaims } from './support/credentials.mjs';
-import { keptJoin, wrap } from './support/rooms.mjs';
+import { ANYONE, copyOf, keptJoin, person, wrap } from './support/rooms.mjs';
 
 const DAY = 86_400_000, HANDLES = { alice: '4422' };
 const lookups = () => {
@@ -182,6 +184,77 @@ test('a guest that was removed joins again with a new link, and a member that op
   assert.equal(again.code, 0, again.err);
   assert.equal(again.out[0].already, false);
   await both('again');
+});
+
+// ---------- the node a guest profile connects to ----------
+const OTHER = 'https://other.example', OWN = 'https://own.example';
+/** `x` is what `cliRooms` returns, on a machine whose owner `w` registered the node OWN. `asked` are the lookups. */
+async function registered(t) {
+  const w = wallet(), asked = [], { id: did } = await device(0);
+  const record = await signLocationRecordV2({
+    version: 2, subject: registryOwnerSubjectV1(w.key.address), nodes: [{ did, url: OWN }], spaces: [], encryptionNode: null, updated_at: '2026-12-01T00:00:00.000Z', sequence: 1,
+  }, { type: 'did:pkh', signMessage: (message) => w.key.signMessage({ message }) });
+  const x = await cliRooms(t, { fetch: async (url) => { asked.push(String(url)); return new Response(JSON.stringify({ record }), { status: 200, headers: { 'content-type': 'application/json' } }); } });
+  x.servers[OWN] = memoryNode();
+  return { x, w, asked };
+}
+/** Connect the profile without --host: the approval is asked for the default node, and the owner's own node is looked up. */
+async function connects({ x, w, asked }, flags = []) {
+  const url = new URL(await x.manage('g', w, { flags }));
+  assert.equal(url.searchParams.get('host'), null);
+  assert.ok(asked.some((u) => u.includes('/v2/locations/')));
+  const { host, kind, pinned } = x.file('g', 'profile.json');
+  assert.deepEqual([host, kind, pinned], [OWN, 'manager', undefined]);
+  assert.equal((await x.run('room', 'create', 'Mine', '--profile', 'g')).code, 0);
+  assert.ok([...x.servers[OWN].store.keys()].some((k) => k.endsWith('/meta.json')));
+}
+for (const mode of [{ mode: 'once' }, ANYONE]) {
+  test(`connect uses the default node for a guest profile whose link was refused (${mode.mode})`, async (t) => {
+    const r = await registered(t), { x } = r, inv = await x.a.rooms.invite(x.room, mode), moved = { ...await openLink(x.node, inv.url), host: OTHER };
+    x.servers[OTHER] = copyOf(x.node);
+    x.servers[OTHER].store.set(inviteBundleKey(inv.inviteId), await sealInviteBundle(stubOf(moved), bundleOf(moved)));
+    const joined = await x.join(buildInviteLink(moved), 'g');
+    assert.match(joined.err, /damaged/); assert.deepEqual(joined.hosts, [OTHER]);
+    assert.equal(x.file('g', 'profile.json').host, DEFAULT_HOST);
+    await connects(r);
+  });
+
+  test(`connect uses the default node for a guest profile, and the rooms it joined keep their own server (${mode.mode})`, async (t) => {
+    for (const saved of [false, true]) {
+      const r = await registered(t), { x } = r, there = x.servers[OTHER] = memoryNode();
+      const m = await person(there, { owner: wallet(), name: 'M', host: OTHER }), room = await m.rooms.createRoom('Theirs');
+      const talk = async (text) => {
+        await m.rooms.send(room, `${text} from m`);
+        const read = await x.run('read', room, '--profile', 'g');
+        assert.ok(read.out.some((e) => e.text === `${text} from m`), read.err);
+        assert.ok(read.hosts.includes(OTHER));
+        const sent = await x.run('send', room, '--text', `${text} from g`, '--profile', 'g');
+        assert.equal(sent.code, 0, sent.err);
+        await m.rooms.refresh();
+        assert.ok(m.texts().includes(`${text} from g`));
+        assert.equal(x.file('g', 'rooms.json').rooms[room].host, OTHER);
+      };
+      const joined = await x.join((await m.rooms.invite(room, mode)).url, 'g');
+      assert.equal(joined.code, 0, joined.err);
+      const profile = x.file('g', 'profile.json');
+      assert.deepEqual([profile.kind, profile.host], ['guest', DEFAULT_HOST]);
+      // As an earlier version saved it.
+      if (saved) writeFileSync(join(x.dir('g'), 'profile.json'), JSON.stringify({ ...profile, host: OTHER }));
+      await talk('first');
+      await connects(r);
+      await talk('then');
+    }
+  });
+}
+
+test('a guest profile that was given --host keeps that node', async (t) => {
+  const { x, w, asked } = await registered(t);
+  assert.equal((await x.join((await x.invite()).url, 'g')).code, 0);
+  const given = new URL((await x.run('connect', '--profile', 'g', '--host', OTHER)).out[0].approvalUrl);
+  assert.equal(given.searchParams.get('host'), OTHER);
+  const url = new URL(await x.manage('g', w, { flags: [] }));
+  assert.equal(url.searchParams.get('host'), OTHER);
+  assert.deepEqual([x.file('g', 'profile.json').host, x.file('g', 'profile.json').pinned, asked], [OTHER, true, []]);
 });
 
 test('a link is not opened without the person\'s consent', async (t) => {

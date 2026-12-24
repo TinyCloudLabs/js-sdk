@@ -2,6 +2,7 @@
 // credentials carry real issue and expiry times that the offline check reads.
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
+import { parseInviteStub } from '../dist/mls/v2/bundle.js';
 import { advance } from '../dist/mls/v2/room-mls.js';
 import * as client from '../dist/mls/v2/room.js';
 import { memoryNode, newDevice, openLink, seedOf, wallet } from './support-v2.mjs';
@@ -47,7 +48,7 @@ async function talk(x) {
 test('an email join that was cut short is finished with the saved proof within its ten minutes', async () => {
   const x = await cutShort();
   mock.timers.tick(9 * MINUTE);
-  const known = await x.g.rooms.savedInvite(x.inv.inviteId);
+  const known = await x.g.rooms.savedInvite(parseInviteStub(x.inv.url));
   assert.deepEqual([known.state, known.recipient], ['joining', { kind: 'email', identifier: EMAIL, ready: true }]);
   await x.g.rooms.join(known.invite);
   await talk(x);
@@ -56,11 +57,11 @@ test('an email join that was cut short is finished with the saved proof within i
 test('after ten minutes the saved proof is dropped, nothing is published, and a fresh one finishes the join', async () => {
   const x = await cutShort(), before = joins(x.node);
   mock.timers.tick(11 * MINUTE);
-  assert.equal((await x.g.rooms.savedInvite(x.inv.inviteId)).recipient.ready, false);
+  assert.equal((await x.g.rooms.savedInvite(parseInviteStub(x.inv.url))).recipient.ready, false);
   for (let i = 0; i < 2; i++) await assert.rejects(x.g.rooms.join(x.link), (e) => e.code === 'needs-proof' && e.message === `The saved proof for ${EMAIL} has ended. Get a fresh one, then join again with your invite link.`);
   assert.equal(joins(x.node), before);
   assert.deepEqual(keptJoin(x.g.saved(), x.inv.inviteId).recipient, { kind: 'email', identifier: EMAIL });
-  const { invite } = await x.g.rooms.savedInvite(x.inv.inviteId);
+  const { invite } = await x.g.rooms.savedInvite(parseInviteStub(x.inv.url));
   await x.g.rooms.join(invite, { recipient: await x.proof() });
   await talk(x);
 });
@@ -111,7 +112,7 @@ test('a guest that lost its place after that is told to join again, does not ret
   assert.ok(!JSON.stringify(x.g.saved()).includes('"evidence"'), 'the credential is not kept');
   // The invite is used, its link is closed and its ticket has ended; the same device may still take its place again.
   await assert.rejects(openLink(x.node, x.inv.url), (e) => e.problem === 'inactive');
-  const known = await x.g.rooms.savedInvite(x.inv.inviteId);
+  const known = await x.g.rooms.savedInvite(parseInviteStub(x.inv.url));
   assert.equal(known.state, 'behind');
   assert.equal((await x.g.rooms.join(known.invite, { recipient: await x.proof() })).already, true);
   assert.deepEqual(x.g.rooms.problems(), {});
@@ -135,7 +136,7 @@ test('a wallet proof has no such end: a join that was cut short and a lost place
   await settle(x.a);
   await restart(x.g);
   mock.timers.tick(60 * MINUTE);
-  const known = await x.g.rooms.savedInvite(inv.inviteId);
+  const known = await x.g.rooms.savedInvite(parseInviteStub(inv.url));
   assert.equal(known.recipient.ready, true);
   await x.g.rooms.join(known.invite);
   await talk(x);
