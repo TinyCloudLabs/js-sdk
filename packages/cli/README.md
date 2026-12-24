@@ -278,6 +278,13 @@ To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a clo
 moves out of the live feed to Expired, Home stops asking for an answer, and earlier revisions stay readable. To replace a card with a
 corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
 
+When the owner answered a decision somewhere other than the Feed, `feed answered --agent writer --card <cardId>
+--choice <choiceId> --where "Agent Civ"` closes it (`--text <words>` for an answer in their own words, `--at <UTC time>`
+for when they gave it): it stops asking, and History shows it as Answered, saying that the agent reported it. This is
+never an owner response. An answer the owner already gave in the Feed stands: nothing is written, and the output has it
+as `answeredInFeed`. The same command again writes nothing (`alreadyAnswered`), and a different answer is refused. It
+works only on the agent's own open, untyped `decision` cards.
+
 Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
 With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
