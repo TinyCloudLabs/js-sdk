@@ -8,7 +8,7 @@ import { existsSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { emailProofRequirement } from '@tinycloud/node-sdk/credentials';
-import { credentialRequirementDigest } from '@tinycloud/sdk-core';
+import { credentialRequirementDigest, sameTinyCloudNode } from '@tinycloud/sdk-core';
 import type { CreatedInvite, InviteInfo, Post, Snapshot } from '../contract.js';
 import type { HooksLike } from '../ports.js';
 import { acquireProfile, AgentError, assertProfileName, fileVault, profileDir, readPrivate, writePrivate } from '../agent-vault.js';
@@ -269,6 +269,8 @@ function isOldProfile(dir: string, raw: Record<string, unknown> | undefined): bo
   if (raw && raw.v !== 2) return true;
   return !existsSync(join(dir, VAULT)) && ['vault.json', 'owner-vault.json'].some((f) => existsSync(join(dir, f)));
 }
+/** A profile that only joined by link has no node of its own yet; its rooms keep the server each was joined on. */
+const onlyJoined = (profile: Profile) => profile.kind === 'guest' && !profile.pinned;
 const restartCommand = (prog: string, name: string) => `${prog} connect --profile ${name} --reset`;
 /** What a saved approval URL asks for: the preset it names, or the permissions an earlier Courier wrote into it. */
 function requestedPermissions(url: string): { preset?: string; permissions?: unknown } {
@@ -280,9 +282,17 @@ function requestedPermissions(url: string): { preset?: string; permissions?: unk
     return raw === null ? {} : { permissions: (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions };
   } catch { return {}; }
 }
-/** A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. */
-function staleRequest(dir: string, profile: Profile): boolean {
+/** The node a saved approval URL asks for. The link leaves the default one out. */
+function requestedHost(url: string): string {
+  try { return new URL(url).searchParams.get('host') ?? DEFAULT_HOST; } catch { return DEFAULT_HOST; }
+}
+/**
+ * A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. For a
+ * profile without a node of its own it is also stale when it asks for another node than `host`, the one used now.
+ */
+function staleRequest(dir: string, profile: Profile, host: string): boolean {
   if (!profile.request || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
+  if (onlyJoined(profile) && !sameTinyCloudNode(requestedHost(profile.request.url), host)) return true;
   const asked = requestedPermissions(profile.request.url);
   if (asked.preset !== undefined) return asked.preset !== MANAGER_PRESET;
   return asked.permissions !== undefined && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
@@ -494,14 +504,13 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       if (!(error instanceof AgentError && error.code === 'old-profile') || !flags.reset) throw error;
       setAside(dir, deps.now(), OLD_FILES);
     }
-    if (existing && staleRequest(dir, existing)) {
+    // Every local check runs before a short code is redeemed: an OpenKey code works only once.
+    const current = existing && !onlyJoined(existing) ? existing.host : DEFAULT_HOST;
+    let host = checkOrigin(flags.host ?? current, 'The node host');
+    if (existing && staleRequest(dir, existing, host)) {
       if (!flags.reset) throw staleRequestError(prog, name);
       delete existing.request;
     }
-    // Every local check runs before a short code is redeemed: an OpenKey code works only once.
-    // A profile that only joined by link has no node of its own yet; its rooms keep the server each was joined on.
-    const current = existing && (existing.kind !== 'guest' || existing.pinned) ? existing.host : DEFAULT_HOST;
-    let host = checkOrigin(flags.host ?? current, 'The node host');
     // Without --host the profile follows the node the owner registered; a --host given once stays pinned.
     const pinned = flags.host !== undefined || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST;

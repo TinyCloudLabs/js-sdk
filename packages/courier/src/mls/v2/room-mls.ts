@@ -208,13 +208,19 @@ function load(g:Room):Loaded{
   return {w,state,hash}
 }
 function save(w:RoomSecret,state:ClientState,spent?:string):Room{
-  const members=state.groupActiveState.kind==='active'?leaves(state.ratchetTree).map(l=>l.id):[]
-  const next:RoomSecret={...w,client:b64(encode(clientStateEncoder,state))}
-  const hash=stateDigest(next)
+  const {room,hash}=pack(w,state)
   if(spent){spentStates.add(spent);bounded(spentStates)}
+  setFloor(w,state,hash)
+  return room
+}
+function setFloor(w:RoomSecret,state:ClientState,hash:string){
   const key=floorKey(w,state)
   floors.delete(key);floors.set(key,{epoch:state.groupContext.epoch,hash});bounded(floors)
-  return {state:JSON.stringify(next),room:w.room,account:w.account,members,epoch:Number(state.groupContext.epoch),off:next.off??[]}
+}
+function pack(w:RoomSecret,state:ClientState):{room:Room;hash:string}{
+  const members=state.groupActiveState.kind==='active'?leaves(state.ratchetTree).map(l=>l.id):[]
+  const next:RoomSecret={...w,client:b64(encode(clientStateEncoder,state))}
+  return {room:{state:JSON.stringify(next),room:w.room,account:w.account,members,epoch:Number(state.groupContext.epoch),off:next.off??[]},hash:stateDigest(next)}
 }
 function requireActive(state:ClientState){if(state.groupActiveState.kind!=='active')fail('not an active member of this room')}
 function requireUncommitted(w:RoomSecret,state:ClientState){if(committed.has(epochKey(w,state)))fail(`${STALE}: epoch already committed`)}
@@ -242,6 +248,11 @@ export function keepPublished(before:Room,after:Room){
   committed.add(epochKey(w,state));bounded(committed)
   const key=floorKey(w,state)
   floors.delete(key);floors.set(key,{epoch:BigInt(after.epoch),hash:stateDigest(next)});bounded(floors)
+}
+/** `g`, the state an external join made, is the device's latest one from now on: its commit won. */
+export function keepJoined(g:Room){
+  const w=parseSecret(g),state=decode(clientStateDecoder,unb64(w.client))
+  if(state)setFloor(w,state,stateDigest(w))
 }
 
 // ---------- GroupInfo ----------
@@ -464,6 +475,7 @@ export interface ExternalJoinArgs{
   /** Verification options for the record being joined from. */
   verify?:VerifyOptions
 }
+/** The state it returns counts only once its commit won (`keepJoined`); until then the one this device had stays its latest. */
 export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{room:Room;record:CommitRecord}>{
   const account=canonicalAccount(args.account)??fail('invalid account')
   if(!validRoomId(args.room))fail('invalid room id')
@@ -490,7 +502,7 @@ export async function externalJoin(me:Device,args:ExternalJoinArgs):Promise<{roo
   const record:CommitRecord={v:ROOM_FORMAT,room:args.room,epoch,kind:'external',
     commit:wire('commit',encode(mlsMessageEncoder,{wireformat:wireformats.mls_public_message,version:protocolVersions.mls10,publicMessage:commit.publicMessage} as never)),
     groupInfo,auth,at}
-  return {room:save({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent,used:[],off:args.from.auth.off},newState),record}
+  return {room:pack({v:2,kind:'room',account,room:args.room,me:id,client:'',at,spent,used:[],off:args.from.auth.off},newState).room,record}
 }
 
 // ---------- welcome join (online admit fallback) ----------

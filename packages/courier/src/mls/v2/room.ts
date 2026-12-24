@@ -26,7 +26,7 @@ import {commitsPrefix, publish, readWinner, SLOTS, slotKey, type SlotStore} from
 import {metaEncKeyPath, metaKeyPath, newMetaKey, openDetails, sealDetails, signRoomMeta, verifyRoomMeta, type RoomDetails, type RoomRosterEntry} from './meta.js'
 import {REVOCATIONS, revocationKey, revokedSet, signTombstone, verifyTombstone, type Tombstone} from './revocation.js'
 import {
-  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, isStale, joinWelcome, keepPublished, me as meOf, open, recordHolds, restoreUnpublished, seal,
+  advance, checkFollows, commitMembership, createRoom as mlsCreateRoom, externalJoin, isStale, joinWelcome, keepJoined, keepPublished, me as meOf, open, recordHolds, restoreUnpublished, seal,
   spentInvites, verifyRecord, type CommitRecord, type Room,
 } from './room-mls.js'
 
@@ -159,7 +159,8 @@ function deviceSeed(device:Device){
  * Read new messages of the current epoch, then apply the next epoch's winning record, until the room
  * is current. Garbage and invalid slots are skipped; a record that verifies standalone but does not
  * apply to this state is skipped too. A read that fails partway keeps how far it came: the next one goes on from there
- * and returns the messages of both.
+ * and returns the messages of both. When the state is not the device's latest one, the commits are still looked at, since one
+ * by this device tells it to rejoin; without one the read fails.
  */
 export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:RecipientVerifiers}={}):Promise<Message[]>{
   c.revoked=await loadRevocations(node,c.account,c.room,c.revoked)
@@ -170,7 +171,7 @@ export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:Recipien
     const first=await node.get(slotKey(c.room,next,0))
     // Read the epoch's messages after looking for the next commit: a message the sender saw land before that
     // commit is then always read before this device moves on.
-    await readMessages(node,c)
+    const stale=await readMessages(node,c).then(()=>undefined,(e:unknown)=>{if(isStale(e))return e;throw e})
     let applied=false
     for(let slot=0;slot<SLOTS&&!applied;slot++){
       const raw=slot===0?first:await node.get(slotKey(c.room,next,slot))
@@ -185,6 +186,7 @@ export async function sync(node:RoomNode,c:RoomClient,opts:{recipients?:Recipien
         if(r?.auth?.by===meOf(c.state)&&r.epoch===next&&await verifyRecord(r,c.account,c.room,verify).then(()=>true,()=>false)){c.behind=true;return done()}
       }
     }
+    if(stale)throw stale
     if(!applied)return done()
   }
 }
@@ -309,6 +311,7 @@ async function joinExternal(node:RoomNode,device:Device,a:{account:string;room:s
     const {room,record}=await externalJoin(device,{account:a.account,room:a.room,from,proof:a.proof,...(a.invite?{invite:a.invite}:{}),...(a.from?{at:Math.max(Date.now(),a.from)}:{}),verify,...(a.resync?{resync:true}:{})})
     const res=await publish(slotStore(node,a.auth??a.proof),a.room,record.epoch,JSON.stringify(record),nextValidator(a.account,a.room,from,verify))
     if(!res.won)continue
+    keepJoined(room)
     const c:RoomClient={account:a.account,room:a.room,...(a.metaKey?{metaKey:a.metaKey}:{}),state:room,proof:a.proof,...(a.postAs?{postAs:a.postAs}:{}),revoked:a.revoked,holders:{},seen:{},invited:{}}
     await track(c,record)
     return c

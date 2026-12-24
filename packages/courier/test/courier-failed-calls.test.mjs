@@ -156,7 +156,61 @@ test('a device that only lost its place is not taken for removed, and comes back
   assert.ok(x.a.texts().includes('back'));
 });
 
+// ---------- a rejoin that failed ----------
+/** Send a message as `from` and take it out of the node again: `arrives` puts it back, or `text` in its place. */
+async function late(x, from, message) {
+  const known = new Set(x.node.store.keys());
+  await from.rooms.send(x.room, message);
+  const [key, value] = [...x.node.store].find(([k]) => !known.has(k) && k.includes('/msg/'));
+  x.node.store.delete(key);
+  return { arrives: (text = value) => { x.node.store.set(key, text); } };
+}
+const talk = async (x, p, other) => {
+  await p.rooms.send(x.room, 'mine'); await other.rooms.refresh();
+  await other.rooms.send(x.room, 'yours'); await p.rooms.refresh();
+  assert.ok(other.texts().includes('mine')); assert.ok(p.texts().includes('yours'));
+  assert.deepEqual([p.rooms.problems(), other.rooms.problems()], [{}, {}]);
+};
+const AGAIN = { 'the next refresh': (x, p) => p.rooms.refresh(), 'another link': async (x, p) => p.rooms.join(await openLink(x.node, (await x.a.rooms.invite(x.room, ANYONE)).url)) };
+for (const [who, how] of [['an owner\'s device', 'the next refresh'], ['a guest', 'the next refresh'], ['a guest', 'another link']])
+  for (const stored of [false, true]) for (const damaged of [false, true])
+    test(`${who} whose rejoin ${stored ? 'was stored without an answer' : 'did not reach the node'} is back with ${how}, and ${damaged ? 'skips a damaged' : 'reads a late'} message`, async () => {
+      const x = await pair(), [p, other] = who === 'a guest' ? [x.g, x.a] : [x.a, x.g];
+      const message = await late(x, other, 'late');
+      await loseplace(p, x.room);
+      let failed = 0;
+      p.on = wrap((n) => ({ create: async (k, ...a) => {
+        if (failed || !k.includes('/commits/')) return n.create(k, ...a);
+        failed++;
+        if (stored) await n.create(k, ...a);
+        throw down();
+      } }));
+      await p.open(); await p.rooms.refresh();
+      assert.equal(failed, 1);
+      assert.match(p.rooms.problems()[x.room], /unavailable/);
+      message.arrives(damaged ? 'not a message' : undefined);
+      await AGAIN[how](x, p);
+      assert.deepEqual(p.rooms.problems(), {});
+      assert.deepEqual(p.texts(), damaged ? [] : ['late']);
+      await talk(x, p, other);
+    });
+
 // ---------- a save that failed ----------
+for (const who of ['an owner\'s device', 'a guest'])
+  test(`${who} whose own change was stored but not saved is back in the same process`, async () => {
+    const x = await pair(), [p, other] = who === 'a guest' ? [x.g, x.a] : [x.a, x.g];
+    if (p === x.g) await loseplace(p, x.room);
+    await other.rooms.send(x.room, 'before');
+    const commits = () => x.node.writes.filter((k) => k.includes('/commits/')).length, before = commits();
+    p.vault.fail = true;
+    await assert.rejects(p === x.g ? p.rooms.refresh() : p.rooms.inviteOff(x.inv.inviteId), /disk full/);
+    assert.equal(commits(), before + 1);
+    await assert.rejects(p.rooms.close(), /disk full/);
+    p.vault.fail = false;
+    await p.open(); await p.rooms.refresh();
+    assert.deepEqual(p.rooms.problems(), {});
+    await talk(x, p, other);
+  });
 const LATER = [['the next refresh', (p) => p.rooms.refresh()], ['closing', (p) => p.rooms.close()]];
 /** The guest of `x` can save again; what it could not save is saved by `later`, and the device is opened again in this process. */
 async function recovered(x, app, later) {

@@ -45,14 +45,17 @@ export async function cliRooms(t, more = {}) {
   };
   const dir = (p) => join(home, 'profiles', p);
   const file = (p, f) => JSON.parse(readFileSync(join(dir(p), f), 'utf8'));
-  /** Set a profile up as a manager of `w`'s rooms. Returns the link that asked for the approval. */
-  async function manage(p, w, { abilities = AGENT, expiresAt = Date.now() + 7 * DAY, flags = ['--host', HOST] } = {}) {
-    const asked = await run('connect', '--profile', p, ...flags), url = asked.out[0]?.approvalUrl;
-    assert.equal(asked.code, 0, asked.err);
+  /**
+   * Set a profile up as a manager of `w`'s rooms. Returns the link that asked for the approval. With `finish`, the flags for
+   * the second step, the approval that was asked for earlier is finished.
+   */
+  async function manage(p, w, { abilities = AGENT, expiresAt = Date.now() + 7 * DAY, flags = ['--host', HOST], finish } = {}) {
+    const asked = finish ? undefined : await run('connect', '--profile', p, ...flags), url = asked?.out[0]?.approvalUrl;
+    if (asked) assert.equal(asked.code, 0, asked.err);
     const key = file(p, 'session-key.json'); space = w.space;
     const { root } = await w.delegate(key.did, [{ path: 'rooms/', abilities }], { expiresAt });
     stdin = JSON.stringify({ delegationHeader: { Authorization: root }, delegationCid: 'bafy', spaceId: w.space, address: w.key.address, chainId: 1, siwe: `x\nExpiration Time: ${new Date(expiresAt).toISOString()}`, signature: '0xsig', verificationMethod: `${key.did}#${key.did.slice(8)}`, jwk: { kty: 'OKP', crv: 'Ed25519', x: key.jwk.x } });
-    const r = await run('connect', '--profile', p, '--grant', '-');
+    const r = await run('connect', '--profile', p, ...finish ?? [], '--grant', '-');
     assert.equal(r.code, 0, r.err);
     return url;
   }

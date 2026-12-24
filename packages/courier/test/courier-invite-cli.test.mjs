@@ -1,6 +1,6 @@
 // `courier invite`, `courier id` and `courier join` as commands: what they take, what they print, and how they end.
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
 import { registryOwnerSubjectV1, signLocationRecordV2 } from '@tinycloud/sdk-core';
@@ -189,12 +189,12 @@ test('a guest that was removed joins again with a new link, and a member that op
 // ---------- the node a guest profile connects to ----------
 const OTHER = 'https://other.example', OWN = 'https://own.example';
 /** `x` is what `cliRooms` returns, on a machine whose owner `w` registered the node OWN. `asked` are the lookups. */
-async function registered(t) {
+async function registered(t, more) {
   const w = wallet(), asked = [], { id: did } = await device(0);
   const record = await signLocationRecordV2({
     version: 2, subject: registryOwnerSubjectV1(w.key.address), nodes: [{ did, url: OWN }], spaces: [], encryptionNode: null, updated_at: '2026-12-01T00:00:00.000Z', sequence: 1,
   }, { type: 'did:pkh', signMessage: (message) => w.key.signMessage({ message }) });
-  const x = await cliRooms(t, { fetch: async (url) => { asked.push(String(url)); return new Response(JSON.stringify({ record }), { status: 200, headers: { 'content-type': 'application/json' } }); } });
+  const x = await cliRooms(t, { fetch: async (url) => { asked.push(String(url)); return new Response(JSON.stringify({ record }), { status: 200, headers: { 'content-type': 'application/json' } }); }, ...more });
   x.servers[OWN] = memoryNode();
   return { x, w, asked };
 }
@@ -255,6 +255,59 @@ test('a guest profile that was given --host keeps that node', async (t) => {
   const url = new URL(await x.manage('g', w, { flags: [] }));
   assert.equal(url.searchParams.get('host'), OTHER);
   assert.deepEqual([x.file('g', 'profile.json').host, x.file('g', 'profile.json').pinned, asked], [OTHER, true, []]);
+});
+
+/** A guest profile with an approval link for `host`, as an earlier version saved both. */
+async function askedFor({ x }, host) {
+  assert.equal((await x.join((await x.invite()).url, 'g')).code, 0);
+  assert.equal((await x.run('connect', '--profile', 'g')).code, 0);
+  const profile = x.file('g', 'profile.json'), url = new URL(profile.request.url);
+  url.searchParams.set('host', host);
+  const before = { ...profile, host, request: { ...profile.request, url: url.href } };
+  writeFileSync(join(x.dir('g'), 'profile.json'), JSON.stringify(before));
+  return before;
+}
+for (const flags of [['--grant', 'abcd-2345'], ['--grant', '-'], []]) {
+  test(`connect starts over for a guest profile whose approval link names another node (${flags.join(' ') || 'no approval yet'})`, async (t) => {
+    let reads = 0;
+    const r = await registered(t, { readStdin: async () => { reads++; return '{}'; } }), { x } = r, before = await askedFor(r, OTHER);
+    const refused = await x.run('connect', '--profile', 'g', ...flags);
+    assert.deepEqual([refused.code, refused.out], [3, []]);
+    assert.match(refused.err, /^error\[stale-request\]: .* Run `courier connect --profile g --reset` to start a new one\.$/);
+    assert.deepEqual([reads, r.asked, x.file('g', 'profile.json')], [0, [], before]);
+    const fresh = await x.run('connect', '--profile', 'g', '--reset');
+    assert.equal(fresh.code, 0, fresh.err);
+    assert.equal(new URL(fresh.out[0].approvalUrl).searchParams.get('host'), null);
+    const { host, kind, pinned, request } = x.file('g', 'profile.json');
+    assert.deepEqual([host, kind, pinned, request.url], [DEFAULT_HOST, 'guest', undefined, fresh.out[0].approvalUrl]);
+  });
+}
+test('the approval that --reset asks for is finished on the default node or the one its owner registered', async (t) => {
+  const r = await registered(t);
+  await askedFor(r, OTHER);
+  assert.equal((await r.x.run('connect', '--profile', 'g', '--reset')).code, 0);
+  await r.x.manage('g', r.w, { finish: [] });
+  assert.equal(r.x.file('g', 'profile.json').host, OWN);
+});
+test('an approval link for the node that --host names is finished there', async (t) => {
+  const r = await registered(t);
+  await askedFor(r, OTHER);
+  await r.x.manage('g', r.w, { finish: ['--host', OTHER] });
+  const { host, kind, pinned } = r.x.file('g', 'profile.json');
+  assert.deepEqual([host, kind, pinned, r.asked], [OTHER, 'manager', true, []]);
+});
+test('an approval link that uses the other name of the default node is finished', async (t) => {
+  const r = await registered(t);
+  await askedFor(r, 'https://tee.node.tinycloud.xyz');
+  await r.x.manage('g', r.w, { finish: [] });
+  assert.equal(r.x.file('g', 'profile.json').kind, 'manager');
+});
+test('a manager profile finishes an approval on the node it has', async (t) => {
+  const r = await registered(t), { x, w } = r;
+  await connects(r);
+  rmSync(join(x.dir('g'), 'grant.json'));
+  assert.equal(new URL(await x.manage('g', w, { flags: [] })).searchParams.get('host'), OWN);
+  assert.deepEqual([x.file('g', 'profile.json').host, x.file('g', 'profile.json').pinned], [OWN, undefined]);
 });
 
 test('a link is not opened without the person\'s consent', async (t) => {
