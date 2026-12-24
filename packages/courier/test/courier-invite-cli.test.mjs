@@ -267,8 +267,8 @@ async function askedFor({ x }, host) {
   writeFileSync(join(x.dir('g'), 'profile.json'), JSON.stringify(before));
   return before;
 }
-for (const flags of [['--grant', 'abcd-2345'], ['--grant', '-'], []]) {
-  test(`connect starts over for a guest profile whose approval link names another node (${flags.join(' ') || 'no approval yet'})`, async (t) => {
+for (const flags of [['--grant', 'abcd-2345'], ['--grant', '-']]) {
+  test(`connect starts over for a guest profile whose approval link names another node (${flags.join(' ')})`, async (t) => {
     let reads = 0;
     const r = await registered(t, { readStdin: async () => { reads++; return '{}'; } }), { x } = r, before = await askedFor(r, OTHER);
     const refused = await x.run('connect', '--profile', 'g', ...flags);
@@ -282,6 +282,23 @@ for (const flags of [['--grant', 'abcd-2345'], ['--grant', '-'], []]) {
     assert.deepEqual([host, kind, pinned, request.url], [DEFAULT_HOST, 'guest', undefined, fresh.out[0].approvalUrl]);
   });
 }
+test('connect without an approval replaces a link for another node with one for the default node', async (t) => {
+  const r = await registered(t);
+  await askedFor(r, OTHER);
+  await connects(r);
+});
+test('connect --host after connect asks for that node, and its approval is finished there', async (t) => {
+  const r = await registered(t), { x, w } = r;
+  assert.equal((await x.join((await x.invite()).url, 'g')).code, 0);
+  assert.equal(new URL((await x.run('connect', '--profile', 'g')).out[0].approvalUrl).searchParams.get('host'), null);
+  const next = await x.run('connect', '--profile', 'g', '--host', OTHER);
+  assert.equal(next.code, 0, next.err);
+  assert.equal(new URL(next.out[0].approvalUrl).searchParams.get('host'), OTHER);
+  assert.deepEqual([x.file('g', 'profile.json').host, x.file('g', 'profile.json').pinned], [OTHER, true]);
+  await x.manage('g', w, { finish: [] });
+  const { host, kind, pinned } = x.file('g', 'profile.json');
+  assert.deepEqual([host, kind, pinned, r.asked], [OTHER, 'manager', true, []]);
+});
 test('the approval that --reset asks for is finished on the default node or the one its owner registered', async (t) => {
   const r = await registered(t);
   await askedFor(r, OTHER);

@@ -287,12 +287,13 @@ function requestedHost(url: string): string {
   try { return new URL(url).searchParams.get('host') ?? DEFAULT_HOST; } catch { return DEFAULT_HOST; }
 }
 /**
- * A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. For a
- * profile without a node of its own it is also stale when it asks for another node than `host`, the one used now.
+ * A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. With
+ * `finishOn`, the node an approval is about to be installed on, it is also stale when a profile without a node of its own
+ * asked for another one. Without an approval a new link replaces the saved one, whichever node that names.
  */
-function staleRequest(dir: string, profile: Profile, host: string): boolean {
+function staleRequest(dir: string, profile: Profile, finishOn?: string): boolean {
   if (!profile.request || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
-  if (onlyJoined(profile) && !sameTinyCloudNode(requestedHost(profile.request.url), host)) return true;
+  if (finishOn !== undefined && onlyJoined(profile) && !sameTinyCloudNode(requestedHost(profile.request.url), finishOn)) return true;
   const asked = requestedPermissions(profile.request.url);
   if (asked.preset !== undefined) return asked.preset !== MANAGER_PRESET;
   return asked.permissions !== undefined && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
@@ -507,7 +508,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     // Every local check runs before a short code is redeemed: an OpenKey code works only once.
     const current = existing && !onlyJoined(existing) ? existing.host : DEFAULT_HOST;
     let host = checkOrigin(flags.host ?? current, 'The node host');
-    if (existing && staleRequest(dir, existing, host)) {
+    if (existing && staleRequest(dir, existing, flags.grant === undefined ? undefined : host)) {
       if (!flags.reset) throw staleRequestError(prog, name);
       delete existing.request;
     }
