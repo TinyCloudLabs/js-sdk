@@ -25,7 +25,7 @@ function jwt(payload) {
   return `${bytes}.${sign(null, Buffer.from(bytes), signingKey).toString('base64url')}`;
 }
 
-/** The delegation the peer gave us, with a signed lifetime of `lifetimeMs`; `signedNbf: false` matches Courier's real delegations, which carry no issued-at. */
+/** The delegation the peer gave us, with a signed lifetime of `lifetimeMs`; `signedNbf: false` matches grants from an SDK that signed no start. */
 function inboundOf(lifetimeMs, at = Math.floor(Date.now() / 1000) * 1000, signedNbf = true) {
   const authorization = jwt({ iss: peerDid, aud: courierDid, ...(signedNbf ? { nbf: Math.floor(at / 1000) } : {}), exp: Math.floor((at + lifetimeMs) / 1000), prf: ['x'], att: {} });
   const delegation = { cid: 'inbound', delegationHeader: { Authorization: authorization }, expiry: new Date(at + lifetimeMs) };
@@ -41,6 +41,27 @@ test('peer limit comes from the signed lifetime of the inbound delegation', () =
   assert.equal(peerRenewalLimitMs({ inbound: inboundOf(30 * DAY + SKEW) }), 30 * DAY);
   assert.equal(peerRenewalLimitMs({ inbound: inboundOf(90 * DAY) }), INTERIM_PERIOD_MS, 'the 90-day period carries no margin');
   assert.equal(INTERIM_PERIOD_MS, 90 * DAY);
+});
+
+test('a grant with the SDK\'s default start, 60 seconds before it was made, is read like the same grant without one', () => {
+  const made = Math.floor(Date.now() / 1000) * 1000;
+  for (const [days, expected] of [[2, SEVEN], [7, SEVEN], [30, THIRTY], [90, INTERIM_PERIOD_MS]]) {
+    const unsigned = peerRenewalLimitMs({ inbound: inboundOf(days * DAY, made, false) }, made);
+    assert.equal(unsigned, expected);
+    // The same expiry, with the start 60 seconds earlier.
+    const started = peerRenewalLimitMs({ inbound: inboundOf(days * DAY + 60_000, made - 60_000) }, made);
+    // Over 7 days the exact lifetime is used, so a 30-day grant reads 60 seconds longer; the 5-minute margin still keeps it under 30 days.
+    assert.equal(started, days === 30 ? expected + 60_000 : expected, `${days} days`);
+    assert.ok(started <= expected + 60_000 && (days !== 30 || started < 30 * DAY));
+  }
+  // Read late, a signed start still shows the whole lifetime, where the expiry alone shows only what remains.
+  const late = made + 85 * DAY;
+  assert.equal(peerRenewalLimitMs({ inbound: inboundOf(90 * DAY + 60_000, made - 60_000) }, late), INTERIM_PERIOD_MS);
+  assert.equal(peerRenewalLimitMs({ inbound: inboundOf(90 * DAY, made, false) }, late), SEVEN);
+  // Every Courier that can sign the default start also says it accepts the full period, and that answer comes first.
+  for (const signedNbf of [true, false]) {
+    assert.equal(peerRenewalLimitMs({ inbound: inboundOf(25 * DAY, made, signedNbf), peerDelegationDays: 90 }, made), INTERIM_PERIOD_MS);
+  }
 });
 
 test('a peer that advertised the 90-day period gets it, whatever its own grants last', () => {

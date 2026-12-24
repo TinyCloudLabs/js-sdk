@@ -120,8 +120,9 @@ function signedWindow(serialized: string | undefined): { notBefore?: number; exp
 /**
  * Longest lifetime this peer is known to accept, from the delegation it gave us:
  * 7 days (or less, or unknown) means 7 days; longer means that lifetime, capped at INTERIM_PERIOD_MS.
- * Courier's signed delegations carry no issued-at, so the lifetime is exact only when `nbf` is signed. A signed `nbf` is the
- * peer's own claim: it must not lie in the future (beyond skew) and must give a lifetime above 0 and at most INTERIM_PERIOD_MS
+ * The lifetime is exact only when `nbf` is signed: by default the SDK signs one 60 seconds before the delegation was made, so
+ * its lifetime reads up to 60 seconds over the one asked for, within the skew allowed here; an older SDK signs none. A signed
+ * `nbf` is the peer's own claim: it must not lie in the future (beyond skew) and must give a lifetime above 0 and at most INTERIM_PERIOD_MS
  * (+ skew), else the inbound is treated as unknown. Without `nbf` the signed expiry still proves a lifetime of at least what
  * remains of it, read in three tiers so a 0.10 peer (which refuses anything over 30 days) is never sent a longer grant:
  * more than UNSIGNED_V011_PEER_MIN_REMAINING_MS left is a 0.11+ peer (INTERIM_PERIOD_MS); more than
@@ -444,7 +445,10 @@ export async function maintainOutbound(node: TinyCloudNode, profile: Profile, pe
   const end = liveEnd(tip.expiresAt, Date.now());
   const parent = parentOf(node, profile, Date.now());
   const ledger = peer.outbound.find(entry => entry.cid === tip.cid);
-  const started = (tip.notBefore ?? tip.issuedAt)?.getTime() ?? (ledger ? Date.parse(ledger.issuedAt) : undefined);
+  const issued = ledger ? Date.parse(ledger.issuedAt) : NaN;
+  const signed = (tip.notBefore ?? tip.issuedAt)?.getTime();
+  // The SDK signs a start a little before the grant was made; count from when this Courier issued it, so the timing below is unchanged.
+  const started = signed !== undefined && issued > signed && issued < end ? issued : signed ?? (ledger ? issued : undefined);
   if (started === undefined || !Number.isFinite(started) || started >= end) return { state: 'unavailable', reason: 'tip-window-unknown' };
   const period = end - started;
   const halfLife = period / 2;

@@ -292,6 +292,8 @@ import {
   secretKeyGrantExpiryMs,
   extractSiweExpiration,
   wholeSecondExpiry,
+  signedGrantStartSecs,
+  defaultNotBeforeSecs,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
 import type {
@@ -1101,10 +1103,9 @@ const TERMINAL_DELEGATION_REQUIRES_SESSION_KEY =
 
 /**
  * Check `DelegateToOptions.notBefore` against the expiry the delegation will actually be signed with, and return it
- * as whole seconds since the epoch (floored, as the expiry is). `undefined` when none was requested.
+ * as whole seconds since the epoch (floored, as the expiry is).
  */
-function resolveNotBeforeSecs(notBefore: Date | undefined, expiration: Date, nowMs: number): number | undefined {
-  if (notBefore === undefined) return undefined;
+function resolveNotBeforeSecs(notBefore: Date, expiration: Date, nowMs: number): number {
   if (!(notBefore instanceof Date) || !Number.isFinite(notBefore.getTime()) || notBefore.getTime() < 0) {
     throw new Error("delegateTo: notBefore must be a valid Date");
   }
@@ -1150,7 +1151,9 @@ export interface DelegateToOptions {
    * issuer clock that runs ahead of the node's. Refused when it is in the future (the node checks a delegation against its own
    * clock with no leeway, so a future `nbf` fails activation), when it is not before the delegation's expiry (the
    * expiry delegateTo will sign, after the session cap and, on the runtime-grant path, the runtime grant's own end), or not a valid Date, and with `forceWalletSign`, whose SIWE
-   * path cannot carry it. Default: none, so the delegation is valid from the moment it is signed.
+   * path cannot carry it. Default: 60 seconds before now, but never before the signed start of the grant it is delegated
+   * from. The delegation's signed period is its expiry minus this start, so by default it is up to 60 seconds longer than
+   * the requested `expiry`; the expiry itself does not move. The `forceWalletSign` path signs no not-before.
    */
   notBefore?: Date;
   /** Force the wallet-signed SIWE path even if the caps are derivable. Default false. */
@@ -9241,7 +9244,15 @@ export class TinyCloudNode {
       }
       throw new PermissionNotInManifestError(plan.missing ?? [], plan.granted ?? []);
     }
-    const notBeforeSecs = resolveNotBeforeSecs(options?.notBefore, plan.effectiveExpiration, Date.now());
+    const notBeforeSecs = options?.notBefore !== undefined
+      ? resolveNotBeforeSecs(options.notBefore, plan.effectiveExpiration, Date.now())
+      : defaultNotBeforeSecs(
+          plan.path === "runtime" ? this.runtimeGrantStarts(plan.grant, session) : [
+            signedGrantStartSecs(session.delegationHeader.Authorization, session.siwe),
+          ],
+          plan.effectiveExpiration,
+          Date.now(),
+        );
     if (plan.path === "runtime") {
       const delegation = await this.createDelegationViaRuntimeGrant(
         did,
@@ -9274,6 +9285,16 @@ export class TinyCloudNode {
       notBeforeSecs,
     );
     return { delegation, prompted: false };
+  }
+
+  /** Signed starts of the grant a runtime-path delegation is signed under, and of the received grant behind it. */
+  private runtimeGrantStarts(grant: RuntimePermissionGrant, session: TinyCloudSession): (number | undefined)[] {
+    const siwe = grant.delegation.siweProof?.siwe ??
+      (grant.delegation.cid === session.delegationCid ? session.siwe : undefined);
+    return [
+      signedGrantStartSecs(grant.session.delegationHeader.Authorization),
+      signedGrantStartSecs(grant.delegation.delegationHeader.Authorization, siwe),
+    ];
   }
 
   /**
