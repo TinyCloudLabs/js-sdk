@@ -1,5 +1,7 @@
 # Programmatic Usage — @tinycloud/node-sdk
 
+KV and sharing calls return a `Result`: `{ ok: true, data }` or `{ ok: false, error }`. Check `ok` before reading `data`.
+
 ## Setup
 
 ```typescript
@@ -12,7 +14,6 @@ await tc.signIn();
 ## Key-Value
 
 ```typescript
-// KV calls return a Result: { ok: true, data } or { ok: false, error }. Check `ok` before reading `data`.
 // put() already returns the committed headers.etag — skip redundant post-put get()
 const written = await tc.kv.put("key", "value");
 const etag = written.ok ? written.data.headers.etag : undefined;
@@ -110,7 +111,7 @@ const share = await tc.sharing.generate({
   expiry: new Date(Date.now() + 7 * 86400000),
 });
 if (!share.ok) throw new Error(share.error.message);
-// share.data.url — the link; anyone holding it can read, so keep it out of logs
+// share.data.url — the bare `tc1:` token, or `${baseUrl}/share/tc1:...` when you pass `baseUrl`; anyone holding it can read, so keep it out of logs
 // share.data.delegation.cid — revocation handle
 
 const received = await tc.sharing.receive(share.data.url);
