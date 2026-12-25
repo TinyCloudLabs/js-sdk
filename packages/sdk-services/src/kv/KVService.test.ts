@@ -2113,6 +2113,10 @@ function serviceOverNode() {
       stored.set(path, { body: new Blob(body === undefined ? [] : [body]), contentType: type });
       return response(true, 200, "");
     }
+    if (action === KVAction.LIST) {
+      const folder = path.replace(/\/$/, "");
+      return response(true, 200, [...stored.keys()].filter((key) => key === folder || key.startsWith(`${folder}/`)).sort());
+    }
     const value = stored.get(path);
     if (!value) return response(false, 404, "Key not found");
     return new Response(value.body, {
@@ -2197,5 +2201,58 @@ describe("put then get (TC-1001)", () => {
     stored.set("k", { body: new Blob(['{"a":1}']), contentType: "text/plain;charset=UTF-8" });
     const read = await service.get("k");
     expect(read.ok && read.data.data).toBe('{"a":1}');
+  });
+});
+
+describe("listing a withPrefix view (TC-2562)", () => {
+  const NAMES = ["sub/deep/k2", "sub/k", "top"];
+  const seeded = async () => {
+    const { service } = serviceOverNode();
+    const view = service.withPrefix("notes");
+    // Each value is its own name, so opening the wrong key can't pass.
+    for (const name of NAMES) await view.put(name, name);
+    return { service, view };
+  };
+
+  test.each([
+    [undefined, NAMES],
+    [{ path: "sub" }, ["sub/deep/k2", "sub/k"]],
+    [{ path: "sub/" }, ["sub/deep/k2", "sub/k"]],
+    [{ path: "sub/deep" }, ["sub/deep/k2"]],
+    [{ path: "sub/k" }, ["sub/k"]],
+    [{ path: "sub", removePrefix: true }, ["sub/deep/k2", "sub/k"]],
+  ])("list(%j) returns names the view opens", async (options, expected) => {
+    const { view } = await seeded();
+    const listed = await view.list(options);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.data.keys).toEqual(expected);
+    for (const name of listed.data.keys) {
+      const read = await view.get(name);
+      expect(read.ok && read.data.data).toBe(name);
+    }
+  });
+
+  test("a nested view lists names relative to itself", async () => {
+    const { view } = await seeded();
+    const listed = await view.withPrefix("sub").list({ path: "deep" });
+    expect(listed.ok && listed.data.keys).toEqual(["deep/k2"]);
+  });
+
+  test("removePrefix: false still returns full keys", async () => {
+    const { view } = await seeded();
+    const listed = await view.list({ path: "sub", removePrefix: false });
+    expect(listed.ok && listed.data.keys).toEqual(["notes/sub/deep/k2", "notes/sub/k"]);
+  });
+
+  test("a plain service's removePrefix still removes the path too, as its docs show", async () => {
+    const { service } = await seeded();
+    const listed = await service.list({ path: "notes/sub", removePrefix: true });
+    expect(listed.ok && listed.data.keys).toEqual(["deep/k2", "k"]);
+  });
+
+  test("raw returns the node's own text", async () => {
+    const { view } = await seeded();
+    const listed = await view.list({ path: "sub", raw: true });
+    expect(listed.ok && listed.data.keys as unknown).toBe('["notes/sub/deep/k2","notes/sub/k"]');
   });
 });
