@@ -1,6 +1,6 @@
 import {
   resolveFeedSpace
-} from "./chunk-CMAF2ROH.js";
+} from "./chunk-Z35WLO3Z.js";
 import "./chunk-RHN34NSD.js";
 import "./chunk-GALVYE4T.js";
 import "./chunk-RZA2BIBK.js";
@@ -10,4 +10,4 @@ import "./chunk-W7NC74ZX.js";
 export {
   resolveFeedSpace
 };
-//# sourceMappingURL=space-RY272ST6.js.map
+//# sourceMappingURL=space-L5KCPBVB.js.map
