@@ -69,7 +69,7 @@ an installed feed watch service for the same agent should be uninstalled to avoi
         import("@tinycloud/operations/state"),
         import("@tinycloud/sdk-services/feed"),
         import("./runner-4ZFBQSZD.js"),
-        import("./space-RY272ST6.js"),
+        import("./space-L5KCPBVB.js"),
         import("./webhook-DBJ27NMZ.js"),
         import("./sdk-IHL7JBSS.js"),
         import("./watch-service-QVITQ2QM.js"),
@@ -342,4 +342,4 @@ an installed feed watch service for the same agent should be uninstalled to avoi
 export {
   registerWatchCommand
 };
-//# sourceMappingURL=watch-LWWWJB6T.js.map
+//# sourceMappingURL=watch-AK46JK4M.js.map
