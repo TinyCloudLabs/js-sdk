@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/cli",
-  "version": "1.29.7",
+  "version": "1.29.8",
   "description": "TinyCloud CLI - manage data, delegations, and nodes from the terminal",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",

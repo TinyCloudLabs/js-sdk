@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.29.8
+
+### Patch Changes
+
+- 7c9631c: The `tinycloud-cli` skill's SDK examples for KV and sharing check `ok`, read from `data`, open a share, and revoke it by its delegation CID.
+
+  Details: TC-2568
+
 ## 1.29.7
 
 ### Patch Changes
