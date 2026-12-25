@@ -24,6 +24,7 @@ import { CredentialAcquisitionController } from "./element";
 import { interpretCredentialFlow, mailboxSubject } from "./interpreter";
 import { findStoredCredential, storeCredential } from "./storage";
 import { OpenCredentialsHttpTransport } from "./transport";
+import { walletSession } from "../wallet-session";
 import type { CredentialClient, CredentialInputRequest, CredentialsAcquireOptions, CredentialsEnsureOptions, CredentialsEnsureResult, CredentialsOperationOptions, CredentialsPolicyAdmissionOptions, CredentialsPolicyAdmissionResult } from "./types";
 
 function randomVerifier(): string { return encodeBase64Url(crypto.getRandomValues(new Uint8Array(32))); }
@@ -35,7 +36,7 @@ function refuseHeld(requirement: CredentialRequirement, descriptor?: CredentialF
 
 function active(client: CredentialClient): string {
   if (typeof client.credentialHolderDid !== "string" || !/^did:key:z6Mk[^#]+$/.test(client.credentialHolderDid)) throw new CredentialError("ACTIVE_SESSION_REQUIRED", "credentials requires a canonical holder session");
-  if (client.receiverCredentialCustody === undefined && client.session() === undefined) throw new CredentialError("ACTIVE_SESSION_REQUIRED", "credentials requires an active TinyCloud/OpenKey session");
+  if (client.receiverCredentialCustody === undefined && walletSession(client.session()) === undefined) throw new CredentialError("ACTIVE_SESSION_REQUIRED", "credentials requires an active TinyCloud/OpenKey session");
   if (client.credentialHolderKid !== `${client.credentialHolderDid}#${client.credentialHolderDid.slice("did:key:".length)}`) throw new CredentialError("ACTIVE_SESSION_REQUIRED", "credentials requires a canonical active holder key");
   return client.credentialHolderDid;
 }
