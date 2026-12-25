@@ -2317,10 +2317,15 @@ export async function runSecretsRequest(
           if (!profile || resolveProfilePosture(profile) !== "owner-openkey" || profile.authSignedOut) {
             throw new CLIError("AUTH_REQUIRED", "Initialize an OpenKey profile with init --key-only to request access.", ExitCode.AUTH_REQUIRED);
           }
-          const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, link.names[0]!, {
-            space: `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`,
-          });
-          return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout: options.timeout ?? "30s" }, cmd, {
+          const defaultTimeout = "30s";
+          const timeout = options.timeout ?? defaultTimeout;
+          if (/^(?:0|0+[sm])$/.test(timeout)) {
+            throw new CLIError("INVALID_TIMEOUT", `--timeout must be longer than zero. Omit it for a ${defaultTimeout} wait, or use a duration up to 9m.`, ExitCode.USAGE_ERROR);
+          }
+          const name = link.names[0]!;
+          const space = `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`;
+          const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, name, { space });
+          return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout }, cmd, {
             owner: link.owner, requested, open: Boolean(options.open),
             async beforeCreate(host) {
               if (!(await secretManagerSupportsAccess(link.url, host))) {
@@ -2333,6 +2338,30 @@ export async function runSecretsRequest(
               if (!shouldOutputJson()) console.error(message);
               if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
               process.exitCode = ExitCode.USAGE_ERROR;
+            },
+            async reportAccess(node, grant) {
+              // This probe uses only the agent's installed grant. Never include the value or raw node errors.
+              const status = await node.readSecret({ name, space }).then(result => result.status, () => "read_failed" as const);
+              const access = { ...grant, accessGranted: true };
+              const granted = grant.changed ? "Access was granted" : "Access was already granted";
+              if (status === "ok") {
+                outputJson({ ...access, secretStatus: "readable", message: `${granted}, and ${name} can be read now.` });
+                return;
+              }
+              if (status === "not_found") {
+                const message = `${granted}, but ${name} hasn’t been saved. Send this link to the owner to save it.`;
+                outputJson({ ...access, secretStatus: "missing", message, url: link.url, names: link.names, owner: link.owner });
+                if (!shouldOutputJson()) console.error(message);
+                if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+                return;
+              }
+              const legacy = status === "legacy_envelope";
+              const message = legacy
+                ? `${granted}, but ${name} uses an older format. Ask the owner to replace it in Secret Manager, then retry.`
+                : `${granted}, but ${name} couldn’t be read. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
+              outputJson({ ...access, secretStatus: legacy ? "legacy_format" : "unreadable", message });
+              if (!shouldOutputJson()) console.error(message);
+              process.exitCode = legacy ? ExitCode.PERMISSION_DENIED : ExitCode.ERROR;
             },
             presentUrl(approvalUrl, agent) {
               const url = new URL(link.url);

@@ -969,6 +969,14 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
   presentUrl(approvalUrl: string, agent: string): string;
   beforeCreate(host: string): Promise<void>;
   saveOnly(): Promise<void>;
+  reportAccess(node: TinyCloudNode, grant: {
+    changed: boolean;
+    added: PermissionEntry[];
+    missing?: PermissionEntry[];
+    delegationCid?: string;
+    delegationCids?: string[];
+    expiry?: string;
+  }): Promise<void>;
   open: boolean;
 }): Promise<void> {
       let present: ((url: string) => string) | undefined;
@@ -1071,7 +1079,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
         // grants; no need to compute it ourselves.
         // --fresh skips it: the owner asked for a new approval although the current grants already cover the request.
         if (!options.fresh && node?.hasRuntimePermissions(requested)) {
-          outputJson({ changed: false, missing: [], added: [] });
+          const grant = { changed: false, missing: [], added: [] };
+          if (secret) return await secret.reportAccess(node, grant);
+          outputJson(grant);
           return;
         }
 
@@ -1188,7 +1198,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
           reportDeclined(declined);
-          outputJson({
+          const grant = {
             changed: delegationCids.length > 0,
             added: grants.flatMap(({ effective }) => effective),
             delegationCid: delegationCids[0],
@@ -1196,7 +1206,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
             expiry,
             ...(options.device ? { declined } : {}),
             ...(options.fresh ? { fresh: true, existingDelegationCids: existing.map((grant) => grant.cid) } : {}),
-          });
+          };
+          if (secret) return await secret.reportAccess(node, grant);
+          outputJson(grant);
           return;
         }
 

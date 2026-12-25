@@ -6,6 +6,7 @@ import { createCipheriv, createECDH, createHmac, randomBytes } from 'node:crypto
 import { NodeWasmBindings, PrivateKeySigner } from '@tinycloud/node-sdk';
 import { openLinkRecord, parseLink, type LinkRecord, type OpenKeyApprovalRequestV1 } from '@tinycloud/share-envelope/links';
 import { relayPublicJwkOf } from '../auth/device-auth.js';
+import { REGISTRY_NOT_FOUND_BODY } from '@tinycloud/sdk-core';
 
 const manager = 'https://secrets.tinycloud.xyz';
 const requestId = 'a'.repeat(26);
@@ -22,9 +23,19 @@ test('starts, waits for, and collects one owner-signed approval without probing 
   let probes = 0;
   let starts = 0;
   let resumptions = 0;
+  let storedLegacy = false;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    switch (new URL(request.url).pathname) {
+    const path = new URL(request.url).pathname;
+    if (/^\/v[12]\/locations\//.test(path)) {
+      return new Response(REGISTRY_NOT_FOUND_BODY, { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    switch (path) {
       case '/request/access.json': probes++; return Response.json(marker);
+      case '/invoke':
+        return storedLegacy
+          ? Response.json({ v: 1, networkId: `urn:tinycloud:encryption:${owner}:default`, alg: 'x25519-aes256gcm/v1',
+              keyVersion: 1, encryptedSymmetricKey: 'a2V5', encryptedSymmetricKeyHash: 'test-hash', ciphertext: 'dGVzdA==' })
+          : new Response('Key not found', { status: 404 });
       case '/v1/links': {
         starts++;
         record = await request.json() as LinkRecord;
@@ -55,14 +66,14 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       throw new Error('test network is loopback-only');
     },{preconnect:()=>{}});`);
     const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TEST_SITE: server.url.origin,
-      TC_OPENKEY_API_HOST: server.url.origin, TC_LINKS_API_ORIGIN: 'https://links.example' };
+      TC_OPENKEY_API_HOST: server.url.origin, TC_LINKS_API_ORIGIN: 'https://links.example', TC_REGISTRY_URL: server.url.origin };
     async function run(...args: string[]) {
-      const child = Bun.spawn([process.execPath, '--preload', preload, `${import.meta.dir}/../index.ts`, '--profile', 'test-agent', '--host', nodeOrigin, '--json', ...args], { env, stdout: 'pipe', stderr: 'ignore' });
-      const [code, stdout] = await Promise.all([child.exited, child.stdout.text()]);
-      return { code, body: JSON.parse(stdout || 'null') };
+      const child = Bun.spawn([process.execPath, '--preload', preload, `${import.meta.dir}/../index.ts`, '--profile', 'test-agent', '--host', nodeOrigin, '--json', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
+      const [code, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      return { code, body: JSON.parse(stdout || 'null'), stderr };
     }
     expect((await run('init', '--name', 'test-agent', '--key-only')).code).toBe(0);
-    const args = ['secrets', 'request', 'API_KEY', '--owner', owner, '--with-access', '--timeout', '1s'];
+    const args = ['secrets', 'request', 'API_KEY', '--owner', owner, '--requester', 'Test Agent', '--with-access', '--timeout', '1s'];
     const first = await run(...args);
     expect(first.code).toBe(8);
     const link = new URL(first.body.pending.approvalUrl);
@@ -127,9 +138,27 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       expect.objectContaining({ path: keyResource, actions: ['tinycloud.encryption/decrypt'] }),
     ]));
     expect(acknowledged).toBe(true);
+    const saveUrl = `${manager}/request?owner=${encodeURIComponent(owner)}&name=API_KEY&requester=Test%20Agent&v=1`;
+    expect(collected.body).toMatchObject({ accessGranted: true, secretStatus: 'missing', url: saveUrl });
+    const covered = await run(...args);
+    expect(covered.code).toBe(0);
+    expect(covered.body).toMatchObject({ changed: false, accessGranted: true, secretStatus: 'missing', url: saveUrl });
+    storedLegacy = true;
+    const legacy = await run(...args);
+    expect(legacy.code).toBe(5);
+    expect(legacy.body).toMatchObject({ accessGranted: true, secretStatus: 'legacy_format', message: expect.stringContaining('replace it in Secret Manager') });
+    expect(legacy.body.url).toBeUndefined();
     expect({ probes, starts }).toEqual({ probes: 3, starts: 1 });
+
+    const zero = await run(...args.slice(0, -1), '0s');
+    expect(zero.code).toBe(2);
+    expect(zero.stderr).toContain('30s');
+    expect(zero.stderr).not.toContain('wait until the approval is answered');
+    const authZero = await run('auth', 'request', '--grant', '--timeout', '0s');
+    expect(authZero.code).toBe(2);
+    expect(authZero.stderr).toContain('wait until the approval is answered');
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });
   }
-}, 15_000);
+}, 25_000);
