@@ -967,6 +967,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
   owner: string;
   requested: PermissionEntry[];
   presentUrl(approvalUrl: string, agent: string): string;
+  beforeCreate(host: string): Promise<void>;
+  saveOnly(): Promise<void>;
   open: boolean;
 }): Promise<void> {
       let present: ((url: string) => string) | undefined;
@@ -1131,6 +1133,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                   profileName: ctx.profile,
                   expectedOwner,
                   ...(present && { onApprovalRequest: ({ approvalUrl }) => { createdUrl = present!(approvalUrl); } }),
+                  ...(secret && { beforeNewApprovalRequest: () => secret.beforeCreate(ctx.host) }),
                   jwk: key,
                   host: ctx.host,
                   permissions: request,
@@ -1239,6 +1242,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
         });
       } catch (error) {
         if (secret && present && error instanceof CLIError) {
+          if (error.code === "SECRET_REQUEST_SAVE_ONLY") return secret.saveOnly();
           const { approvalPendingOf } = await import("../output/errors.js");
           const pending = approvalPendingOf(error);
           if (pending) {

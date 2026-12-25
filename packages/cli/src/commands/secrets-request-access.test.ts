@@ -1,31 +1,135 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createCipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
+import { NodeWasmBindings, PrivateKeySigner } from '@tinycloud/node-sdk';
+import { openLinkRecord, parseLink, type LinkRecord, type OpenKeyApprovalRequestV1 } from '@tinycloud/share-envelope/links';
+import { relayPublicJwkOf } from '../auth/device-auth.js';
 
-const owner = 'did:pkh:eip155:1:0x1234567890123456789012345678901234567890';
+const manager = 'https://secrets.tinycloud.xyz';
+const requestId = 'a'.repeat(26);
+const resultRef = 'r'.repeat(32);
 
-test('new CLI accepts --with-access but emits an old-style save link if the site is old', async () => {
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('<html>Old Secret Manager</html>', { headers: { 'Content-Type': 'text/html' } }) });
+test('starts, waits for, and collects one owner-signed approval without probing again', async () => {
+  const wallet = new PrivateKeySigner(randomBytes(32).toString('hex'));
+  const address = await wallet.getAddress();
+  const owner = `did:pkh:eip155:1:${address}`;
+  let marker: { secretRequestAccess: number; nodeOrigin: string };
+  let record: LinkRecord | undefined;
+  let delivery: { expiresAt: string; relay: object } | undefined;
+  let acknowledged = false;
+  let probes = 0;
+  let starts = 0;
+  let resumptions = 0;
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    switch (new URL(request.url).pathname) {
+      case '/request/access.json': probes++; return Response.json(marker);
+      case '/v1/links': {
+        starts++;
+        record = await request.json() as LinkRecord;
+        return Response.json({ id: requestId, expiresAt: record.header.expiresAt }, { status: 201 });
+      }
+      case `/api/approval-requests/${requestId}/result`:
+        resumptions++;
+        return delivery ? Response.json({ resultRef, expiresAt: delivery.expiresAt }) : new Response(null, { status: 202 });
+      case `/api/approval-results/${resultRef}/fetch`:
+        return Response.json({ requestId, resultRef, bodyCid: record!.header.bodyCid, ...delivery });
+      case `/api/approval-results/${resultRef}/ack`: {
+        const { ackId } = await request.json() as { ackId: string };
+        acknowledged = true;
+        return Response.json({ ackId, status: 'acknowledged' });
+      }
+      default: return new Response(null, { status: 404 });
+    }
+  } });
+  const nodeOrigin = server.url.origin;
+  marker = { secretRequestAccess: 1, nodeOrigin };
   const home = await mkdtemp(join(tmpdir(), 'tc-request-compat-'));
   try {
-    const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TC_SECRET_MANAGER_ORIGIN: server.url.origin };
+    const preload = join(home, 'redirect.mjs');
+    await writeFile(preload, `const send=fetch; globalThis.fetch=Object.assign((input,init)=>{
+      const url=new URL(input instanceof Request ? input.url : input);
+      if(url.origin===${JSON.stringify(manager)}||url.origin==='https://links.example')return send(new URL(url.pathname,process.env.TEST_SITE),init);
+      if(url.hostname==='127.0.0.1')return send(input,init);
+      throw new Error('test network is loopback-only');
+    },{preconnect:()=>{}});`);
+    const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TEST_SITE: server.url.origin,
+      TC_OPENKEY_API_HOST: server.url.origin, TC_LINKS_API_ORIGIN: 'https://links.example' };
     async function run(...args: string[]) {
-      const child = Bun.spawn([process.execPath, 'run', `${import.meta.dir}/../index.ts`, '--profile', 'test-agent', '--json', ...args], { env, stdout: 'pipe', stderr: 'ignore' });
+      const child = Bun.spawn([process.execPath, '--preload', preload, `${import.meta.dir}/../index.ts`, '--profile', 'test-agent', '--host', nodeOrigin, '--json', ...args], { env, stdout: 'pipe', stderr: 'ignore' });
       const [code, stdout] = await Promise.all([child.exited, child.stdout.text()]);
-      return { code, stdout };
+      return { code, body: JSON.parse(stdout || 'null') };
     }
     expect((await run('init', '--name', 'test-agent', '--key-only')).code).toBe(0);
-    const result = await run('secrets', 'request', 'API_KEY', '--owner', owner, '--with-access');
-    expect(result.code).toBe(0);
-    const { url } = JSON.parse(result.stdout);
-    const parsed = new URL(url);
-    expect(parsed.origin).toBe(server.url.origin);
-    expect(parsed.pathname).toBe('/request');
-    expect(parsed.searchParams.get('name')).toBe('API_KEY');
-    expect(parsed.hash).toBe('');
+    const args = ['secrets', 'request', 'API_KEY', '--owner', owner, '--with-access', '--timeout', '1s'];
+    const first = await run(...args);
+    expect(first.code).toBe(8);
+    const link = new URL(first.body.pending.approvalUrl);
+    expect(link.origin).toBe(manager);
+    expect(new URLSearchParams(link.hash.slice(1)).get('approval')).toMatch(/^\/a\//);
+    marker = { secretRequestAccess: 0, nodeOrigin };
+    const resumed = await run(...args);
+    expect(resumed.code).toBe(8);
+    expect(resumed.body.pending.approvalUrl).toBe(link.href);
+    expect({ probes, starts }).toEqual({ probes: 1, starts: 1 });
+    expect(resumptions).toBeGreaterThan(0);
+    for (const alternate of [marker, { secretRequestAccess: 1, nodeOrigin: 'https://other.example' }]) {
+      marker = alternate;
+      const fallback = await run('secrets', 'request', 'ANOTHER_KEY', '--owner', owner, '--with-access');
+      expect(fallback.code).toBe(2);
+      expect(fallback.body.accessRequested).toBe(false);
+      expect(new URL(fallback.body.url).hash).toBe('');
+    }
+    const plain = await run('secrets', 'request', 'PLAIN_KEY', '--owner', owner, '--requester', 'Test Agent');
+    expect(plain.code).toBe(0);
+    expect(plain.body).toEqual({ url: `${manager}/request?owner=${encodeURIComponent(owner)}&name=PLAIN_KEY&requester=Test%20Agent&v=1`, names: ['PLAIN_KEY'], owner });
+    expect({ probes, starts }).toEqual({ probes: 3, starts: 1 });
+
+    const reference = new URLSearchParams(link.hash.slice(1)).get('approval')!;
+    const parsed = parseLink(`https://openkey.so${reference}`, { trustedOrigins: ['https://openkey.so'] });
+    if (parsed.form !== 'short' || !record) throw new Error('test expected one signed approval link');
+    const opened = await openLinkRecord(record, parsed.key);
+    const requested = opened.value as unknown as OpenKeyApprovalRequestV1;
+    const wasm = new NodeWasmBindings();
+    const spaceId = wasm.makeSpaceId(address, 1, 'secrets');
+    const keyResource = `urn:tinycloud:encryption:${owner}:default/secrets/api_key`;
+    const now = Date.now();
+    const delegationExpiresAt = new Date(now + 3_590_000).toISOString();
+    const prepared = wasm.prepareSession({
+      address, chainId: 1, spaceId, domain: 'cli.example', jwk: requested.targetPublicJwk,
+      issuedAt: new Date(now - 1000).toISOString(), expirationTime: delegationExpiresAt,
+      abilities: { kv: { 'vault/secrets/API_KEY': ['tinycloud.kv/get'] }, capabilities: { '': ['tinycloud.capabilities/read'] } },
+      rawAbilities: { [keyResource]: ['tinycloud.encryption/decrypt'] },
+    });
+    const signature = await wallet.signMessage(prepared.siwe);
+    const session = wasm.completeSessionSetup({ ...prepared, signature });
+    const delegation = { ...session, address, chainId: 1, spaceId, ownerDid: owner,
+      verificationMethod: requested.targetDid, siwe: prepared.siwe, signature };
+    const ephemeral = createECDH('prime256v1');
+    ephemeral.generateKeys();
+    const recipient = requested.resultEncryptionPublicJwk;
+    const shared = ephemeral.computeSecret(Buffer.concat([Buffer.from([4]), Buffer.from(recipient.x, 'base64url'), Buffer.from(recipient.y, 'base64url')]));
+    const derived = createHmac('sha256', Buffer.from(requestId)).update(shared).digest();
+    const encryptionKey = createHmac('sha256', derived).update('openkey-device-relay-v1').update(Buffer.from([1])).digest();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', encryptionKey, nonce);
+    cipher.setAAD(Buffer.from(requestId));
+    const result = JSON.stringify({ resultVersion: 1, requestId, requestDigest: opened.header.bodyCid, requesterDid: requested.issuer,
+      ownerDid: owner, targetDid: requested.targetDid, delegationExpiresAt, delegation });
+    const ciphertext = Buffer.concat([cipher.update(result), cipher.final(), cipher.getAuthTag()]).toString('base64url');
+    delivery = { expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      relay: { version: 1, algorithm: 'ECDH-P256-A256GCM', ephemeralPublicJwk: relayPublicJwkOf(ephemeral), nonce: nonce.toString('base64url'), ciphertext } };
+    const collected = await run(...args);
+    expect(collected.code).toBe(0);
+    expect(collected.body.added).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'vault/secrets/API_KEY', actions: ['tinycloud.kv/get'] }),
+      expect.objectContaining({ path: keyResource, actions: ['tinycloud.encryption/decrypt'] }),
+    ]));
+    expect(acknowledged).toBe(true);
+    expect({ probes, starts }).toEqual({ probes: 3, starts: 1 });
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 15_000);

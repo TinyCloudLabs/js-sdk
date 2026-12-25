@@ -907,6 +907,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     }
   }
   const createEntry = async (): Promise<PendingApproval> => {
+    await options.beforeNewApprovalRequest?.();
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };

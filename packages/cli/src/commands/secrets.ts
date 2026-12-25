@@ -2313,48 +2313,51 @@ export async function runSecretsRequest(
         if (options.withAccess && (link.names.length !== 1 || scope !== undefined)) {
           throw new CLIError("INVALID_ARGUMENT", "--with-access requests one unscoped secret.", ExitCode.USAGE_ERROR);
         }
-        const url = new URL(link.url);
-        if (process.env.TC_SECRET_MANAGER_ORIGIN !== undefined) {
-          const origin = new URL(process.env.TC_SECRET_MANAGER_ORIGIN);
-          if (origin.origin !== process.env.TC_SECRET_MANAGER_ORIGIN ||
-            !["http:", "https:"].includes(origin.protocol) || !["localhost", "127.0.0.1"].includes(origin.hostname)) {
-            throw new CLIError("INVALID_ARGUMENT", "TC_SECRET_MANAGER_ORIGIN must be a loopback HTTP(S) origin.", ExitCode.USAGE_ERROR);
-          }
-          url.host = origin.host;
-          url.protocol = origin.protocol;
-        }
-        if (options.withAccess && await secretManagerSupportsAccess(url)) {
+        if (options.withAccess) {
           if (!profile || resolveProfilePosture(profile) !== "owner-openkey" || profile.authSignedOut) {
             throw new CLIError("AUTH_REQUIRED", "Initialize an OpenKey profile with init --key-only to request access.", ExitCode.AUTH_REQUIRED);
           }
           const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, link.names[0]!, {
             space: `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`,
           });
-          url.searchParams.delete("requester");
           return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout: options.timeout ?? "30s" }, cmd, {
             owner: link.owner, requested, open: Boolean(options.open),
+            async beforeCreate(host) {
+              if (!(await secretManagerSupportsAccess(link.url, host))) {
+                throw new CLIError("SECRET_REQUEST_SAVE_ONLY", "Secret Manager does not offer combined access for this node.", ExitCode.USAGE_ERROR);
+              }
+            },
+            async saveOnly() {
+              const message = "Access was not requested. This link saves the secret; request access separately in OpenKey.";
+              outputJson({ url: link.url, names: link.names, owner: link.owner, accessRequested: false, message });
+              if (!shouldOutputJson()) console.error(message);
+              if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+              process.exitCode = ExitCode.USAGE_ERROR;
+            },
             presentUrl(approvalUrl, agent) {
+              const url = new URL(link.url);
               const approval = new URL(approvalUrl);
+              url.searchParams.delete("requester");
               url.hash = new URLSearchParams({ approval: approval.pathname + approval.hash, agent }).toString();
               return url.href;
             },
           });
         }
-        const publicUrl = url.href;
-        outputJson({ url: publicUrl, names: link.names, ...(link.scope === undefined ? {} : { scope: link.scope }), owner: link.owner });
-        if (options.open && !(await tryOpenBrowser(publicUrl))) warnBrowserNotOpened();
+        outputJson({ url: link.url, names: link.names, ...(link.scope === undefined ? {} : { scope: link.scope }), owner: link.owner });
+        if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
       } catch (error) {
         return handleError(error);
       }
 }
 
-async function secretManagerSupportsAccess(url: URL): Promise<boolean> {
+async function secretManagerSupportsAccess(url: string, host: string): Promise<boolean> {
   try {
     const response = await fetch(new URL("/request/access.json", url), {
       redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
     });
     if (response.ok && response.headers.get("content-type")?.startsWith("application/json")) {
-      return (await response.json() as { secretRequestAccess?: unknown })?.secretRequestAccess === 1;
+      const marker = await response.json() as { secretRequestAccess?: unknown; nodeOrigin?: unknown } | null;
+      return marker?.secretRequestAccess === 1 && marker.nodeOrigin === host;
     }
   } catch { /* Older or unreachable Secret Manager: keep the save-only flow. */ }
   return false;
