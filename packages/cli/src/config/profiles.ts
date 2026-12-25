@@ -42,7 +42,7 @@ function isTransientProfileEntryError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EISDIR";
 }
 
-async function secureProfileDirectory(directory: string): Promise<void> {
+async function secureProfileDirectory(directory: string, name: string): Promise<void> {
   const rootFlags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY |
     (process.platform === "linux" ? 0 : fsConstants.O_NOFOLLOW);
   let root;
@@ -59,7 +59,8 @@ async function secureProfileDirectory(directory: string): Promise<void> {
       throw new CLIError("PROFILE_INVALID", "Profile directory is not a real directory.");
     }
     if ((info.mode & 0o777) !== PRIVATE_DIR_MODE) {
-      await root.chmod(PRIVATE_DIR_MODE);
+      // A refused fchmod names no path: name the folder, so the error shows which one it was (TC-3278).
+      await root.chmod(PRIVATE_DIR_MODE).catch((error) => { throw Object.assign(error, { path: namedProfilePath(name) }); });
     }
 
     const pinnedDirectory = process.platform === "linux" ? `/proc/self/fd/${root.fd}` : directory;
@@ -175,7 +176,7 @@ export class ProfileManager {
   static async getProfile(name: string): Promise<ProfileConfig> {
     const profile = await withPinnedProfileDirectory(name, async (directory) => {
       if (!directory) return null;
-      await secureProfileDirectory(directory);
+      await secureProfileDirectory(directory, name);
       return readJson<ProfileConfig>(join(directory, "profile.json"));
     });
     if (!profile) {

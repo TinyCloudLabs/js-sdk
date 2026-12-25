@@ -21,6 +21,18 @@ describe("writeJson", () => {
     expect(await readJson(filePath)).toEqual({ hello: "world" });
   });
 
+  // A small positive limit lets Bun start, but the payload exceeds it and the kernel fails the write with EFBIG.
+  test.skipIf(process.platform === "win32").each(["writeJson", "writeJsonDurable"])("%s names the file when the write itself fails, and leaves nothing behind (TC-3278)", async (write) => {
+    const filePath = join(dir, "profile.json");
+    const script = `import * as storage from ${JSON.stringify(join(import.meta.dir, "storage.js"))};
+      try { await storage.${write}(${JSON.stringify(filePath)}, { a: "x".repeat(16_384) }); }
+      catch (error) { console.log(JSON.stringify([error.code, error.syscall, error.path])); }`;
+    const run = Bun.spawnSync(["sh", "-c", `trap '' XFSZ; ulimit -f 1; exec "$0" -e "$1"`, process.execPath, script]);
+    expect(run.exitCode).toBe(0);
+    expect(JSON.parse(run.stdout.toString())).toEqual(["EFBIG", "write", filePath]);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
   test("leaves no temp files behind on success", async () => {
     const filePath = join(dir, "profile.json");
     await writeJson(filePath, { a: 1 });
