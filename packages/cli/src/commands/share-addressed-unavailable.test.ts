@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createShareAuthorityAdapters } from "../share/adapters.js";
@@ -56,6 +56,24 @@ async function withSource<T>(body: (source: string) => Promise<T>): Promise<T> {
     return await body(source);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test.each(["SKILL.md", "REFERENCE.md"])("%s publish examples use recipients the CLI accepts", async (file) => {
+  const guide = await readFile(new URL(`../../skills/tinycloud-cli/${file}`, import.meta.url), "utf8");
+  const commands = guide.replace(/\\\r?\n/g, "");
+  const targets = new Set(
+    Array.from(commands.matchAll(/^(?:cat .+ \| )?tinycloud .*\bshare publish .* --to (\S+)/gm), (match) => match[1]),
+  );
+  expect(targets.size, `${file} has no share publish example with --to`).toBeGreaterThan(0);
+
+  for (const target of targets) {
+    const counts = realServices();
+    await withSource(async (source) => {
+      const result = await runPublish([source, "--to", target]);
+      expect({ target, accepted: counts.profileLookups > 0, code: result.error.code })
+        .toMatchObject({ target, accepted: true });
+    });
+  }
+});
 
 describe("domain and DID addressed publication release refusal, through the registered command on the real services", () => {
   test.each(TARGETS)("refuses %s target %s with UNAVAILABLE (exit 4) before any request or profile access", async (kind, target) => {

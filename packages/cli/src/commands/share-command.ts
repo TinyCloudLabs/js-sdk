@@ -8,12 +8,12 @@ export function registerShareCommand(program: Command): void {
   share.command("publish <files...>")
     .description("Publish one or more bounded files as a Share, or a folder with an index.html as one self-contained page (anyone links only)")
     .option("--name <filename>", "Filename for stdin input, or the published .html name of a folder")
-    .option("--to <target>", "Share target: anyone, a did:, an email, domain:<name>, or x:<account id|@handle>", "anyone")
+    .option("--to <target>", "Share target: anyone (alias: bearer), or an exact email address (with or without email:)", "anyone")
     .option("--credential-descriptor <path>", "Email credential flow descriptor JSON")
     .option("--issuer-did <did>", "Trusted email credential issuer DID")
     .option("--issuer-kid <kid>", "Trusted email credential issuer key ID")
-    .option("--notify", "Email an exact-email recipient, or a domain mailbox on node 1.17.3+")
-    .option("--notify-to <address>", "Mailbox to invite for --to domain:<name> --notify (node 1.17.3+)")
+    .option("--notify", "Email the addressed recipient (exact email only)")
+    .addOption(new Option("--notify-to <address>").hideHelp())
     .option("--expires <duration>", "Share lifetime (default 7d)")
     .option("--renew <duration>", "Opt in to renewal: for this long after publishing (at most 30d), `share renew <id>` issues a fresh link (anyone links only; off by default)")
     .option("--max-bytes <bytes>", "Bound input bytes")
@@ -78,7 +78,7 @@ export function registerShareCommand(program: Command): void {
       (await import("./share.js")).runShareShow(id, options, command));
 
   share.command("notify <id>")
-    .description("Retry idempotent delivery within 5 minutes of publication; after that publish a new share")
+    .description("Retry delivery before share expiry or 5 minutes after publication, whichever comes first")
     .requiredOption("--to <address>", "Recipient email")
     .option("--json", "Print versioned JSON")
     .action(async (id: string, options, command: Command) =>
