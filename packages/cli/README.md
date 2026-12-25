@@ -283,7 +283,7 @@ When the owner answered a decision somewhere other than the Feed, `feed answered
 for when they gave it): it stops asking, and History shows it as Answered, saying that the agent reported it. This is
 never an owner response. An answer the owner already gave in the Feed stands: nothing is written, and the output has it
 as `answeredInFeed`. The same command again writes nothing (`alreadyAnswered`), and a different answer is refused. It
-works only on the agent's own open, untyped `decision` cards.
+works only on the agent's own open, untyped `decision` cards without a `payload.page`.
 
 Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
 With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).

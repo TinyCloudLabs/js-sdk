@@ -111,13 +111,14 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
     .requiredOption("--card <cardId>", "ID of the decision the owner answered")
     .option("--choice <choiceId>", "ID of the choice the owner picked")
     .option("--text <words>", "The owner's own words, when they didn't pick a choice")
-    .requiredOption("--where <place>", "Where the owner answered, such as \"Agent Civ\"")
+    .requiredOption("--where <place>", "Name of the place the owner answered, such as \"Agent Civ\" (at most 40 letters, numbers and spaces)")
     .option("--at <time>", "When they answered, in UTC, such as 2026-11-03T09:00:00Z (default: now)")
     .addHelpText("after", `
 Give either --choice or --text. answered publishes a new revision of the card that no longer asks, and Home shows it in History as
 Answered, saying that you reported it. It is your report, never an owner response. An answer the owner already gave in the Feed
 stands: nothing is written, and the output has it as answeredInFeed. Running the same command again writes nothing
-(alreadyAnswered); a different answer is refused. To take back a question nobody answered, use feed withdraw.
+(alreadyAnswered); a different answer is refused, and so is a typed card or one with a page of questions (payload.page). To take
+back a question nobody answered, use feed withdraw.
 `)
     .action(async (options, command) => (await import("./feed.js")).runFeedAnswered(options, command));
 

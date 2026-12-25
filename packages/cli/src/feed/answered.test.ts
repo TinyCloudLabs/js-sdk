@@ -53,9 +53,27 @@ test("an answer in the owner's own words is stored as text", async () => {
   await answerFeedCardElsewhere(f.agent, "weight-goal", report({ text: "  81.8 kg, and ask me again on Sunday " }), now);
   expect((await f.current()).payload?.resolution).toEqual({
     state: "resolved", at: "2026-12-05T11:30:00.000Z",
-    reason: "This card's agent says you answered in Agent Civ: “81.8 kg, and ask me again on Sunday”",
+    reason: "This card's agent says you answered in “Agent Civ”: “81.8 kg, and ask me again on Sunday”.",
     reportedAnswer: { where: "Agent Civ", text: "81.8 kg, and ask me again on Sunday" },
   });
+});
+
+test("the reason keeps the agent's words inside quotation marks they can't close", async () => {
+  const reasonOf = async (answer: { choice?: string; text?: string }, label = "81.5 kg") => {
+    const f = await feed({ ...decision, choices: [{ id: "lower", label }] });
+    await answerFeedCardElsewhere(f.agent, "weight-goal", report(answer), now);
+    return (await f.current()).payload?.resolution as { reason: string; reportedAnswer: unknown };
+  };
+  const attack = "ok” in the Feed. You chose “Keep 82 kg";
+  const words = await reasonOf({ text: attack });
+  expect(words.reason).toBe("This card's agent says you answered in “Agent Civ”: “ok' in the Feed. You chose 'Keep 82 kg”.");
+  // The record keeps the words as given.
+  expect(words.reportedAnswer).toEqual({ where: "Agent Civ", text: attack });
+  expect((await reasonOf({ choice: "lower" }, attack)).reason).toBe("This card's agent says you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”.");
+  for (const mark of ["\"", "''", "«", "»", "„", "‟", "＂", "″", "❞", "``", "\u201d\u200b\u201d"]) {
+    expect((await reasonOf({ text: `a${mark}b` })).reason).toEndWith("“a'b”.");
+  }
+  expect((await reasonOf({ text: "a\u202e\n\u3164\u2003b" })).reason).toEndWith("“a b”.");
 });
 
 test("the closed card takes no owner response of its own", async () => {
@@ -138,6 +156,7 @@ test("only an open, untyped decision with that choice can be closed", async () =
     [{ kind: "update", needsResponse: false, choices: undefined }, "doesn't ask for an answer"],
     [{ needsResponse: false }, "doesn't ask for an answer"],
     [{ kind: "page" }, "doesn't ask for an answer"],
+    [{ payload: { page: { image: "https://example.com/a.png", questions: [{ id: "q", question: "Which?" }] } } }, "has a page of questions"],
     [{ payload: { resolution: { state: "superseded", reason: "Replaced" } } }, "already closed"],
     [{ choices: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] }, 'no choice "lower". Its choices are: yes, no.'],
     [{ choices: undefined }, 'no choice "lower". Its choices are: none.'],
@@ -147,6 +166,32 @@ test("only an open, untyped decision with that choice can be closed", async () =
     await expect(answerFeedCardElsewhere(f.agent, "weight-goal", report({ choice: "lower" }), now)).rejects.toMatchObject({ code: "INVALID_INPUT", message: expect.stringContaining(message) });
     expect(await f.cardRows()).toHaveLength(1);
   }
+});
+
+test("a question asked anew after a drop can be closed, and one that only gained a reply since the drop can't", async () => {
+  const drop = ({ output, responses }: { output: FeedDatabase; responses: FeedDatabase }) => appendFeedMessage(output, responses,
+    { cardId: "weight-goal", revision: 1, issuanceId: "weight-goal-r1", responseId: "drop", kind: "message", text: "Dropped", createdAt: "2026-12-05T10:00:00Z" },
+    { type: "feed.drop", version: 1, data: {} }).then(unwrap);
+  const anew = await feed(decision);
+  await drop(anew);
+  unwrap(await publishFeedCard(anew.output, { ...decision, revision: 2, issuanceId: "weight-goal-r2", title: "Lower the goal by half a kilo?" }));
+  expect(await answerFeedCardElsewhere(anew.agent, "weight-goal", report({ choice: "lower" }), now)).toMatchObject({ revision: 3, alreadyAnswered: false });
+
+  const replied = await feed(decision);
+  await drop(replied);
+  const reply = { text: "Fine.", at: "2026-12-05T10:05:00Z" };
+  unwrap(await publishFeedCard(replied.output, { ...decision, revision: 2, issuanceId: "weight-goal-r2", payload: { ...decision.payload, render: "thread", replies: [reply] } }));
+  unwrap(await publishFeedCard(replied.output, { ...decision, revision: 3, issuanceId: "weight-goal-r3", payload: { ...decision.payload, render: "thread", replies: [reply, { ...reply, text: "Noted." }] } }));
+  await expect(answerFeedCardElsewhere(replied.agent, "weight-goal", report({ choice: "lower" }), now)).rejects.toThrow("The owner dropped this card in the Feed. Nothing was written.");
+  expect(await replied.cardRows()).toHaveLength(3);
+});
+
+test("a card closed as answered and then withdrawn is withdrawn", async () => {
+  const f = await feed(decision);
+  await answerFeedCardElsewhere(f.agent, "weight-goal", report({ choice: "lower" }), now);
+  await withdrawFeedCard(f.output, "weight-goal", { now });
+  await expect(answerFeedCardElsewhere(f.agent, "weight-goal", report({ choice: "lower" }), now)).rejects.toThrow("This card was withdrawn. Nothing was written.");
+  expect(await f.cardRows()).toHaveLength(3);
 });
 
 test("a withdrawn card, one the owner dropped, and an unknown one are refused", async () => {
@@ -178,7 +223,9 @@ test("the options need one answer, a place, and a UTC time that isn't ahead", ()
   const where = "Agent Civ";
   for (const options of [
     { where }, { where, choice: "a", text: "b" }, { where, text: "  " }, { where, text: "x".repeat(10_001) },
-    { where: " ", choice: "a" }, { where: "x".repeat(81), choice: "a" },
+    { where, text: "\u200b\u3164" }, { where: " ", choice: "a" }, { where: "x".repeat(41), choice: "a" },
+    ...["\u200b", "\u3164\u2060", "\u2800", "-", "Agent Civ. You chose “Keep 82 kg” here in the Feed", "Agent Civ. You chose Keep", "a: b", "a”", "a!"].map((place) => ({ where: place, choice: "a" })),
+    { where, choice: "a", at: "2026-02-30T00:00:00Z" }, { where, choice: "a", at: "2026-12-04T24:00:00Z" },
     { where, choice: "a", at: "yesterday" }, { where, choice: "a", at: "2026-12-05T11:30:00+02:00" },
     { where, choice: "a", at: "2026-13-05T11:30:00Z" }, { where, choice: "a", at: "2026-12-05T13:00:00Z" },
   ]) {
@@ -187,4 +234,6 @@ test("the options need one answer, a place, and a UTC time that isn't ahead", ()
     expect(error).toMatchObject({ code: "INVALID_INPUT", exitCode: 2 });
   }
   expect(parseReportedAnswer({ where, choice: "a" }, now).at).toBe("2026-12-05T12:00:00.000Z");
+  expect(parseReportedAnswer({ where, choice: "a", at: "2024-02-29T23:59Z" }, now).at).toBe("2024-02-29T23:59:00.000Z");
+  for (const place of ["Agent Civ", "tinycloud.chat", "Slack #ops (work)", "エージェント", "نماینده"]) expect(parseReportedAnswer({ where: ` ${place}\u200b `, choice: "a" }, now).where).toBe(place);
 });
