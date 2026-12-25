@@ -15,7 +15,8 @@
     "@tinycloud/share-sdk",
     "@tinycloud/web-sdk-wasm",
     "@tinycloud/node-sdk-wasm",
-    "@tinycloud/mcp"
+    "@tinycloud/mcp",
+    "@tinycloud/vfs"
   ],
   "baselines": {
     "@tinycloud/sdk-services": "3.37.0",
@@ -31,7 +32,8 @@
     "@tinycloud/share-sdk": "1.9.0",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/mcp": "0.21.0"
+    "@tinycloud/mcp": "0.21.0",
+    "@tinycloud/vfs": "0.2.21"
   },
   "expect": {}
 }
