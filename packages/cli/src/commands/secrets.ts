@@ -60,11 +60,13 @@ import { abortableSleep, DEFAULT_WAIT_TIMEOUT, parseWaitTimeout, runSecretsWait 
 import { isBotHistoryScope, secretKeyPathForVaultPath, secretKeyResource, secretKeyResourceForVaultPath, isOverlongStoredScope, unreadableSecretNote } from "../lib/secret-keys.js";
 import { canonicalNetworkUrn } from "../lib/owner-did.js";
 import { migrateSecrets } from "@tinycloud/sdk-services/secrets/migrate";
+import { secretReadPermissions } from "@tinycloud/sdk-services";
 import { keyApprovalsLine, MOVE_APPROVAL_LEAD_BYTES, planKeyApprovals, type KeyApprovalPlan } from "../lib/key-approval-batches.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
 import {
   ensureDelegationAuthority,
   refreshOpenKeySession,
+  runAuthRequest,
   type OpenKeyAcquisition,
 } from "./auth.js";
 
@@ -2305,11 +2307,57 @@ export async function runSecretsRequest(
         } catch (error) {
           throw secretRequestUsageError(error);
         }
-        outputJson({ url: link.url, names: link.names, ...(link.scope === undefined ? {} : { scope: link.scope }), owner: link.owner });
-        if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+        if (options.timeout !== undefined && !options.withAccess) {
+          throw new CLIError("INVALID_ARGUMENT", "--timeout requires --with-access.", ExitCode.USAGE_ERROR);
+        }
+        if (options.withAccess && (link.names.length !== 1 || scope !== undefined)) {
+          throw new CLIError("INVALID_ARGUMENT", "--with-access requests one unscoped secret.", ExitCode.USAGE_ERROR);
+        }
+        const url = new URL(link.url);
+        if (process.env.TC_SECRET_MANAGER_ORIGIN !== undefined) {
+          const origin = new URL(process.env.TC_SECRET_MANAGER_ORIGIN);
+          if (origin.origin !== process.env.TC_SECRET_MANAGER_ORIGIN ||
+            !["http:", "https:"].includes(origin.protocol) || !["localhost", "127.0.0.1"].includes(origin.hostname)) {
+            throw new CLIError("INVALID_ARGUMENT", "TC_SECRET_MANAGER_ORIGIN must be a loopback HTTP(S) origin.", ExitCode.USAGE_ERROR);
+          }
+          url.host = origin.host;
+          url.protocol = origin.protocol;
+        }
+        if (options.withAccess && await secretManagerSupportsAccess(url)) {
+          if (!profile || resolveProfilePosture(profile) !== "owner-openkey" || profile.authSignedOut) {
+            throw new CLIError("AUTH_REQUIRED", "Initialize an OpenKey profile with init --key-only to request access.", ExitCode.AUTH_REQUIRED);
+          }
+          const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, link.names[0]!, {
+            space: `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`,
+          });
+          url.searchParams.delete("requester");
+          return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout: options.timeout ?? "30s" }, cmd, {
+            owner: link.owner, requested, open: Boolean(options.open),
+            presentUrl(approvalUrl, agent) {
+              const approval = new URL(approvalUrl);
+              url.hash = new URLSearchParams({ approval: approval.pathname + approval.hash, agent }).toString();
+              return url.href;
+            },
+          });
+        }
+        const publicUrl = url.href;
+        outputJson({ url: publicUrl, names: link.names, ...(link.scope === undefined ? {} : { scope: link.scope }), owner: link.owner });
+        if (options.open && !(await tryOpenBrowser(publicUrl))) warnBrowserNotOpened();
       } catch (error) {
         return handleError(error);
       }
+}
+
+async function secretManagerSupportsAccess(url: URL): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/request/access.json", url), {
+      redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
+    });
+    if (response.ok && response.headers.get("content-type")?.startsWith("application/json")) {
+      return (await response.json() as { secretRequestAccess?: unknown })?.secretRequestAccess === 1;
+    }
+  } catch { /* Older or unreachable Secret Manager: keep the save-only flow. */ }
+  return false;
 }
 
 export async function runSecretsManage(

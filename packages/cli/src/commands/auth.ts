@@ -35,6 +35,7 @@ import {
   withSpinner,
 } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
+import { tryOpenBrowser, warnBrowserNotOpened } from "../lib/browser.js";
 import { recordRegistryFallbackWarning } from "../output/warnings.js";
 import { cliRegistryVerdictCache } from "../lib/registry-verdict-cache.js";
 import { safeInline } from "../output/safe-text.js";
@@ -962,7 +963,14 @@ export async function runAuthStatus(_options: Record<string, any>, cmd: Command)
       }
 }
 
-export async function runAuthRequest(options: Record<string, any>, cmd: Command): Promise<void> {
+export async function runAuthRequest(options: Record<string, any>, cmd: Command, secret?: {
+  owner: string;
+  requested: PermissionEntry[];
+  presentUrl(approvalUrl: string, agent: string): string;
+  open: boolean;
+}): Promise<void> {
+      let present: ((url: string) => string) | undefined;
+      let createdUrl: string | undefined;
       try {
         const renew = readRenewOption(options, cmd);
         noteUnneededYes(options.yes);
@@ -998,9 +1006,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         }
         const preset = resolveAppsAgentRequest(options);
         const resolutionOptions = { allowLogicalSpaces: true };
-        const requested = preset === undefined
+        const requested = secret?.requested ?? (preset === undefined
           ? await collectRequestedPermissions(options, ctx.profile, resolutionOptions)
-          : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
+          : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions));
         if (preset === undefined && options.manifest && !options.secretsOnly) {
           const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
           if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
@@ -1076,10 +1084,15 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in. With
           // --renew, --paste is the signed approval request (collected by code), which keeps the --expiry ceiling.
           const grantLinkOptsIn = options.paste === true && preset === undefined && renewalLeaseSeconds === undefined;
+          const expectedOwner = secret?.owner ?? pinnedOwner(profile);
+          if (secret) {
+            const agent = keyToDID(key).split("#", 1)[0]!;
+            present = (url) => secret.presentUrl(url, agent);
+          }
           const proof: PortableGrantProof = {
             key,
             sessionDid: profile.sessionDid ?? profile.did,
-            expectedOwner: pinnedOwner(profile),
+            expectedOwner,
             ownerProfile: ownerProfileFor(ctx.profile, profile),
             expiry: expiryCap,
             // Only a plain paste link for a custom grant opts in; the device and approval-request paths, and the agent
@@ -1116,7 +1129,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
               } else {
                 delegationData = await startAuthFlow(profile.did, {
                   profileName: ctx.profile,
-                  expectedOwner: pinnedOwner(profile),
+                  expectedOwner,
+                  ...(present && { onApprovalRequest: ({ approvalUrl }) => { createdUrl = present!(approvalUrl); } }),
                   jwk: key,
                   host: ctx.host,
                   permissions: request,
@@ -1224,6 +1238,18 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           expiry,
         });
       } catch (error) {
+        if (secret && present && error instanceof CLIError) {
+          const { approvalPendingOf } = await import("../output/errors.js");
+          const pending = approvalPendingOf(error);
+          if (pending) {
+            const approvalUrl = createdUrl ?? present(pending.approvalUrl);
+            if (secret.open && createdUrl && !(await tryOpenBrowser(approvalUrl))) warnBrowserNotOpened();
+            return handleError(new CLIError(error.code, error.message, error.exitCode, {
+              ...error.metadata,
+              pending: { ...pending, approvalUrl },
+            }));
+          }
+        }
         return handleError(error);
       }
 }

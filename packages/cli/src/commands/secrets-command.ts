@@ -127,7 +127,9 @@ export function registerSecretsCommand(
   // tc secrets request <names...>
   secrets
     .command("request <name...>")
-    .description("Print a Secret Manager link asking the owner to add secrets (offline)")
+    .description("Ask the owner to add secrets; use --with-access to request read access as well")
+    .option("--with-access", "Request read access to one new, unscoped secret on the same link when Secret Manager supports it")
+    .option("--timeout <duration>", "With --with-access: resume the same approval for up to Ns or Nm (default: 30s)")
     .option("--scope <scope>", "Logical secret scope")
     .option("--app <id>", "Derive the scope from an app id (instead of --scope)")
     .option("--owner <did>", "Owner did:pkh when the profile does not record one")
