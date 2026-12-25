@@ -1079,6 +1079,44 @@ test.each([
 });
 
 
+// TC-2563: a page that reloads before its wallet reconnects has the signed session, not a signer.
+test("a restore with no wallet attached is signed in until sign-out", async () => {
+  const { persisted, address } = await persistedRealSession("https://restore-no-wallet.test");
+  const entries = new Map<string, string>();
+  const backend = {
+    get length() { return entries.size; },
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => { entries.set(key, value); },
+    removeItem: (key: string) => { entries.delete(key); },
+    clear: () => entries.clear(),
+  } satisfies Storage;
+  const storage = new BrowserSessionStorage({ storage: backend });
+  await storage.save(address, persisted);
+  const web = new TinyCloudWeb({ sessionStorage: storage, tinycloudRegistryUrl: TEST_REGISTRY_URL });
+  (web as any).wasmBindings = Object.assign(new NodeWasmBindings(), { ensureInitialized: async () => undefined });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => String(input).startsWith(`${TEST_REGISTRY_URL}/`)
+    ? registryNoEntryResponse()
+    : Response.json({ protocol: 1, version: "1.0.0", features: [] })) as typeof fetch;
+  try {
+    expect(web.session()).toBeUndefined();
+    const restored = await web.restoreSession();
+    expect(restored.status).toBe("restored");
+    expect(web.isWalletConnected).toBe(false);
+    expect(web.session()).toMatchObject(restored.session!);
+    expect(web.chainId()).toBe(persisted.chainId);
+    // Being signed in adds no authority: work that needs the owner's signer is still refused.
+    await expect(web.ensureOwnedSpaceHosted("credentials")).rejects.toThrow("Not signed in");
+
+    await web.signOut();
+    expect(web.session()).toBeUndefined();
+    expect(web.chainId()).toBeUndefined();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("signOut() clears an explicit pending restore address even without activeAddress()", async () => {
   const { node, persisted, address } = await persistedRealSession("https://restore-race.test");
   let stored: typeof persisted | null = persisted;
@@ -1638,6 +1676,7 @@ describe("panel reset when the principal changes over a live session", () => {
       get spaceId() {
         return this.session && `tinycloud:pkh:eip155:${this.session.chainId}:${this.session.address}:default`;
       },
+      get restorableSession() { return this.session; },
       accountSpaceId: `tinycloud:pkh:eip155:${next.chainId}:${next.address}:account`,
       hasRuntimePermissions: mock(() => !opts.stale),
       signIn: mock(async () => {

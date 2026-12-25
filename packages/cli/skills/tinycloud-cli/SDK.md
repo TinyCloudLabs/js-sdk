@@ -1,5 +1,7 @@
 # Programmatic Usage — @tinycloud/node-sdk
 
+KV and sharing calls return a `Result`: `{ ok: true, data }` or `{ ok: false, error }`. Check `ok` before reading `data`.
+
 ## Setup
 
 ```typescript
@@ -16,8 +18,8 @@ await tc.signIn();
 const written = await tc.kv.put("key", "value");
 const etag = written.ok ? written.data.headers.etag : undefined;
 
-const entry = await tc.kv.get("key");     // { data, headers: { etag, ... } }
-const keys = await tc.kv.list();          // { keys, truncated?, nextCursor? }
+const entry = await tc.kv.get("key");     // entry.data: { data, headers: { etag, ... } }
+const keys = await tc.kv.list();          // keys.data: { keys, truncated?, nextCursor? }
 // Names starting with a partial segment: list() only matches whole segments
 // (node >= 1.19.0), so this standalone helper lists the folder and filters
 // client-side. Reads the whole folder: use for type-ahead over small folders.
@@ -108,12 +110,16 @@ const share = await tc.sharing.generate({
   actions: ["tinycloud.kv/get"],
   expiry: new Date(Date.now() + 7 * 86400000),
 });
-// share.shareData — portable token
-// share.token — revocation handle
+if (!share.ok) throw new Error(share.error.message);
+// share.data.url — the bare `tc1:` token, or `${baseUrl}/share/tc1:...` when you pass `baseUrl`; anyone holding it can read, so keep it out of logs
+// share.data.delegation.cid — revocation handle
 
-await tc.sharing.receive(shareData);
-await tc.sharing.list();
-await tc.sharing.revoke(token);
+const received = await tc.sharing.receive(share.data.url);
+if (!received.ok) throw new Error(received.error.message);
+const shared = await received.data.kv.get("");   // "" is the shared key itself; "x" reads kv/key/x
+const value = shared.ok ? shared.data.data : undefined;
+
+await tc.revokeDelegation(share.data.delegation.cid);
 ```
 
 ## Delegations

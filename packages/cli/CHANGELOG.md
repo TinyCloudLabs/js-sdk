@@ -1,5 +1,34 @@
 # @tinycloud/cli
 
+## 1.29.10
+
+### Patch Changes
+
+- 55e4bd4: When the TinyCloud CLI can't use its folder, it now stops with a short error that names the folder and says why and what to do next, instead of a raw message such as `EACCES: permission denied, mkdir`. This covers a folder that is read-only or belongs to another user, a read-only or full disk, a missing home folder, and a file where the folder should be. A folder is named only when the error shows it is the one that failed; any other error, such as one file that can't be read or a full disk under your own output file, is printed as before.
+
+  Details: TC-3278
+
+- Updated dependencies [55e4bd4]
+  - @tinycloud/operations@0.17.1
+
+## 1.29.9
+
+### Patch Changes
+
+- c8a7b6d: `tinycloud feed watch` and `tinycloud watch` work for agents set up with `feed connect` and `auth import`. The node refused them with 403 "requested hook scope is not authorized", although their grant allows the watch, because the CLI sent the owner's address in lowercase and the node compares it exactly. Existing grants work as they are; no agent has to be connected again.
+
+  The watchers send the owner's Ethereum address in EIP-55 format, whether it comes from `--space` or the saved session. `feed connect` also prints space IDs with the address in that format.
+
+  Details: TC-4874
+
+## 1.29.8
+
+### Patch Changes
+
+- 7c9631c: The `tinycloud-cli` skill's SDK examples for KV and sharing check `ok`, read from `data`, open a share, and revoke it by its delegation CID.
+
+  Details: TC-2568
+
 ## 1.29.7
 
 ### Patch Changes
