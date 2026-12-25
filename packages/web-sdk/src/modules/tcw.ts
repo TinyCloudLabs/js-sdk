@@ -156,6 +156,7 @@ import type { NotificationConfig } from "../notifications/types";
 import type { PortableDelegation, DelegatedAccess, SpaceHosting } from "@tinycloud/node-sdk/core";
 import { CredentialsService } from "../credentials";
 import { ShareReceiverService, type ShareReceiverServiceOptions } from "../share";
+import { markWithoutWallet } from "../wallet-session";
 
 declare global {
   interface Window {
@@ -643,7 +644,7 @@ export class TinyCloudWeb {
     this.uiClient = registerUiClient({
       ui: config.ui,
       source: {
-        signedIn: () => this.session() !== undefined,
+        signedIn: () => this._node?.session !== undefined,
         waitForAccountRegistrySync: () => this._node?.waitForAccountRegistrySync() ?? Promise.resolve(),
         storage: { status: () => this.storage.status() },
         storageEpisode: this.uiStorageEpisode,
@@ -2308,11 +2309,11 @@ export class TinyCloudWeb {
     if (fenceError !== undefined) throw fenceError;
   }
 
+  /** The active session, including one that `restoreSession()` brought back with no wallet attached. */
   session = (): ClientSession | undefined => {
-    if (!this._node) return undefined;
-    const s = this._node.session;
+    const s = this._node?.restorableSession;
     if (!s) return undefined;
-    return {
+    const session: ClientSession = {
       address: s.address,
       walletAddress: s.address,
       chainId: s.chainId,
@@ -2320,10 +2321,11 @@ export class TinyCloudWeb {
       siwe: s.siwe,
       signature: s.signature,
     };
+    return this._node?.session === undefined ? markWithoutWallet(session) : session;
   };
 
   address = (): string | undefined => this._node?.address;
-  chainId = (): number | undefined => this._node?.session?.chainId;
+  chainId = (): number | undefined => this._node?.restorableSession?.chainId;
 
   /**
    * Returns whether the session or an unexpired runtime grant covers all entries. Never prompts. With
@@ -2404,7 +2406,7 @@ export class TinyCloudWeb {
     readonly cid: string;
     readonly host: string;
   }): Promise<ValidatedRuntimeDelegation> {
-    const session = this.session();
+    const session = this._node?.session;
     if (session === undefined) throw new Error("Not signed in. Call signIn() first.");
     return this.withOpenKeySpaceRegistration(() =>
       activateCompactRuntimeDelegationOnNode(this.node, {
@@ -2862,7 +2864,7 @@ export class TinyCloudWeb {
   /** True when the panel may ask for a permission: a manifest, a page signer and a live session exist. */
   private canRequestPanelPermissions(): boolean {
     const manifest = Array.isArray(this._manifest) ? this._manifest[0] : this._manifest;
-    return manifest !== undefined && this._node !== undefined && !this._node.isSessionOnly && this.session() !== undefined;
+    return manifest !== undefined && this._node !== undefined && !this._node.isSessionOnly && this._node.session !== undefined;
   }
 
   /**
