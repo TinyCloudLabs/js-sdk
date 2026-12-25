@@ -39,6 +39,17 @@ Current line: `1.x` (latest stable: `1.7.7` for `web-sdk-wasm`, `1.7.8` for `nod
 
 If your change is TS-only, do not include the WASM packages in your changeset.
 
+### One WASM artifact for web-sdk and replica
+
+`@tinycloud/web-sdk` and `@tinycloud/replica` both inline the WASM of `@tinycloud/web-sdk-wasm`, and apps that use both rely on the bytes being identical. Two builds of the same Rust source need not be byte-identical: proc macros in the dependency tree generate code from unordered hash collections, so functions change places. Releases therefore inline one artifact (`.github/scripts/shared-wasm.mjs`):
+
+- When the workspace's `web-sdk-wasm` version is on npm, the release build takes that published `dist`, checked against npm's sha512 integrity, instead of its own rebuild. A new `web-sdk-wasm` version is built once and inlined in both.
+- A WASM source change (`Cargo.toml`, `Cargo.lock`, the Rust sources, the web bindings) needs a changeset for `@tinycloud/web-sdk-wasm`. Pull request CI and the release both refuse the change without one.
+- A changeset for `@tinycloud/web-sdk-wasm` needs one for `@tinycloud/replica`, which pins it only in `devDependencies` and would not be released with it. `web-sdk` follows on its own.
+- Before the version commit is pushed, the release compares the WASM inlined in `web-sdk`, `replica` and `web-sdk-wasm` as npm will have them afterwards: this build for a new version, npm's tarball otherwise. It stops when they differ and names the package that needs a changeset.
+
+A Rust toolchain update alone reaches the packages with the next `web-sdk-wasm` version.
+
 ## Why the version lines diverged
 
 The TS SDK had a `1.x` → `2.x` major release (`866981c`, "v1.0.0") that was then followed by `2.x` restructuring. The WASM bindings were not affected by those TS-level API changes and stayed on `1.x`. There has been no WASM API break that would warrant a `2.x` bump. This is expected and will continue — the version numbers are not intended to match across families.
@@ -58,7 +69,7 @@ The `Release` job:
 1. Counts pending changesets that name an in-scope package (a changeset naming both kinds is split at release time; the held part is written back unchanged).
 2. Requires a maintainer sign-off for any pending `major` changeset (`check-major-release-signoff.mjs release`) and refuses to start while an earlier release is unfinished.
 3. Runs `scoped-version.mjs version`: `changeset version`, then every out-of-scope package is put back (a dependent bump is not a release), and the result is refused unless each in-scope bump is a stable same-major increase, matches the locked inventory (`expect`, when set), no in-scope package requires a prerelease of a package outside the scope, and no planned version already exists on npm. Before versioning, each package's `baselines` entry in the scope file must equal its manifest and be the newest stable version npm has; stables published from another commit since (the Courier route, a later SDK patch) are re-baselined first. A successful run rewrites `baselines` to what it released and clears `expect`.
-4. Installs (Bun does not rewrite the workspace dependency specs in `bun.lock` after a version bump, so `sync-bun-lock-workspace-specs.mjs` makes them the manifests'), builds, checks the CLI's node release pin and the internal dependency pins, and commits `chore: release stable packages [skip ci]`. When the release publishes the CLI, `check-cli-shrinkwrap-tree.mjs` first checks, before anything is pushed, what the CLI's prepack shrinkwrap needs: `bun.lock`'s workspace specs equal the manifests', and every `@tinycloud` package of the CLI's tree already on npm requires the workspace versions of the others (it has to be released with its pins updated otherwise).
+4. Installs (Bun does not rewrite the workspace dependency specs in `bun.lock` after a version bump, so `sync-bun-lock-workspace-specs.mjs` makes them the manifests'), builds (with the published `web-sdk-wasm` when its version is on npm, see above), checks the CLI's node release pin and the internal dependency pins, and commits `chore: release stable packages [skip ci]`. When the release publishes the CLI, `check-cli-shrinkwrap-tree.mjs` first checks, before anything is pushed, what the CLI's prepack shrinkwrap needs: `bun.lock`'s workspace specs equal the manifests', and every `@tinycloud` package of the CLI's tree already on npm requires the workspace versions of the others (it has to be released with its pins updated otherwise). `shared-wasm.mjs check` compares the inlined WASM.
 5. Checks npm (provenance and earlier accepted-but-not-visible versions) for the packages that commit versioned, pushes the commit to `master` with the release deploy key, then publishes in dependency order, waiting for npm to serve each layer.
 6. Confirms npm has every released version; `GitHub Releases` creates one GitHub Release per published package version.
 
@@ -91,12 +102,12 @@ To release a held package, a maintainer adds it to `packages` in `.github/releas
 **When adding a changeset via `bun changeset add`:**
 
 - If your change only touches TypeScript (most PRs): select only the TS packages that are affected. Do **not** select `@tinycloud/web-sdk-wasm` or `@tinycloud/node-sdk-wasm`.
-- If your change touches Rust code under `packages/sdk-rs/`: include the WASM packages. Consider whether a TS-level bump is also needed (it usually is, because consumer packages pin the WASM version).
+- If your change touches Rust code under `packages/sdk-rs/`: include the WASM packages and `@tinycloud/replica`, which inlines the web WASM. Consider whether a TS-level bump is also needed (it usually is, because consumer packages pin the WASM version).
 - Never select the WASM packages "to be safe" — they have an independent changelog and you will create a noisy, misleading release entry.
 
 **When bumping the `tinycloud-node` dependency rev in `packages/sdk-rs/Cargo.toml`:**
 
-- This is a WASM-affecting change. Add a changeset that bumps `@tinycloud/web-sdk-wasm` and `@tinycloud/node-sdk-wasm`.
+- This is a WASM-affecting change. Add a changeset that bumps `@tinycloud/web-sdk-wasm`, `@tinycloud/node-sdk-wasm` and `@tinycloud/replica`.
 - The TS packages that consume the WASM output (web-sdk, node-sdk) need to be updated to pin the new WASM version, which means they also need a changeset entry.
 
 **When in doubt:** look at the WASM packages' CHANGELOG.md files (`packages/sdk-rs/packages/web/CHANGELOG.md`, `packages/sdk-rs/packages/node/CHANGELOG.md`). Every past bump has a concrete Rust/WASM reason. If your change doesn't fit that pattern, don't bump them.
