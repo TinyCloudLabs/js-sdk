@@ -621,8 +621,18 @@ async function replaceJson(filePath: string, value: unknown, durable: boolean): 
     await rename(temporaryPath, filePath);
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => undefined);
-    throw error;
+    throw atPath(error, filePath);
   }
+}
+
+/**
+ * The error with the path it is about. A failed write or fchmod names none, and one through a pinned directory names a
+ * `/proc/self/fd` path, so a caller could not tell which folder failed (TC-3278).
+ */
+function atPath(error: unknown, path: string): unknown {
+  if (!(error instanceof Error)) return error;
+  const named = "path" in error && typeof error.path === "string" && !error.path.startsWith("/proc/self/fd/");
+  return named ? error : Object.assign(error, { path });
 }
 
 /** Creates a file (exclusively) and, when it has contents, flushes them to disk. */
@@ -633,6 +643,8 @@ async function writeFileDurably(path: string, contents: string): Promise<void> {
       await handle.writeFile(contents, "utf8");
       await handle.datasync();
     }
+  } catch (error) {
+    throw atPath(error, path);
   } finally {
     await handle.close();
   }
@@ -772,22 +784,23 @@ export async function withPinnedProfileDirectory<T>(
     const root = canonicalHomes.get(home) ?? resolved;
     canonicalHomes.set(home, root);
     const segments = [root, "profiles", validateProfileName(profile)];
+    const names = [home, profilesPath(), named];
     for (let index = 0; index < segments.length; index++) {
       const path = handles.length ? join(fdPath(handles[handles.length - 1]!.fd), segments[index]!) : segments[index]!;
       if (options.create && handles.length) {
         await mkdir(path, { mode: PRIVATE_DIR_MODE }).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "EEXIST") throw error;
+          if (error.code !== "EEXIST") throw atPath(error, names[index]!);
         });
       }
       // A profiles/ container may be shared by two homes; pin its target, but never follow an alias for the selected profile.
       const handle = await open(path, index === 1 ? flags & ~fsConstants.O_NOFOLLOW : flags).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" && !options.create) return null;
         if (error.code === "ELOOP" || error.code === "ENOTDIR") throw new ProfileSymlinkError(profile);
-        throw error;
+        throw atPath(error, names[index]!);
       });
       if (!handle) return await action(null);
       handles.push(handle);
-      if (options.create) await handle.chmod(PRIVATE_DIR_MODE);
+      if (options.create) await handle.chmod(PRIVATE_DIR_MODE).catch((error) => { throw atPath(error, names[index]!); });
     }
     const opened = handles[2]!;
     const [actual, namedStats] = await Promise.all([opened.stat({ bigint: true }), lstat(named, { bigint: true })]);
@@ -1841,7 +1854,7 @@ async function publishProfileLock(
     // removes only an empty directory; anyone who created it after ours went
     // away sees ENOENT on link and retries.
     await rmdir(lockPath).catch(() => undefined);
-    throw error;
+    throw atPath(error, lockPath);
   } finally {
     await rm(staged, { force: true }).catch(() => undefined);
   }

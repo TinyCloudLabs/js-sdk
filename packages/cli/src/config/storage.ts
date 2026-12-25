@@ -23,6 +23,11 @@ export async function readJson<T>(filePath: string): Promise<T | null> {
 export const PRIVATE_FILE_MODE = 0o600;
 export const PRIVATE_DIR_MODE = 0o700;
 
+/** A failed write names no path in Node: name the file, so the error shows whose file it was (TC-3278). */
+function withPath(error: unknown, path: string): unknown {
+  return error instanceof Error && !("path" in error && error.path) ? Object.assign(error, { path }) : error;
+}
+
 /**
  * Write data as JSON to a file. Creates parent directories if needed.
  *
@@ -39,7 +44,7 @@ export async function writeJson(filePath: string, data: unknown): Promise<void> 
     await rename(tempPath, filePath);
   } catch (err) {
     await rm(tempPath, { force: true }).catch(() => undefined);
-    throw err;
+    throw withPath(err, filePath);
   }
 }
 
@@ -61,7 +66,7 @@ export async function writeJsonDurable(filePath: string, data: unknown): Promise
     try { await parent.sync(); } finally { await parent.close(); }
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
+    throw withPath(error, filePath);
   }
 }
 

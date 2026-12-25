@@ -2,6 +2,7 @@ import { closeReplication, registeredReplications } from "../lib/replication-reg
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ExitCode, CONFIG_DIR, CONFIG_FILE, PROFILES_DIR, DEFAULT_PROFILE } from "../config/constants.js";
+import { describeStateFolderError } from "../config/state-permission.js";
 import { recordDiagnosticFailure } from "../lib/diagnostic-logs.js";
 import { ProfileDeletedError, ProfileLockTimeoutError, ProfileSymlinkError } from "@tinycloud/operations/state";
 import { isSafeRecovery } from "@tinycloud/operations/recovery";
@@ -465,6 +466,9 @@ export function wrapError(error: unknown): CLIError {
   const storageFull = storageFullError(error);
   if (storageFull) return storageFull;
   if (error instanceof CLIError) return error;
+  // The CLI's own folder can't be used: name it, the cause and the next step. A refused symlink check keeps its code.
+  const folder = describeStateFolderError(error);
+  if (folder) return new CLIError(error instanceof ProfileSymlinkError ? error.code : "STATE_FOLDER_NOT_WRITABLE", folder.message, ExitCode.ERROR, { hint: folder.hint });
   const message = error instanceof Error ? error.message : String(error);
 
   // A typed HTTP refusal wins over misleading response text, including text
