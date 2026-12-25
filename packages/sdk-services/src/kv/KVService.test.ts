@@ -926,9 +926,7 @@ describe("KVService.batchPut", () => {
         }
         // The subsequent get() call: the node echoes back the content-type it
         // stored for that blob — application/json for a JSON value, per
-        // serializeBatchPutValue. Ordinary put() does not set this
-        // explicitly, so this is the divergence TC-373 flagged as worth
-        // testing explicitly rather than assuming byte-for-byte equivalence.
+        // serializeBatchPutValue.
         const result = response(true, 200, { theme: "dark", version: 2 });
         result.headers = {
           get: (name: string) =>
@@ -1224,7 +1222,9 @@ describe("KVService.put serialization", () => {
     const result = await service.put("settings", { theme: "dark" });
 
     expect(result.ok).toBe(true);
-    expect(requestInit?.body).toBe(JSON.stringify({ theme: "dark" }));
+    const body = requestInit?.body as Blob;
+    expect(await body.text()).toBe(JSON.stringify({ theme: "dark" }));
+    expect(body.type).toStartWith("application/json");
   });
 
   test("sends binary (Uint8Array) values as raw bytes, not JSON", async () => {
@@ -2093,5 +2093,109 @@ describe("KVService stalled response bodies over loopback HTTP (TC-834)", () => 
     expect(Date.now() - started).toBeLessThan(500);
     expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.TIMEOUT } });
     await expectSocketClosed();
+  });
+});
+
+/**
+ * A KVService over a node that keeps each value with the Content-Type the request carried and returns that type on
+ * read. A string body goes out as `text/plain;charset=UTF-8`, as browsers and Node's fetch send it; Bun's own fetch
+ * omits that default, so the test runtime can't stand in for them.
+ */
+function serviceOverNode() {
+  const stored = new Map<string, { body: Blob; contentType: string }>();
+  const invokeCalls: Array<{ service: string; path: string; action: string }> = [];
+  const service = new KVService({});
+  service.initialize(createContext(async (_url, init) => {
+    const { path, action } = invokeCalls.at(-1)!;
+    if (action === KVAction.PUT) {
+      const body = init?.body as Blob | string | undefined;
+      const type = body instanceof Blob ? body.type : body === undefined ? "" : "text/plain;charset=UTF-8";
+      stored.set(path, { body: new Blob(body === undefined ? [] : [body]), contentType: type });
+      return response(true, 200, "");
+    }
+    const value = stored.get(path);
+    if (!value) return response(false, 404, "Key not found");
+    return new Response(value.body, {
+      headers: value.contentType ? { "content-type": value.contentType } : {},
+    }) as unknown as FetchResponse;
+  }, invokeCalls));
+  return { service, stored };
+}
+
+describe("put then get (TC-1001)", () => {
+  const roundTrip = async (value: unknown, options?: { contentType?: string }) => {
+    const { service, stored } = serviceOverNode();
+    expect((await service.put("k", value, options)).ok).toBe(true);
+    const read = await service.get("k");
+    if (!read.ok) throw new Error(read.error.message);
+    return { value: read.data.data, contentType: stored.get("k")!.contentType };
+  };
+
+  test.each([[{ a: 1, nested: { b: [true] } }], [[1, "two"]], [42], [false], [null]])(
+    "%j comes back as it was saved",
+    async (value) => {
+      const read = await roundTrip(value);
+      expect(read.value).toEqual(value);
+      expect(read.contentType).toStartWith("application/json");
+    },
+  );
+
+  test("a string stays that string, including one that holds JSON", async () => {
+    expect((await roundTrip("hello")).value).toBe("hello");
+    expect((await roundTrip('{"a":1}')).value).toBe('{"a":1}');
+    expect((await roundTrip('{"a":1}', { contentType: "application/json" })).value).toEqual({ a: 1 });
+  });
+
+  test("bytes come back unchanged", async () => {
+    const { service } = serviceOverNode();
+    await service.put("k", new Uint8Array([0, 1, 255]));
+    const read = await service.get<Uint8Array>("k", { binary: true });
+    expect(read.ok && [...read.data.data]).toEqual([0, 1, 255]);
+  });
+
+  test("an object keeps a caller's own contentType", async () => {
+    const read = await roundTrip({ a: 1 }, { contentType: "application/vnd.example+json" });
+    expect(read).toEqual({ value: { a: 1 }, contentType: "application/vnd.example+json" });
+  });
+
+  /** `batchGet` of several keys over the values a `serviceOverNode` holds. */
+  const readTogether = async (stored: ReturnType<typeof serviceOverNode>["stored"]) => {
+    const results = await Promise.all([...stored].map(async ([key, { body, contentType }]) => ({
+      key,
+      ok: true,
+      dataBase64: btoa(await body.text()),
+      headers: contentType ? { "content-type": contentType } : {},
+    })));
+    const batch = new KVService({});
+    batch.initialize({ ...createContext(async () => response(true, 200, { results }), []), invokeAny: () => ({}) } as never);
+    const read = await batch.batchGet([...stored.keys()]);
+    if (!read.ok) throw new Error(read.error.message);
+    return read.data.results.map(({ result }) => result.ok && result.data.data);
+  };
+
+  test("batchGet of several keys returns saved objects too", async () => {
+    const { service, stored } = serviceOverNode();
+    await service.put("a", { a: 1 });
+    await service.put("b", [1, "two"]);
+    expect(await readTogether(stored)).toEqual([{ a: 1 }, [1, "two"]]);
+  });
+
+  // Bun's fetch sends a string with no type, so the node stores none.
+  test("batchGet of several keys leaves a value stored without a type as text", async () => {
+    const { stored } = serviceOverNode();
+    const texts = ["42", "12345678901234567890", "", '{"a":1}'];
+    for (const text of texts) stored.set(`k${stored.size}`, { body: new Blob([text]), contentType: "" });
+    expect(await readTogether(stored)).toEqual(texts);
+  });
+
+  test("undefined still writes an empty value", async () => {
+    expect((await roundTrip(undefined)).value).toBeUndefined();
+  });
+
+  test("a value saved before the fix, as untyped JSON text, still reads as text", async () => {
+    const { service, stored } = serviceOverNode();
+    stored.set("k", { body: new Blob(['{"a":1}']), contentType: "text/plain;charset=UTF-8" });
+    const read = await service.get("k");
+    expect(read.ok && read.data.data).toBe('{"a":1}');
   });
 });
