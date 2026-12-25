@@ -24,9 +24,22 @@
       "import": "./dist/browser.js"
     },
     "./profile-gate": {
-      "types": "./dist/profile-gate.d.ts",
-      "import": "./dist/profile-gate.js",
-      "require": "./dist/profile-gate.cjs"
+      "node": {
+        "import": "./dist/profile-gate.js",
+        "require": "./dist/profile-gate.cjs"
+      },
+      "browser": {
+        "types": "./dist/profile-gate.d.ts",
+        "default": "./dist/profile-gate.browser.js"
+      },
+      "import": {
+        "types": "./dist/profile-gate.d.ts",
+        "default": "./dist/profile-gate.js"
+      },
+      "require": {
+        "types": "./dist/profile-gate.d.cts",
+        "default": "./dist/profile-gate.cjs"
+      }
     },
     "./worker": {
       "types": "./dist/replica.worker.d.ts",
