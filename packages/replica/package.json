@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/replica",
-  "version": "0.6.6",
+  "version": "0.6.8",
   "description": "Durable, read-only local replicas of a TinyCloud KV prefix over the tinycloud.kv/sync change feed.",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -24,9 +24,22 @@
       "import": "./dist/browser.js"
     },
     "./profile-gate": {
-      "types": "./dist/profile-gate.d.ts",
-      "import": "./dist/profile-gate.js",
-      "require": "./dist/profile-gate.cjs"
+      "node": {
+        "import": "./dist/profile-gate.js",
+        "require": "./dist/profile-gate.cjs"
+      },
+      "browser": {
+        "types": "./dist/profile-gate.d.ts",
+        "default": "./dist/profile-gate.browser.js"
+      },
+      "import": {
+        "types": "./dist/profile-gate.d.ts",
+        "default": "./dist/profile-gate.js"
+      },
+      "require": {
+        "types": "./dist/profile-gate.d.cts",
+        "default": "./dist/profile-gate.cjs"
+      }
     },
     "./worker": {
       "types": "./dist/replica.worker.d.ts",
@@ -66,7 +79,7 @@
   "dependencies": {
     "@noble/curves": "^1.9.2",
     "@noble/hashes": "^1.8.0",
-    "@tinycloud/sdk-services": "3.37.0"
+    "@tinycloud/sdk-services": "3.40.0"
   },
   "devDependencies": {
     "@tinycloud/web-sdk-wasm": "2.0.1",
