@@ -4,7 +4,7 @@ import type { AppsPermission } from "../tc-apps/kv.js";
 import { additionalDelegationsPath, writeJsonAtomic } from "../state.js";
 import { tcAppsApprovalReason, tcAppsPermissionKind } from "../tc-apps.js";
 import { parseKey, parsePrefix } from "../tc-apps/layout.js";
-import { definition, DEFAULT_SPACE, FakeSql, fixture, SPACE, withGrants, withSql, write } from "./apps.fixtures.js";
+import { definition, DEFAULT_SPACE, type FakeKv, FakeSql, fixture, SPACE, withGrants, withSql, write } from "./apps.fixtures.js";
 
 const ID = "xyz.tinycloud.tinyapps.";
 const DISCOVERY = `${ID}catalog/`;
@@ -375,6 +375,66 @@ describe("personal apps records", () => {
       expect(result.output.lists).toEqual([{ prefix: DISCOVERY, keys: [`${DISCOVERY}fitness/entry`, `${DISCOVERY}books/entry`] }]);
       expect(result.output.records.map((entryRead) => entryRead.key)).toEqual([record, `${root}catalog`]);
       expect(result.output.records[1]).toEqual({ key: `${root}catalog`, outcome: "NOT_FOUND" });
+    });
+  });
+});
+
+// The node answers a batch only when one grant covers all of its keys, and the app list and each app are approved
+// separately. The fake KV ignores grants, so these tests check the batches themselves.
+describe("personal apps read batches", () => {
+  /** The keys of each batch, with every batch checked to stay inside the app list or one app. */
+  const batchesByScope = (kv: FakeKv) => {
+    const batches = kv.reads.map((keys) => ({ scopes: [...new Set(keys.map((key) => key.slice(0, key.indexOf("/") + 1)))], keys }));
+    for (const { scopes } of batches) expect(scopes).toHaveLength(1);
+    return batches.map(({ scopes, keys }) => [scopes[0]!, keys] as const);
+  };
+  const films = `${ID}films/`;
+
+  test("a read sends one batch per app and one for the app list, and answers in request order", async () => {
+    await fixture(async (kv, context) => {
+      kv.seed(`${root}catalog`, booksApp);
+      kv.seed(record, { v: 1, data: { title: "Dune" } });
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      kv.seed(`${films}catalog`, { ...booksApp, app: "films", title: "Films" });
+      const keys = [`${films}catalog`, `${root}catalog`, `${DISCOVERY}books/entry`, record, `${films}catalog/seen`, `${DISCOVERY}films/entry`, `${films}catalog`];
+      const { records } = (await definition("read").execute(context, { keys })).output;
+      expect(records.map((read) => read.key)).toEqual(keys);
+      expect(records.map((read) => "value" in read ? read.value.title ?? read.value.data : read.outcome))
+        .toEqual(["Films", "Books", "Books", { title: "Dune" }, "NOT_FOUND", "NOT_FOUND", "Films"]);
+      expect(batchesByScope(kv)).toEqual([
+        [films, [`${films}catalog`, `${films}catalog/seen`]],
+        [root, [`${root}catalog`, record]],
+        [DISCOVERY, [`${DISCOVERY}books/entry`, `${DISCOVERY}films/entry`]],
+      ]);
+    }, null);
+  });
+  test("a read of two apps with one approved asks for the other app only", async () => {
+    await fixture(async (_kv, context) => {
+      const granted: AppsPermission[] = [kvScope(SPACE, root, ALL.slice(0, 2))];
+      const plan = await definition("read").authority(withGrants(context, granted), { keys: [record, `${films}catalog`] });
+      expect(evaluateOperationAuthority(granted, plan as AppsPermission[]).missing).toEqual([kvScope(SPACE, films, ALL.slice(0, 2))]);
+    }, null);
+  });
+  test("original-layout keys stay in one batch, because the approval for its records also covers its catalog", async () => {
+    await fixture(async (kv, context, legacy) => {
+      legacy.seed(`${OLDER_ROOT}catalog/books`, booksApp);
+      const keys = [`${OLDER_ROOT}catalog/books`, `${OLDER_ROOT}books/read/2026-11/2026-11-03`, `${root}catalog`, `${OLDER_ROOT}catalog/films`];
+      expect((await definition("read").execute(context, { keys })).output.records.map((read) => read.key)).toEqual(keys);
+      expect(legacy.reads).toEqual([[keys[0]!, keys[1]!, keys[3]!]]);
+      expect(kv.reads).toEqual([[`${root}catalog`]]);
+    }, null);
+  });
+  test("a new record reads the app list apart from the app's own catalog", async () => {
+    await fixture(async (kv, context) => {
+      kv.seed(`${root}catalog`, booksApp);
+      kv.seed(`${root}catalog/read`, readKind);
+      kv.seed(`${DISCOVERY}books/entry`, entry);
+      const create = [{ op: "put", key: record, value: { data: { title: "Dune" } } }];
+      expect((await write(withGrants(context, [discoveryGrant]), create)).output.ops[0]?.outcome).toBe("ok");
+      expect(batchesByScope(kv)).toEqual([
+        [root, [`${root}catalog`, `${root}catalog/read`]],
+        [DISCOVERY, [`${DISCOVERY}books/entry`]],
+      ]);
     });
   });
 });
