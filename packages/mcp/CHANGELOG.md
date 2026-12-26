@@ -1,5 +1,12 @@
 # @tinycloud/mcp
 
+## 0.21.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.39.1
+- @tinycloud/operations@0.17.2
+
 ## 0.21.1
 
 ### Patch Changes
