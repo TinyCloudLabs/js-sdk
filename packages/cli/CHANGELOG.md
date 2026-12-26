@@ -1,5 +1,12 @@
 # @tinycloud/cli
 
+## 1.31.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+- @tinycloud/operations@0.17.4
+
 ## 1.31.1
 
 ### Patch Changes
