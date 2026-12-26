@@ -1,7 +1,7 @@
 import {
   addRenewOptions,
   readRenewOption
-} from "./chunk-T2C22J35.js";
+} from "./chunk-LP2XRY4V.js";
 import {
   ProfileManager
 } from "./chunk-HALLRJED.js";
@@ -44,7 +44,7 @@ async function unfinishedSignIn(profileName) {
   const profile = await ProfileManager.getProfile(profileName);
   if (profile.ownerDid !== void 0 || profile.authMethod !== void 0 || profile.spaceId !== void 0 || profile.privateKey !== void 0 || profile.posture === "delegate-session") return void 0;
   if (await ProfileManager.getSession(profileName) !== null || await ProfileManager.getKey(profileName) === null) return void 0;
-  const { pendingCodeSignIn } = await import("./approval-request-ZRT47Z6M.js");
+  const { pendingCodeSignIn } = await import("./approval-request-SNJ7JOUL.js");
   return await pendingCodeSignIn(profileName) ? profile : void 0;
 }
 async function defaultBefore(profileName) {
@@ -104,7 +104,7 @@ function registerInitCommand(program) {
         return;
       }
       const [{ refreshOpenKeySession }, { ensureSpaceSetup }] = await Promise.all([
-        import("./auth-XLTYHTAY.js"),
+        import("./auth-HVYDG3OD.js"),
         import("./space-setup-WZ6AEVIQ.js")
       ]);
       const { delegationData } = await refreshOpenKeySession(profileName, host, {
@@ -132,4 +132,4 @@ export {
   createKeyOnlyProfile,
   registerInitCommand
 };
-//# sourceMappingURL=chunk-L2A4AT5G.js.map
+//# sourceMappingURL=chunk-WSWP4AEX.js.map

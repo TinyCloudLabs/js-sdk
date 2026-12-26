@@ -33,7 +33,7 @@ import {
   validateLoginPermissions,
   verifyScopedLogin,
   wasRefusedAfterApproval
-} from "./chunk-6SGCRSHR.js";
+} from "./chunk-PDF7FGHH.js";
 import {
   sessionExpiresAt,
   sessionStateIsUsable,
@@ -393,11 +393,11 @@ async function discardRefusedApproval(site, error, result) {
   try {
     if (delegation !== void 0) {
       await dropCommittedDelegation(site.profileName, delegation);
-      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-ZRT47Z6M.js");
+      const { dropRefusedApproval: dropRefusedApproval2 } = await import("./approval-request-SNJ7JOUL.js");
       await dropRefusedApproval2(site.profileName, delegation);
     }
     if (heldOnlyInMemory(site)) {
-      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-ZRT47Z6M.js");
+      const { approvalHoldsKey: approvalHoldsKey2 } = await import("./approval-request-SNJ7JOUL.js");
       if (!await approvalHoldsKey2(site.profileName, site.key.x)) outcome = { kind: "deleted" };
     } else if (site.createdProfile !== void 0) {
       outcome = await deleteCreatedProfileKey(site);
@@ -444,14 +444,14 @@ async function refusing(site, step) {
     let swept = { dropped: false, approved: false };
     if (site.rotation === true && !(site.resumable === true && !isPermanentRefusal(error))) {
       try {
-        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-ZRT47Z6M.js");
+        const { dropApprovalsHoldingKey: dropApprovalsHoldingKey2 } = await import("./approval-request-SNJ7JOUL.js");
         swept = await dropApprovalsHoldingKey2(site.profileName, site.key.x);
       } catch {
       }
     }
     if (site.createdProfile !== void 0 && ENDED_UNSIGNED.has(String(error?.code))) {
       try {
-        const { approvalPendingFor: approvalPendingFor2 } = await import("./approval-request-ZRT47Z6M.js");
+        const { approvalPendingFor: approvalPendingFor2 } = await import("./approval-request-SNJ7JOUL.js");
         if (!await approvalPendingFor2(site.profileName, site.key)) await deleteCreatedProfileKey(site);
       } catch {
       }
@@ -2101,4 +2101,4 @@ export {
   acquireApprovalRequest,
   completeApprovalResult
 };
-//# sourceMappingURL=chunk-6WN5SLO2.js.map
+//# sourceMappingURL=chunk-SXM35755.js.map

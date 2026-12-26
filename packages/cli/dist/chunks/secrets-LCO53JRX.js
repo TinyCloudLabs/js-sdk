@@ -1,6 +1,6 @@
 import {
   registerSecretsCommand
-} from "./chunk-XNPA4LPO.js";
+} from "./chunk-TYKBSLOY.js";
 import {
   validatePrivateOutput,
   writePrivateOutput
@@ -8,24 +8,24 @@ import {
 import {
   ensureDelegationAuthority,
   refreshOpenKeySession
-} from "./chunk-JBNTXA2U.js";
-import "./chunk-UQ4JLK2N.js";
+} from "./chunk-ANONJNUD.js";
+import "./chunk-ZTHD5ARX.js";
 import {
   invokeOperation,
   invokeSecretsGetWithLocalAuthorityRetry
 } from "./chunk-KLZFPMAF.js";
 import "./chunk-X2UZELUR.js";
 import "./chunk-JZ6FLMWL.js";
-import "./chunk-L2A4AT5G.js";
-import "./chunk-T2C22J35.js";
-import "./chunk-HBLDVMUO.js";
-import "./chunk-6WN5SLO2.js";
+import "./chunk-WSWP4AEX.js";
+import "./chunk-LP2XRY4V.js";
+import "./chunk-U2AWHI7F.js";
+import "./chunk-SXM35755.js";
 import "./chunk-7EROXY3L.js";
 import {
   tryOpenBrowser,
   warnBrowserNotOpened
 } from "./chunk-N5HHSLV2.js";
-import "./chunk-6SGCRSHR.js";
+import "./chunk-PDF7FGHH.js";
 import "./chunk-GHRMMBVK.js";
 import {
   sessionExpiresAt
@@ -2377,4 +2377,4 @@ export {
   secretMigratePermissions,
   secretPermissionEntries
 };
-//# sourceMappingURL=secrets-HAKCFB25.js.map
+//# sourceMappingURL=secrets-LCO53JRX.js.map
