@@ -164,6 +164,7 @@
     { "command": "feed card-md", "status": "legacy" },
     { "command": "feed publish", "status": "legacy" },
     { "command": "feed withdraw", "status": "legacy" },
+    { "command": "feed answered", "status": "legacy" },
     { "command": "feed respond", "status": "legacy" },
     { "command": "feed message", "status": "legacy" },
     { "command": "feed handling", "status": "legacy" },
