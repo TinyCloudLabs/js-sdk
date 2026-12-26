@@ -1,13 +1,14 @@
 import {
-  createKeyOnlyProfile,
-  registerInitCommand
-} from "./chunk-L2A4AT5G.js";
-import "./chunk-T2C22J35.js";
-import "./chunk-HBLDVMUO.js";
-import "./chunk-6SGCRSHR.js";
+  registerAuthCommand
+} from "./chunk-ZTHD5ARX.js";
+import "./chunk-LP2XRY4V.js";
+import "./chunk-U2AWHI7F.js";
+import "./chunk-PDF7FGHH.js";
 import "./chunk-GHRMMBVK.js";
 import "./chunk-RJR6ABIO.js";
 import "./chunk-HK46JWQV.js";
+import "./chunk-6JNWHHMF.js";
+import "./chunk-56OH6RE7.js";
 import "./chunk-MDLUYOD3.js";
 import "./chunk-W6QEJWAT.js";
 import "./chunk-P5WEZCQP.js";
@@ -21,7 +22,6 @@ import "./chunk-NYQY24DF.js";
 import "./chunk-3RSXBCGK.js";
 import "./chunk-W7NC74ZX.js";
 export {
-  createKeyOnlyProfile,
-  registerInitCommand
+  registerAuthCommand
 };
-//# sourceMappingURL=init-MXSCMECV.js.map
+//# sourceMappingURL=auth-command-54IKXOLS.js.map

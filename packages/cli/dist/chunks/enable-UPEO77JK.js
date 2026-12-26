@@ -20,7 +20,7 @@ function registerEnableCommand(program) {
       const globalOptions = command.optsWithGlobals();
       const context = await ProfileManager.resolveContext(globalOptions, { storedSession: "unused" });
       const [{ loginWithDeviceAuthorization }, { sharePublishingPermissions }] = await Promise.all([
-        import("./device-auth-WLA5B3K2.js"),
+        import("./device-auth-I3H4DDXQ.js"),
         import("./publishing-manifest-MEFJE7GV.js")
       ]);
       const { profile, result } = await loginWithDeviceAuthorization({
@@ -52,4 +52,4 @@ function registerEnableCommand(program) {
 export {
   registerEnableCommand
 };
-//# sourceMappingURL=enable-SGFQU2A7.js.map
+//# sourceMappingURL=enable-UPEO77JK.js.map

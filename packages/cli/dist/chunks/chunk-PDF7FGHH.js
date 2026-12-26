@@ -30,7 +30,8 @@ import {
 import {
   CLI_DEFAULT_SESSION_EXPIRY_DAYS,
   CLI_DEFAULT_SESSION_EXPIRY_MS,
-  ExitCode
+  ExitCode,
+  safeClipped
 } from "./chunk-3RSXBCGK.js";
 
 // src/auth/refusal.ts
@@ -311,6 +312,17 @@ function validateLoginPermissions(permissions) {
   )) {
     throw new CLIError("INVALID_LOGIN_SCOPE", "Sign-in needs permissions in at least one named TinyCloud space (encryption network entries can be included too).", ExitCode.USAGE_ERROR);
   }
+  for (const entry of permissions) {
+    if (!isRawEncryptionPermission(entry) || !/^[^/]+(?:\/share\/[^/]*)?$/.test(entry.path)) continue;
+    const unsupported = entry.actions.find((action) => action !== "tinycloud.encryption/decrypt");
+    if (unsupported !== void 0) {
+      throw new CLIError(
+        "INVALID_LOGIN_SCOPE",
+        `Remove "${safeClipped(unsupported)}" from the encryption actions. Add tinycloud.encryption/decrypt only if you need to read encrypted data.`,
+        ExitCode.USAGE_ERROR
+      );
+    }
+  }
 }
 function scopedLoginPermissions(permissions) {
   assertNoCaveatLimits(permissions);
@@ -521,4 +533,4 @@ export {
   verifySignedSession,
   verifyScopedLogin
 };
-//# sourceMappingURL=chunk-6SGCRSHR.js.map
+//# sourceMappingURL=chunk-PDF7FGHH.js.map
