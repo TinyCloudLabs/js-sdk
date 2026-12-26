@@ -76,7 +76,8 @@
     "jsdom": "26.1.0",
     "tsup": "^8.0.0",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "workerd": "^1.20261217.1"
   },
   "repository": {
     "type": "git",

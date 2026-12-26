@@ -47,7 +47,7 @@ describe("credential invitation client", () => {
       init: {
         method: "POST",
         credentials: "omit",
-        redirect: "error",
+        redirect: "manual",
         referrerPolicy: "no-referrer",
         headers: {
           accept: "application/json",
