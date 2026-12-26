@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   dependencyLayers,
+  withInlinedOrder,
   publishInOrder,
   tarballUrl,
   waitForTarballs,
@@ -30,6 +31,12 @@ test("a package comes after every package it requires, whatever the listing orde
 
 test("requirements outside the published set and self-references do not hold a package back", () => {
   assert.deepEqual(names(dependencyLayers([pkg("@x/a", ["left-pad", "@x/a"])])), [["@x/a"]]);
+});
+
+test("replica is published after web-sdk-wasm, whose WASM it inlines", () => {
+  const packages = [pkg("@tinycloud/replica"), pkg("@tinycloud/web-sdk", ["@tinycloud/replica"]), pkg("@tinycloud/web-sdk-wasm")];
+  assert.deepEqual(names(dependencyLayers(withInlinedOrder(packages))), [["@tinycloud/web-sdk-wasm"], ["@tinycloud/replica"], ["@tinycloud/web-sdk"]]);
+  assert.deepEqual(names(dependencyLayers(withInlinedOrder(packages.slice(0, 2)))), [["@tinycloud/replica"], ["@tinycloud/web-sdk"]]);
 });
 
 test("packages that require each other in a cycle are refused", () => {
