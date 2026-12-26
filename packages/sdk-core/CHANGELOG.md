@@ -1,5 +1,13 @@
 # @tinycloudlabs/sdk-core
 
+## 3.40.3
+
+### Patch Changes
+
+- b70b872: `space(...).sharing.generate()` refuses a space other than the session's instead of sharing from the session's space, and returns the sharing service's own error.
+
+  Details: TC-2561
+
 ## 3.40.0
 
 ### Minor Changes
