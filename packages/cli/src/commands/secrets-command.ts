@@ -9,7 +9,11 @@ export function registerSecretsCommand(
   program: Command,
   openKeyAcquisition?: OpenKeyAcquisition,
 ): void {
-  const secrets = program.command("secrets").description("Encrypted secrets management");
+  const secrets = program.command("secrets").description("Encrypted secrets management")
+    .addHelpText("after", `
+Examples:
+  ${CLI_NAME} secrets request API_KEY --owner "$OWNER"  Print an add link (OWNER is the owner's did:pkh:…)
+  ${CLI_NAME} secrets wait API_KEY --timeout 0 --json   Check once whether the secret is ready`);
 
   const network = secrets
     .command("network")

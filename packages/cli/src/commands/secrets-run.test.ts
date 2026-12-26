@@ -21,7 +21,7 @@ interface Hermetic extends WaitHermetic {
 // Loaded by URL: the node-sdk fixture lives outside this package's rootDir.
 const hermeticModule = await import(
   new URL("../../../node-sdk/src/test-support/hermetic-encrypted-node.ts", import.meta.url).href
-) as { createHermeticEncryptedNode(options: { secretPayloadValue: string }): Promise<Hermetic> };
+) as { createHermeticEncryptedNode(options: { secretPayloadValue: string; secretSealedToKey?: boolean }): Promise<Hermetic> };
 
 /** The one secret the loopback node serves; its dummy value. */
 const SECRET = "HERMETIC_DELEGATION_CANARY";
@@ -362,7 +362,7 @@ describe("tc secrets run on a local owner key profile", () => {
   let profiles = 0;
 
   beforeAll(async () => {
-    local = await hermeticModule.createHermeticEncryptedNode({ secretPayloadValue: LOCAL_VALUE });
+    local = await hermeticModule.createHermeticEncryptedNode({ secretPayloadValue: LOCAL_VALUE, secretSealedToKey: true });
     local.provisionSecret();
   });
 
