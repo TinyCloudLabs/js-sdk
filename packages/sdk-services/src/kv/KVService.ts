@@ -324,7 +324,8 @@ export class KVService extends BaseService implements IKVService {
    * raw bytes (as a Blob) so they round-trip byte-identically — without this a
    * Buffer would be JSON.stringify'd into `{"type":"Buffer","data":[...]}`.
    * Strings are returned unchanged (preserving prior behavior); other values are
-   * JSON-encoded. `contentType` overrides the inferred type for binary values.
+   * JSON-encoded and typed `application/json`, so `get` parses them back: fetch
+   * labels a bare string `text/plain`. `contentType` overrides the inferred type.
    */
   private serializePutValue(
     value: unknown,
@@ -357,7 +358,9 @@ export class KVService extends BaseService implements IKVService {
       return contentType ? new Blob([value], { type: contentType }) : value;
     }
 
-    return JSON.stringify(value);
+    const json = JSON.stringify(value);
+    // `undefined` has no JSON; it keeps writing an empty value.
+    return json === undefined ? json : new Blob([json], { type: contentType ?? "application/json" });
   }
 
   private serializeBatchPutValue(item: KVBatchPutItem): Blob {

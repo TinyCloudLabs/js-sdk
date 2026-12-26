@@ -1,5 +1,29 @@
 # @tinycloud/operations
 
+## 0.17.3
+
+### Patch Changes
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/sdk-services@3.40.0
+  - @tinycloud/node-sdk@3.40.0
+  - @tinycloud/sdk-core@3.40.0
+
+## 0.17.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.39.1
+
+## 0.17.1
+
+### Patch Changes
+
+- 55e4bd4: When the TinyCloud CLI can't use its folder, it now stops with a short error that names the folder and says why and what to do next, instead of a raw message such as `EACCES: permission denied, mkdir`. This covers a folder that is read-only or belongs to another user, a read-only or full disk, a missing home folder, and a file where the folder should be. A folder is named only when the error shows it is the one that failed; any other error, such as one file that can't be read or a full disk under your own output file, is printed as before.
+
+  Details: TC-3278
+
 ## 0.17.0
 
 ### Minor Changes

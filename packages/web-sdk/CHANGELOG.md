@@ -1,5 +1,77 @@
 # @tinycloudlabs/web-sdk
 
+## 3.40.1
+
+### Patch Changes
+
+- eda7d9f: The account panel shows Local TinyCloud only when it can turn local discovery on or off.
+
+  Details: TC-2564
+
+## 3.40.0
+
+### Minor Changes
+
+- 4d778af: `kv.put` saves an object, array, number, boolean or `null` as `application/json`, so `kv.get` and `kv.batchGet` return the value you saved instead of its JSON text. `batchPut` already saved it that way. Strings and bytes are saved as before. An object saved with its own `contentType` now keeps that type; for a type such as `application/vnd.example+json`, `get` returns the object and `batchGet` of several keys returns its JSON text.
+
+  In the CLI, `data` in `tinycloud kv get <key> --json` is now a JSON value, not a string, for JSON saved with `tinycloud kv put <key> '<json>'` from this version on. `--raw` is unchanged.
+
+  If you use `@tinycloud/vfs`, upgrade it together with the SDK, to 0.2.22 or later. Earlier versions, including every 0.2.22 beta, fail to read a value saved as `application/json`, and one such value makes listing its whole folder fail with `unsupported file payload`. Old mounts already fail on objects saved from Bun; with the new SDK, they also fail on objects saved from Node. The new `@tinycloud/vfs` also reads values saved before, so you can upgrade the mounts first. Where you can't upgrade a mount, save the values it must read as text: `kv.put(key, JSON.stringify(value), { contentType: "text/plain" })`.
+
+  Upgrading:
+  - If your app parses the result itself, read the stored text and parse that: `const r = await kv.get(key, { raw: true })`, then `JSON.parse(r.data.data)`. `raw: true` works for `batchGet` too. Both return the same text for values saved before and after this release. A bare `JSON.parse(data)` now throws on newly saved objects.
+  - Don't decide by checking whether the result is a string. A saved `Date` or `URL` now comes back as a plain string, such as `2026-01-02T03:04:05.000Z`, and `JSON.parse` throws on it.
+  - Objects saved before this release read as they did until they are saved again. Saved from Node or a browser, they are text in `get` and `batchGet`. Saved from Bun, `get` returns the object and `batchGet` of several keys returns text.
+  - The type is stored with the value. Once a writer upgrades, readers on older SDK versions get objects for its new values too.
+  - Saving the same value again changes its type but not its ETag, so a reader that calls `get` with `ifNoneMatch` gets "not modified" and keeps the old string.
+  - If your tests use a fake `fetch`, the body of a `put` of an object is now a `Blob`, not a string. Read it with `await body.text()`.
+
+  Details: TC-1001
+
+- 4d778af: On a view made with `kv.withPrefix(...)`, `list({ path })` returns names that the same view can open. `kv.withPrefix("notes").list({ path: "sub" })` now returns `sub/k`; it used to return `k`, and `get("k")` found nothing.
+
+  Two cases still list names that don't open the listed value, as before: a view with an empty prefix (`""` or `"/"`), and a key that is exactly the view's prefix.
+
+  Upgrading: if your app adds the subfolder back to the listed names (`` `sub/${name}` ``), remove that step, or the subfolder appears twice. If your app shows names without the subfolder, cut it off for display. Listing a view without `path`, listing with `removePrefix: false`, and `kv.list({ path, removePrefix: true })` on a service that isn't a view are unchanged.
+
+  `listMatching` from `@tinycloud/sdk-core/kv-list-matching` returns the same keys as before, but only together with the SDK it was released with. If your app depends on `@tinycloud/sdk-core` directly, update both at once. Mixed versions return missing or wrong names on a view:
+  - An older `listMatching` on a view from this version misses keys, or repeats the subfolder: `sub/sub/k` instead of `sub/k`.
+  - This version's `listMatching` on an older view loses a repeated subfolder: `qa/x` instead of `qa/qa/x`.
+
+  Details: TC-2562
+
+### Patch Changes
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/node-sdk@3.40.0
+  - @tinycloud/sdk-core@3.40.0
+  - @tinycloud/replica@0.6.7
+
+## 3.39.1
+
+### Patch Changes
+
+- eb3ef2b: Inline the same WebAssembly module in `@tinycloud/web-sdk` and `@tinycloud/replica`: both now carry the bytes of the published `@tinycloud/web-sdk-wasm`, so an app that bundles both can ship one copy.
+
+  Details: TC-4776
+
+- Updated dependencies [eb3ef2b]
+  - @tinycloud/replica@0.6.6
+  - @tinycloud/node-sdk@3.39.1
+
+## 3.39.0
+
+### Minor Changes
+
+- 6734353: After `restoreSession()` reports `restored`, `tc.session()` returns the restored session and `tc.chainId()` returns its chain ID, even when no wallet is attached. An approved `requestPermissions()` result also includes the restored session. Right after a page reload without a wallet, `session()` and `chainId()` used to return `undefined`, so apps showed the user as signed out. After `signOut()` they return `undefined`, as before.
+
+  The SDK's own client keeps the same sign-in checks. With no wallet attached, `tc.credentials` still refuses with `ACTIVE_SESSION_REQUIRED`, saving a received share still needs an active account session, and the SDK's own panel still shows its signed-out view. If you pass your own client object to `importInto` or `CredentialsService`, return the session from `tc.session()` as it is, or a `{ ...session }` copy. A copy made field by field or through JSON loses the mark that no wallet is attached, and these checks no longer refuse it. With automatic signing set up, the app can then get a credential without a wallet prompt. Apps could already reach the same result by returning `restoreSession().session` from their own client.
+
+  Upgrading: if your app treats `tc.session()` as "a wallet is connected", use `tc.isWalletConnected` for that. It says that a wallet is connected, not whose session is active: after restoring account A and connecting a wallet with account B, `isWalletConnected` is `true` while `session()` and `chainId()` still report A. If your app attached a placeholder wallet provider only to make `session()` return a value, it no longer needs it for that. Keep it if your app also uses the features above.
+
+  Details: TC-2563
+
 ## 3.38.0
 
 ### Minor Changes

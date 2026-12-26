@@ -7,7 +7,9 @@ import { join } from "node:path";
 // tests' global mock.module replacements or modify the user's selected profile.
 test("an imported delegate session routes its signed primary name without a wallet address", async () => {
   const home = await mkdtemp(join(tmpdir(), "tc2205-feed-space-"));
-  const primary = "tinycloud:pkh:eip155:1:0x1234567890123456789012345678901234567890:owner_inbox";
+  // EIP-55's own example address: digits alone would hide a change of case.
+  const primary = "tinycloud:pkh:eip155:1:0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed:owner_inbox";
+  const lower = primary.toLowerCase();
   const applications = primary.replace(":owner_inbox", ":applications");
   const explicit = primary.replace(":owner_inbox", ":explicit");
   try {
@@ -29,6 +31,9 @@ test("an imported delegate session routes its signed primary name without a wall
         [session.spaceId, 'inbox'],
         [session.spaceId, 'other'],
         [undefined, 'applications'],
+        [${JSON.stringify(lower)}, 'owner_inbox'],
+        [session.spaceId, ${JSON.stringify(explicit.toLowerCase())}],
+        [undefined, 'tinycloud:key:z6MkExample:applications'],
       ];
       const results = [];
       for (const [primary, requested] of inputs) {
@@ -43,6 +48,8 @@ test("an imported delegate session routes its signed primary name without a wall
     expect(JSON.parse(stdout)).toEqual([
       primary, applications, explicit,
       { code: "ADDRESS_UNKNOWN" }, { code: "ADDRESS_UNKNOWN" }, { code: "ADDRESS_UNKNOWN" },
+      // The node compares a watch's space exactly, so both spellings must become its EIP-55 one.
+      primary, explicit, "tinycloud:key:z6MkExample:applications",
     ]);
   } finally {
     await rm(home, { recursive: true, force: true });

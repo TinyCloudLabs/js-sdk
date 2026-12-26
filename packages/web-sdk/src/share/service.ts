@@ -16,6 +16,7 @@ import {
 import { inspectShare, ShareRecipientClient, type ShareMetadata } from "@tinycloud/share-sdk/web-recipient";
 import { ed25519PublicKeyFromDidKey, type ShareEnvelopeV3 } from "@tinycloud/share-envelope";
 import { CredentialsService, type CredentialClient } from "../credentials";
+import { walletSession } from "../wallet-session";
 import { SessionReceiverCredentialCustody } from "./receiver-credentials";
 import { createOrRestoreShareReceiverSession, type ReceiverSessionStorage, type ShareReceiverSession } from "./receiver-session";
 import type {
@@ -74,7 +75,7 @@ export async function selectShareReceiverAccountSession(
   requestedIdentity: ShareReceiveOptions["identity"],
 ): Promise<ReturnType<ShareReceiverClient["session"]>> {
   if (requestedIdentity === "receiver") return undefined;
-  const active = client.session();
+  const active = walletSession(client.session());
   if (active !== undefined) return active;
   const restored = await client.restoreSession();
   return restored.status === "restored" ? restored.session : undefined;
@@ -399,7 +400,7 @@ export class ReceivedShareImpl implements ReceivedShare {
 
   async importInto(accountClient: ShareImportAccountClient, options: ShareImportOptions): Promise<ShareImportResult> {
     if (this.content === undefined) throw new Error("share content must be received before import");
-    if (accountClient.session() === undefined) throw new Error("Save to TinyCloud requires an active account session");
+    if (walletSession(accountClient.session()) === undefined) throw new Error("Save to TinyCloud requires an active account session");
     if (options.namespace !== "files-for-you") throw new Error("share imports require the files-for-you namespace");
     aborted(options.signal);
     this.options.onProgress?.({ state: "import", status: "started" });

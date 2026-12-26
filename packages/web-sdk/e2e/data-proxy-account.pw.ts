@@ -56,6 +56,15 @@ async function boot(page: Page, mode: "ok" | "missing" | "down", options: { hold
   await page.evaluate(() => (window as unknown as HarnessWindow).tc?.ui.open("account"));
 }
 
+test("a real panel does not offer a section for a local node it cannot control", async ({ page }) => {
+  await boot(page, "ok");
+  await expect(overview(page)).toBeVisible();
+  await expect(panel(page).getByText("Local TinyCloud", { exact: true })).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as HarnessWindow).tc?.ui.open("local-tinycloud"));
+  await expect(overview(page)).toBeVisible();
+  await expect(panel(page).locator('section[data-section="local-tinycloud"]')).toHaveCount(0);
+});
+
 test("while the account read is still out, the known DID and the app name are already on screen", async ({ page }) => {
   await boot(page, "ok", { hold: true });
   await expect(overview(page).getByText("Loading account…")).toBeVisible();

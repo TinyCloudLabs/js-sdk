@@ -102,7 +102,8 @@ function effectiveListPrefix(logicalPath = "", options?: { trailingSlash?: boole
 
 async function kvGet(key: string): Promise<unknown> {
   const kv = ensureKv();
-  const result = await kv.get(key);
+  // File text, not parsed JSON: the decoders below take the stored text.
+  const result = await kv.get(key, { raw: true });
   if (!result.ok) {
     if (result.error?.code === "KV_NOT_FOUND") {
       throw createENOENT("get", key);
