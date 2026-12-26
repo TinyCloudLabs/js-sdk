@@ -21,15 +21,11 @@ import type {
 } from "@tinycloud/sdk-services/kv/replication";
 import { REPLICA_GATE_FILE } from "@tinycloud/sdk-services/kv/replication/contractConstants";
 import { gatedError } from "../errors";
-import { saltedHash } from "./saltedHash";
+import { principalHashOf, REPLICA_DENY_FLOOR_FILE as DENY_FLOOR_FILE } from "./shared";
+
+export { grantInstallHashOf, identityHashOf, principalHashOf, REPLICA_DENY_FLOOR_FILE } from "./shared";
 
 const GATE_FILE_VERSION = 1;
-/**
- * Durable deny floor beside the gate, written before each deny commits. It survives loss of the
- * gate file: a missing gate, or a gate behind this floor, fails closed instead of being recreated.
- */
-export const REPLICA_DENY_FLOOR_FILE = "replica-deny-floor.json";
-const DENY_FLOOR_FILE = REPLICA_DENY_FLOOR_FILE;
 
 interface DenyFloor {
   epoch: number;
@@ -54,20 +50,6 @@ function gateRefusal(gate: ReplicaGateReason, message: string) {
   return gatedError(gate, message);
 }
 
-/** Lowercase hex HMAC-SHA-256(salt, lower-cased principal DID). The only principal form stored. */
-export function principalHashOf(salt: string, principal: string): Promise<string> {
-  return saltedHash(salt, principal.toLowerCase());
-}
-
-/** Salted opaque identity id, derived before a guarded data operation. */
-export function identityHashOf(salt: string, identityKey: string): Promise<string> {
-  return saltedHash(salt, identityKey);
-}
-
-/** One account identity and signed CID, without persisting a plaintext CID in gate metadata. */
-export function grantInstallHashOf(salt: string, identityKeyHash: string, cid: string): Promise<string> {
-  return saltedHash(salt, `grantInstall\0${identityKeyHash}\0${cid}`);
-}
 function parseState(text: string): NodeGateState {
   let raw: unknown;
   try {

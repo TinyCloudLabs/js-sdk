@@ -30,7 +30,7 @@ export default defineConfig([
   {
     // The main-thread browser client (TC-19). ESM only: it resolves the
     // worker through `new URL("…", import.meta.url)`, which has no CJS form.
-    entry: { browser: "src/browser/index.ts" },
+    entry: { browser: "src/browser/index.ts", "profile-gate.browser": "src/profile-gate/browser.ts" },
     format: ["esm"],
     platform: "browser",
     target: "es2022",

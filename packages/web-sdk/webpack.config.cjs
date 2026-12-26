@@ -178,7 +178,8 @@ const replicaExternals = (moduleType) => ({ context, request }, callback) => {
     return;
   }
   if (request === "./replica-gated" && context === path.resolve(__dirname, "src")) {
-    callback(null, `${moduleType} @tinycloud/web-sdk/replica-gated`);
+    // Keep the browser ESM import lazy without changing the CommonJS require.
+    callback(null, `${moduleType === "module" ? "import" : moduleType} @tinycloud/web-sdk/replica-gated`);
     return;
   }
   if (request === LINKS_REQUEST) {

@@ -3,7 +3,7 @@ import type { HostContext, PanelSection, SectionStatus } from "../slots";
 import { registerPanelStrings } from "../strings-panel";
 import { LOCAL_TINYCLOUD_STRINGS } from "./local-tinycloud.strings";
 import { viewStatus } from "./status";
-import { alwaysAvailable, mountPlaceholder } from "./placeholder";
+import { mountPlaceholder } from "./placeholder";
 import { actionButton, icon, statusNode, UI_STYLE } from "./ui";
 import { applyResult, createStateLine, settle, startLoading, textLine } from "./view-body";
 
@@ -86,7 +86,7 @@ export const localTinycloudSection: PanelSection = {
   labelCode: "nav.local-tinycloud",
   icon: "monitor",
   summaryCode: "local-tinycloud.summary",
-  isAvailable: alwaysAvailable,
+  isAvailable: (ctx) => ctx.client()?.data?.setLocalNodeEnabled !== undefined,
   status: (ctx) =>
     viewStatus(ctx, ctx.data.latest("localNode"), (node): SectionStatus => {
       const glance = GLANCE[node.connection];
@@ -331,7 +331,7 @@ export const localTinycloudSection: PanelSection = {
 
     async function setOn(on: boolean): Promise<void> {
       const src = source;
-      if (src === undefined) return;
+      if (!src?.setLocalNodeEnabled) return;
       const at = epoch;
       busy = true;
       attempted = on;

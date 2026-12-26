@@ -88,6 +88,10 @@ manifest. Deploy the client and worker together, preserving their relative paths
 Bundlers such as Vite resolve this literal URL into their own emitted worker
 asset and may transform its bytes and append a separate bundle fingerprint.
 
+With esbuild (`--bundle --format=esm`), copy `node_modules/@tinycloud/replica/dist/kv-storage.worker.*.js`
+beside the emitted JavaScript that references it, preserving the hashed filename.
+For a different layout, pass the deployed URL to `indexedDbReplicaStorage({ worker })`.
+
 The package also exports `@tinycloud/replica/kv-storage/worker` as the stable
 `kv-storage.worker.js` path for explicit `?url` imports/custom worker layouts.
 Its bytes match the SHA-256-named file, but its URL is **not** immutable. Hosts
