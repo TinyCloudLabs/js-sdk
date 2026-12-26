@@ -1,6 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { canonicalize, didKeyFromEd25519PublicKey, fromBase64Url, toBase64Url } from "@tinycloud/share-envelope";
 import { createLink, isLinkError, linkIssuerPublicKey, resolveLink, verifyEd25519Strict, type LinkSigner, type LinkTransportOptions } from "@tinycloud/share-envelope/links";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 
 /**
  * Short links for TinyCloud's own shares (TC-3194): `https://<app>/s/<id>#v=4&k=…&c=…`, a links-API record of
@@ -157,7 +158,7 @@ export async function publishNativeShareLink(input: PublishNativeShareLinkInput)
         linkOrigin: input.linkOrigin,
         expiresAt: input.expiresAt,
         ...(input.now === undefined ? {} : { now: input.now }),
-        ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+        fetch: ((url, init) => fetchWithoutRedirect(input.fetch ?? globalThis.fetch, url, init)) as typeof globalThis.fetch,
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
@@ -206,7 +207,7 @@ export async function openNativeShareLink(link: string, input: OpenNativeShareLi
       trustedOrigins: input.trustedOrigins,
       apiOrigin: input.apiOrigin,
       ...(input.now === undefined ? {} : { now: input.now }),
-      ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+      fetch: ((url, init) => fetchWithoutRedirect(input.fetch ?? globalThis.fetch, url, init)) as typeof globalThis.fetch,
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });

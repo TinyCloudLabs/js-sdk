@@ -60,6 +60,29 @@ function refusedInvocationCid(error) {
   const cid = fieldOf(fieldOf(error instanceof CourierError ? error.cause : error, "meta"), "invocationProofCid");
   return typeof cid === "string" && cid.length > 0 ? cid : void 0;
 }
+function formatBytes(bytes2) {
+  if (bytes2 < 1024)
+    return `${bytes2} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value2 = bytes2 / 1024;
+  let unit = 0;
+  for (; value2 >= 1024 && unit < units.length - 1; unit++)
+    value2 /= 1024;
+  return `${value2.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+function withStorageTotals(error) {
+  const code3 = fieldOf(error, "code");
+  if (code3 !== "STORAGE_QUOTA_EXCEEDED" && code3 !== "STORAGE_LIMIT_REACHED")
+    return error;
+  const account = fieldOf(fieldOf(error, "meta"), "account");
+  const [used, limit, plan] = [fieldOf(account, "usedBytes"), fieldOf(account, "limitBytes"), fieldOf(account, "plan")];
+  if (!isByteCount(used) || !isByteCount(limit) || limit === 0)
+    return error;
+  const planned = typeof plan === "string" && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/.test(plan) ? ` (${plan} plan)` : "";
+  return { ...error, message: `${error?.message}
+${formatBytes(used)} used of ${formatBytes(limit)}${planned}.
+Free up space or upgrade: https://account.tinycloud.xyz/storage` };
+}
 function unwrap(r, what) {
   if (r && typeof r === "object" && "ok" in r) {
     const res = r;
@@ -74,7 +97,7 @@ function unwrap(r, what) {
 function isAuthorizationRefusal(error) {
   return httpStatuses(error).some((status2) => status2 === 401 || status2 === 403) || ["AUTH_UNAUTHORIZED", "AUTH_FORBIDDEN", "PERMISSION_DENIED", "AUTH_DELEGATION_REVOKED", "AUTH_DELEGATION_ANCESTOR_REVOKED"].includes(String(fieldOf(error, "code")));
 }
-var CourierError, EXIT_PENDING, CourierPending, TRANSIENT_CODES;
+var CourierError, EXIT_PENDING, CourierPending, TRANSIENT_CODES, isByteCount;
 var init_errors = __esm({
   "../courier/dist/errors.js"() {
     "use strict";
@@ -99,6 +122,7 @@ var init_errors = __esm({
       }
     };
     TRANSIENT_CODES = ["NETWORK_ERROR", "ECONNRESET", "ETIMEDOUT", "NODE_NOT_RESPONDING"];
+    isByteCount = (value2) => typeof value2 === "number" && Number.isSafeInteger(value2) && value2 >= 0;
   }
 });
 
@@ -18997,8 +19021,8 @@ function storedForm(value2) {
 async function attemptPut(kv2, key, value2, options) {
   try {
     const r = await kv2.put(key, value2, { ...FULL, ...options });
-    if (r && typeof r === "object" && r.ok === false && transientWrite(r.error))
-      return { unknown: r.error };
+    if (r && typeof r === "object" && r.ok === false)
+      return transientWrite(r.error) ? { unknown: r.error } : { r: { ...r, error: withStorageTotals(r.error) } };
     return { r };
   } catch (error) {
     if (transientWrite(error))

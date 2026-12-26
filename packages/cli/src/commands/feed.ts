@@ -41,6 +41,7 @@ import { importFeedPreparedBundle } from "../feed/import.js";
 import { prepareFeedCard } from "../feed/card-check.js";
 import { latestPublishedCard, withdrawFeedCard } from "../feed/withdraw.js";
 import type { WithdrawnFeedCard } from "../feed/withdraw.js";
+import { answerFeedCardElsewhere, parseReportedAnswer } from "../feed/answered.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
 
 function value<T>(result: Result<T>): T {
@@ -176,6 +177,16 @@ export async function runFeedWithdraw(options: { card: string }, command: Comman
       try {
         const { output } = await context(command);
         outputJson(await withdrawFeedCard(output, options.card));
+      } catch (error) { return handleError(error); }
+}
+
+export async function runFeedAnswered(options: { card: string; choice?: string; text?: string; where: string; at?: string }, command: Command): Promise<void> {
+      try {
+        const report = parseReportedAnswer(options);
+        const { output, responses } = await context(command);
+        const result = await answerFeedCardElsewhere({ output, responses }, options.card, report);
+        if ("answeredInFeed" in result) process.stderr.write("The owner already answered this card in the Feed. That answer stands; nothing was written.\n");
+        outputJson(result);
       } catch (error) { return handleError(error); }
 }
 

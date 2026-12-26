@@ -124,6 +124,8 @@ export interface IPrefixedKVService {
    *
    * Returns keys that match the prefix, with keys returned relative
    * to the prefix when removePrefix is true (default for prefixed service).
+   * With `path`, keys keep it (`list({ path: 'data' })` returns
+   * `data/user.json`), so every returned key can be passed to `get`.
    *
    * @param options - Optional list configuration
    * @returns Result with array of matching keys
@@ -412,12 +414,20 @@ export class PrefixedKVService implements IPrefixedKVService {
    * List keys within this prefix.
    */
   async list(options?: Omit<KVListOptions, 'prefix'>): Promise<Result<KVListResponse>> {
-    // List uses the prefix directly, and by default removes the prefix from results
-    const removePrefix = options?.removePrefix ?? true;
-    return this._kv.list({
+    // List uses the prefix directly, and by default removes the prefix from results.
+    // The service's own removePrefix would remove `path` as well, so strip here.
+    const response = await this._kv.list({
       ...options,
       prefix: this._prefix,
-      removePrefix,
+      removePrefix: false,
+    });
+    if (!response.ok || options?.raw || !this._prefix || options?.removePrefix === false) return response;
+    const viewPrefix = `${this._prefix}/`;
+    return ok({
+      ...response.data,
+      keys: response.data.keys.map((key) =>
+        key.startsWith(viewPrefix) ? key.slice(viewPrefix.length) : key
+      ),
     });
   }
 

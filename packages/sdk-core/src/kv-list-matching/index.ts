@@ -21,6 +21,8 @@ import type {
  * `withPrefix` ({@link IPrefixedKVService}).
  */
 export interface KVListSource {
+  /** Set on a `withPrefix` view, whose `list` keeps `path` on the keys it returns. */
+  readonly prefix?: string;
   list(options?: Omit<KVListOptions, "prefix">): Promise<Result<KVListResponse>>;
 }
 
@@ -171,10 +173,10 @@ export async function listMatching(
   const folder = prefix.slice(0, split);
   const partial = prefix.slice(split);
 
-  // `removePrefix` is always on for the underlying list, so keys come back
-  // relative to the folder whatever the source's default is (a prefixed view
-  // strips by default, a plain service does not). The caller's own
-  // `removePrefix` only decides what we hand back.
+  // `removePrefix` is always on for the underlying list, so a plain service
+  // returns keys relative to the folder and a prefixed view returns them
+  // relative to itself; the loop below strips the folder from the latter. The
+  // caller's own `removePrefix` only decides what we hand back.
   const { removePrefix, ...pageOptions } = options ?? {};
 
   const names: string[] = [];
@@ -199,7 +201,8 @@ export async function listMatching(
     // folder-relative key means "the segment after the folder starts with the
     // partial". A match that also has children returns the key and its
     // descendants, exactly as `list` reports them.
-    for (const name of page.data.keys) {
+    for (const key of page.data.keys) {
+      const name = kv.prefix !== undefined && key.startsWith(folder) ? key.slice(folder.length) : key;
       if (name.startsWith(partial)) names.push(name);
     }
 

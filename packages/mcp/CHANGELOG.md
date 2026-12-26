@@ -1,5 +1,76 @@
 # @tinycloud/mcp
 
+## 0.21.9
+
+### Patch Changes
+
+- 8f053c5: Read personal records of several apps, or the app list together with an app, in one call when they were approved separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+- Updated dependencies [8f053c5]
+  - @tinycloud/operations@0.17.8
+
+## 0.21.8
+
+### Patch Changes
+
+- 1c671bb: Restore first personal-record saves after approving the app list and the app separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
+## 0.21.7
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.4
+- @tinycloud/operations@0.17.6
+- @tinycloud/sdk-core@3.40.4
+
+## 0.21.6
+
+### Patch Changes
+
+- Updated dependencies [b70b872]
+  - @tinycloud/sdk-core@3.40.3
+  - @tinycloud/node-sdk@3.40.3
+  - @tinycloud/operations@0.17.5
+
+## 0.21.5
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+- @tinycloud/operations@0.17.4
+
+## 0.21.4
+
+### Patch Changes
+
+- 6c38708: Keep `tinycloud_connect` in `tools/list` on `/chatgpt/mcp`, `/claude/mcp`, `/grok/mcp` and `/muse/mcp` after the account is connected, as before 0.17.0. `/mcp` still hides `connect_account` once connected, and `?read_only=true` and `?toolsets=` still narrow the list.
+
+  Details: TC-4783
+
+## 0.21.3
+
+### Patch Changes
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/node-sdk@3.40.0
+  - @tinycloud/sdk-core@3.40.0
+  - @tinycloud/operations@0.17.3
+
+## 0.21.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.39.1
+- @tinycloud/operations@0.17.2
+
 ## 0.21.1
 
 ### Patch Changes

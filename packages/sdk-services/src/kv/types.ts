@@ -229,7 +229,8 @@ export interface KVListOptions {
 
   /**
    * Whether to remove the prefix from returned keys.
-   * When true, keys are returned relative to the prefix.
+   * When true, keys are returned relative to the prefix and `path` together.
+   * On a `withPrefix` view, only the view's prefix is removed and `path` stays.
    */
   removePrefix?: boolean;
 

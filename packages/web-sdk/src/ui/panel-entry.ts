@@ -5,7 +5,7 @@
  * sections and PANEL_CSS into it. The host reaches this module only through
  * dynamic import(), which is the one exception to ts-no-dynamic-import.
  */
-import type { ActionResult, PanelDataSource, PanelView, RevokeOutcome } from "./data";
+import type { PanelDataSource, PanelView, RevokeOutcome } from "./data";
 import { PANEL_VIEWS } from "./data";
 import type { LayoutOptions, NavItem, PanelHandle, PanelOptions, ShellLayout } from "./panel";
 import { livePanelData, onLivePanelDataChange } from "./panel-data-entry";
@@ -38,7 +38,7 @@ export interface ShellPanel extends PanelHandle {
   restoreFocus(): boolean;
 }
 
-const NOT_READY: ActionResult & RevokeOutcome = { ok: false, code: "stale" };
+const NOT_READY: RevokeOutcome = { ok: false, code: "stale" };
 
 /**
  * The client's data as sections see it. Before the live source is armed, reads
@@ -77,7 +77,6 @@ function proxyFor(client: PanelClient): PanelDataSource {
     storage: (options) => real?.storage(options) ?? viewLoading(),
     delegations: (cursor) => real?.delegations(cursor) ?? viewLoading(),
     revoke: (cid) => real?.revoke(cid) ?? NOT_READY,
-    setLocalNodeEnabled: (enabled) => real?.setLocalNodeEnabled(enabled) ?? NOT_READY,
   } as PanelDataSource;
 }
 

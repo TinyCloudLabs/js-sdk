@@ -1,3 +1,4 @@
+import { fetchWithoutRedirect } from "./no-redirect.js";
 
 /** The signed, app-neutral receipt accepted by OpenCredentials' invitation endpoint. */
 export interface CredentialInvitationReceipt {
@@ -122,10 +123,9 @@ export async function deliverCredentialInvitation(input: {
   const fetchFn = input.fetchFn ?? globalThis.fetch;
   let response: Response;
   try {
-    response = await fetchFn(`${credentialsOrigin}/v1/credential-invitations`, {
+    response = await fetchWithoutRedirect(fetchFn, `${credentialsOrigin}/v1/credential-invitations`, {
       method: "POST",
       credentials: "omit",
-      redirect: "error",
       referrerPolicy: "no-referrer",
       headers: {
         accept: "application/json",
