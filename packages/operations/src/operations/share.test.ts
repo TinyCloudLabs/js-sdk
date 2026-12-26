@@ -13,7 +13,7 @@ import {
   type NativeSharingService,
 } from "@tinycloud/share-sdk";
 
-import type { OperationContext, RuntimeOperationContext } from "../contract.js";
+import type { CapabilityRequirement, OperationContext, RuntimeOperationContext } from "../contract.js";
 import {
   executeShareManage,
   executeShareOpen,
@@ -32,6 +32,7 @@ const OWNER_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:default`;
 const NODE_ORIGIN = "https://node.tinycloud.test";
 const NODE_DID = "did:key:z6Mknodetest111111111111111111111111111111111111";
 const SHARE_ORIGIN = "https://share.tinycloud.xyz";
+const REVOKED_CID = "bafkr4idw2yknvcxb2tn5ptmwtapcpluos3rrmgm67ztz5wlls3tzyhgwpu";
 
 interface FakeShareHarness {
   readonly context: OperationContext;
@@ -497,34 +498,77 @@ describe("TC-1469 MCP share operations", () => {
     }
   });
 
-  test("artifacts are read from the approved default space when the connection's own session is for the account space", async () => {
-    const h = makeHarness();
-    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
-    if (published.status !== "ok") throw new Error("publish failed");
-    const artifactId = published.output.artifactId!;
+  const kvGrant = (space: string, path: string, ...actions: string[]): CapabilityRequirement => ({
+    service: "tinycloud.kv", space: OWNER_SPACE.replace(/:default$/, `:${space}`), path, actions: actions.map((action) => `tinycloud.kv/${action}`),
+  });
+  const approvedDefault = kvGrant("default", "artifacts/", "get", "list", "metadata");
 
-    // A hosted connection: its session covers only the account space, and the approval it asks for covers default.
-    const accountSpace = OWNER_SPACE.replace(/:default$/, ":account");
-    const node = h.context.runtime!.node as ShareNode;
-    const context: OperationContext = {
-      summary: { ...h.context.summary, space: accountSpace },
-      runtime: {
-        granted: [],
-        node: {
-          ...node,
-          spaceId: accountSpace,
-          restorableSession: { ...node.restorableSession!, spaceId: accountSpace },
-          kvForSpace: (space: string) => space === OWNER_SPACE ? node.kvForSpace(space) : {
-            list: async () => ({ ok: false, error: { code: "AUTH_UNAUTHORIZED", message: `Unauthorized Action: ${space}` } }),
-          },
-        } as unknown as ShareNode,
-      },
-    };
+  const read = {
+    open_share: (context: OperationContext, artifactId: string, ports: SharePorts) => executeShareOpen(context, { artifactId }, ports),
+    "manage_shares versions": (context: OperationContext, artifactId: string, ports: SharePorts) =>
+      executeShareManage(context, { action: "versions", artifactId }, ports),
+  };
+  const readOutput = {
+    open_share: { mode: "artifact", version: 1, content: "# Plan" },
+    "manage_shares versions": { versions: [{ version: 1, complete: true }] },
+  };
 
-    const opened = await executeShareOpen(context, { artifactId }, h.ports);
-    expect(opened).toMatchObject({ status: "ok", output: { mode: "artifact", artifactId, version: 1, content: "# Plan" } });
-    const versions = await executeShareManage(context, { action: "versions", artifactId }, h.ports);
-    expect(versions).toMatchObject({ status: "ok", output: { versions: [{ version: 1, complete: true, shares: [published.output.shareId] }] } });
+  describe.each(["open_share", "manage_shares versions"] as const)("%s", (tool) => {
+    test.each([
+      { who: "a hosted connection", session: "account", stored: "default", granted: [kvGrant("account", "spaces/", "get", "list"), kvGrant("account", "applications/", "get", "list"), approvedDefault] },
+      { who: "an onboarded owner", session: "applications", stored: "applications", granted: [kvGrant("account", "spaces/", "get", "list"), kvGrant("applications", "", "get", "list", "put", "del", "metadata"), approvedDefault] },
+      { who: "a profile with another primary space", session: "workbench", stored: "workbench", granted: [kvGrant("workbench", "", "get", "list", "put"), approvedDefault] },
+      { who: "an account session that holds artifacts there", session: "account", stored: "account", granted: [kvGrant("account", "artifacts/", "get", "list", "put"), approvedDefault] },
+    ])("$who reads artifacts in the $stored space", async ({ session, stored, granted }) => {
+      const h = makeHarness();
+      const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+      if (published.status !== "ok") throw new Error("publish failed");
+      const artifactId = published.output.artifactId!;
+
+      const sessionSpace = OWNER_SPACE.replace(/:default$/, `:${session}`);
+      const node = h.context.runtime!.node as ShareNode;
+      const spacesRead = new Set<string>();
+      const context: OperationContext = {
+        summary: { ...h.context.summary, space: sessionSpace },
+        runtime: {
+          granted,
+          node: {
+            ...node,
+            spaceId: sessionSpace,
+            restorableSession: { ...node.restorableSession!, spaceId: sessionSpace },
+            kvForSpace(space: string) {
+              spacesRead.add(space.split(":").at(-1)!);
+              return node.kvForSpace(space);
+            },
+          } as unknown as ShareNode,
+        },
+      };
+
+      expect(await read[tool](context, artifactId, h.ports)).toMatchObject({ status: "ok", output: { artifactId, ...readOutput[tool] } });
+      expect([...spacesRead]).toEqual([stored]);
+    });
+
+    test("a delegated session without a signed owner session still reads no space", async () => {
+      const h = makeHarness();
+      const context: OperationContext = {
+        ...h.context,
+        runtime: { granted: [approvedDefault], node: { ...(h.context.runtime!.node as ShareNode), restorableSession: undefined } as ShareNode },
+      };
+      expect(await read[tool](context, "art_0123456789abcdef", h.ports)).toMatchObject({ status: "error", error: { code: "AUTH_REQUIRED" } });
+    });
+
+    test.each([
+      { refusal: "a revoked approval", message: `Failed to list keys: 401 - delegation-revoked: ${REVOKED_CID}`, error: { code: "AUTH_REQUIRED", details: { reason: "delegation_revoked", revokedCid: REVOKED_CID } } },
+      { refusal: "any other refusal", message: "Failed to list keys: 401 - Unauthorized Action: default/kv/artifacts/ / tinycloud.kv/list", error: { code: "NODE_ERROR" } },
+    ])("$refusal is reported as $error.code", async ({ message, error }) => {
+      const h = makeHarness();
+      const node = {
+        ...(h.context.runtime!.node as ShareNode),
+        kvForSpace: () => ({ list: async () => ({ ok: false, error: { service: "kv", code: "AUTH_UNAUTHORIZED", message, meta: { status: 401 } } }) }),
+      } as unknown as ShareNode;
+      const outcome = await read[tool]({ ...h.context, runtime: { node, granted: [] } }, "art_0123456789abcdef", h.ports);
+      expect(outcome).toMatchObject({ status: "error", error });
+    });
   });
 
   test("email share publishes without leaking link, opens with email-claim notice, and revokes both policy roots", async () => {

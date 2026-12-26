@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   extractSiweExpiration,
   type IKVService,
+  type PermissionEntry,
   type TinyCloudNode,
 } from "@tinycloud/node-sdk";
 import {
@@ -37,6 +38,7 @@ import {
   ARTIFACT_MANIFEST_NAME,
   ArtifactError,
   artifactVersionFilePath,
+  artifactVersionsPrefix,
   assertArtifactId,
   listArtifactVersions,
   newArtifactId,
@@ -57,9 +59,11 @@ import type {
   RuntimeOperationContext,
   TinyCloudPosture,
 } from "../contract.js";
+import { evaluateOperationAuthority } from "../authority.js";
 import { operationError, type OperationErrorCode } from "../errors.js";
+import { authorizationFailure, nodeRevocationOf } from "../kv-failure.js";
 import { openProfileShareHistory } from "../share-history.js";
-import { resolveGenericKvSpace, runtimeContext } from "./exploration.js";
+import { resolveGenericKvSpace, resolveSpace, runtimeContext } from "./exploration.js";
 import { executeShareEmailOperation, type ShareEmailInput, type ShareEmailOutput } from "./share-email.js";
 
 const SHARE_ORIGIN = "https://share.tinycloud.xyz";
@@ -532,6 +536,30 @@ async function planShareManage(
   return [];
 }
 
+/**
+ * The space to read an artifact from: the session's own, where publishing stores it. A hosted connection's session is
+ * for the account space and has no list access to artifacts there, so it can hold none; it reads the default space,
+ * which the authority planners asked for.
+ */
+function artifactReadSpace(context: OperationContext, node: ShareNode, artifactId: string): string | undefined {
+  const own = node.restorableSession?.spaceId;
+  if (own?.split(":").at(-1) !== "account") return own;
+  const runtime = runtimeContext(context);
+  const readable = evaluateOperationAuthority(
+    runtime.runtime.granted as unknown as PermissionEntry[],
+    [{ service: "tinycloud.kv", space: own, path: artifactVersionsPrefix(artifactId), actions: ["tinycloud.kv/list"] }],
+    (space) => resolveSpace(runtime, space),
+  ).satisfied;
+  return readable ? own : resolveGenericKvSpace(runtime, "default");
+}
+
+/** A node refusal naming a revoked approval keeps its details, from which the hosted server offers a new approval. */
+function artifactListFailure(error: unknown): OperationExecutionOutcome<never> {
+  const cause = error instanceof ArtifactError ? error.cause : undefined;
+  const revoked = nodeRevocationOf(cause) === undefined ? undefined : authorizationFailure(cause, "list artifact versions");
+  return revoked ?? fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+}
+
 // ============================================================================
 // Executors
 // ============================================================================
@@ -751,13 +779,14 @@ export async function executeShareOpen(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    // The space planShareOpen names: a connection's own session can be for another one.
-    const store = kvArtifactStore(node.kvForSpace(resolveGenericKvSpace(runtimeContext(context), "default")));
+    const artifactSpaceId = artifactReadSpace(context, node, artifactId);
+    if (artifactSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to read artifacts from.");
+    const store = kvArtifactStore(node.kvForSpace(artifactSpaceId));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+      return artifactListFailure(error);
     }
     const complete = summaries.filter((entry) => entry.complete && entry.manifest !== undefined);
     if (complete.length === 0) {
@@ -1063,13 +1092,14 @@ export async function executeShareManage(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    // The space planShareManage names, as in executeShareOpen.
-    const store = kvArtifactStore(node.kvForSpace(resolveGenericKvSpace(runtimeContext(context), "default")));
+    const artifactSpaceId = artifactReadSpace(context, node, artifactId);
+    if (artifactSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to list artifacts from.");
+    const store = kvArtifactStore(node.kvForSpace(artifactSpaceId));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+      return artifactListFailure(error);
     }
     let records: readonly SenderShareRecord[] = [];
     try { records = await history.list(); } catch { records = []; }

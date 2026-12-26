@@ -1428,7 +1428,11 @@ test.skipIf(!nodeBinary)(`${resourcePath} saves a first personal record with sep
 }, 60_000);
 }
 
-test.skipIf(!nodeBinary)("/mcp opens an artifact the owner already has and lists its versions after one approval", async () => {
+for (const { tool, args, output } of [
+  { tool: "open_share", args: {}, output: { mode: "artifact", version: 1, content: "# Plan" } },
+  { tool: "manage_shares", args: { action: "versions" }, output: { versions: [{ version: 1, complete: true }] } },
+]) {
+test.skipIf(!nodeBinary)(`/mcp ${tool} reads the owner's artifact after approval, and again after a revoked approval is renewed`, async () => {
   const host = await startLocalNode(nodeBinary!);
   installMcpRegistryFixture(host);
   const owner = new TinyCloudNode({
@@ -1459,15 +1463,25 @@ test.skipIf(!nodeBinary)("/mcp opens an artifact the owner already has and lists
     expect(await fakeOpenKey().delivery(id, () => call("connect_account", {}))).toEqual({ status: "stored" });
   };
   await approve(String(first.approvalUrl));
-  const asked = await call("open_share", { artifactId });
+  const read = () => call(tool, { ...args, artifactId });
+  const asked = await read();
   expect(asked.status).toBe("authority_required");
   await approve(String(record(asked.approval).url));
+  expect(await read()).toMatchObject({ status: "ok", output: { artifactId, ...output } });
 
-  expect(await call("open_share", { artifactId }))
-    .toMatchObject({ status: "ok", output: { mode: "artifact", artifactId, version: 1, content: "# Plan" } });
-  expect(await call("manage_shares", { action: "versions", artifactId }))
-    .toMatchObject({ status: "ok", output: { versions: [{ version: 1, complete: true }] } });
+  const grants = JSON.parse(await readFile(
+    join(stateDir, "tenants", tenantId!, ".tinycloud/profiles/agent/additional-delegations.json"), "utf8",
+  )) as { delegation: { cid: string } }[];
+  const revoked = await fetch(`${host}/revoke`, {
+    method: "POST", headers: { Authorization: await owner.signOwnerRevocation(grants[0]!.delegation.cid) },
+  });
+  expect(revoked.status).toBe(200);
+  const again = await read();
+  expect(again).toMatchObject({ status: "authority_required", missing: asked.missing });
+  await approve(String(record(again.approval).url));
+  expect(await read()).toMatchObject({ status: "ok", output: { artifactId, ...output } });
 }, 60_000);
+}
 
 test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and restores tool access", async () => {
   const host = await startLocalNode(nodeBinary!);
