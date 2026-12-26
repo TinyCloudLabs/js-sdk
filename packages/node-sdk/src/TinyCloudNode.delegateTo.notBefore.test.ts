@@ -95,8 +95,6 @@ Expiration Time: ${sessionExpiry.toISOString()}${sessionStart === undefined ? ""
   Reflect.set(node, "auth", {
     resolveResourceDestinations: async () => [{ url: "https://tinycloud.test" }],
     nodeIdForHost: () => node.did,
-    nodeFeaturesKnown: true,
-    nodeFeatures: ["delegation-inherited-start-v1"],
     tinyCloudSession: {
       address: ADDRESS,
       chainId: 1,
@@ -118,6 +116,7 @@ async function withActivation<T>(fn: () => Promise<T>): Promise<T> {
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.origin === registry.url.origin) return originalFetch(input, init);
+      if (url.pathname === "/info") return Promise.resolve(Response.json({ protocol: 1, features: ["delegation-inherited-start-v1"] }));
       return Promise.resolve(Response.json({ activated: ["child-cid", "runtime-cid"], skipped: [] }));
     },
     { preconnect: originalFetch.preconnect },
@@ -380,34 +379,27 @@ describe("delegateTo default start", () => {
     });
   });
 
-  test("a parent that starts ahead of this clock is followed, not preceded", async () => {
-    await atWholeSecond(0, async (base) => {
-      const node = makeNode(farFuture(), sessionRecap, new Date(base + 30_000).toISOString());
-      await delegate(node, sessionPermission);
-      expect(signerCalls(node)[0][5]).toBe(base / 1000 + 30);
+  test("a parent that starts ahead of this clock: no start is signed, on both paths", async () => {
+    await atWholeSecond(900, async (base) => {
+      // Rounded up to the whole second, the first is ahead of now as well.
+      for (const ahead of [950, 30_000, 2 * 24 * 60 * MINUTE]) {
+        const session = makeNode(farFuture(), sessionRecap, new Date(base + ahead).toISOString());
+        await delegate(session, sessionPermission);
+        const runtime = await makeRuntimeNode(ucan({ nbf: (base + ahead) / 1000 }));
+        await delegate(runtime, runtimePermission);
+        expect([signerCalls(session)[0][5], signerCalls(runtime)[0][5]]).toEqual([undefined, undefined]);
+      }
+      const now = makeNode(farFuture(), sessionRecap, new Date(base).toISOString());
+      await delegate(now, sessionPermission);
+      expect(signerCalls(now)[0][5]).toBe(base / 1000);
     });
   });
 
-  test("a parent that starts at or after the expiry is refused and nothing is signed", async () => {
-    await atWholeSecond(0, async (base) => {
-      const session = makeNode(farFuture(), sessionRecap, new Date(base + MINUTE).toISOString());
-      await expect(delegate(session, sessionPermission, { expiry: MINUTE })).rejects.toThrow(/starts at .*, which is not before the delegation's expiry/);
-      expect(signerCalls(session)).toHaveLength(0);
-      await delegate(session, sessionPermission, { expiry: MINUTE + 1000 });
-      expect(signerCalls(session)).toHaveLength(1);
-
-      const runtime = await makeRuntimeNode(ucan({ nbf: base / 1000 + 90 }));
-      await expect(delegate(runtime, runtimePermission, { expiry: MINUTE })).rejects.toThrow(/is not before the delegation's expiry/);
-      expect(signerCalls(runtime)).toHaveLength(0);
-    });
-  });
-
-  test("a delegation shorter than the backdating still starts before it ends", async () => {
-    await atWholeSecond(999, async (base) => {
+  test("a delegation shorter than a minute carries no start", async () => {
+    await atWholeSecond(0, async () => {
       const node = makeNode(farFuture(), sessionRecap);
-      for (const expiry of [1, 1000, 30_000]) await delegate(node, sessionPermission, { expiry });
-      const now = base / 1000;
-      expect(signerCalls(node).map((call) => [call[5], call[4]])).toEqual([[now - 60, now + 1], [now - 60, now + 1], [now - 60, now + 30]]);
+      for (const expiry of [1000, 30_000, 59_999, MINUTE]) await delegate(node, sessionPermission, { expiry });
+      expect(signerCalls(node).map((call) => call[5] === undefined)).toEqual([true, true, true, false]);
     });
   });
 

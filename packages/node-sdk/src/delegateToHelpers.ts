@@ -15,7 +15,6 @@ import {
   SiweMessage,
   EXPIRY,
 } from "@tinycloud/sdk-core";
-import { PartialNodeWriteError } from "@tinycloud/sdk-services";
 
 /**
  * Convert legacy `createDelegation` params into one {@link PermissionEntry}
@@ -194,33 +193,13 @@ export function signedGrantStartSecs(authorization: string, siwe?: string): numb
 
 /**
  * The start `delegateTo` signs when the caller gives none: {@link DEFAULT_NOT_BEFORE_BACKDATE_SECS} before now, but
- * never before a start its parent was signed with (rounded up, so whole seconds never fall before it). A parent whose
- * start is ahead of this clock is followed, not refused: this clock may be the slow one, and the node decides.
+ * never before a start its parent was signed with (rounded up, so whole seconds never fall before it). `undefined`, for
+ * no start, when that would be later than `latestMs`.
  */
-export function defaultNotBeforeSecs(parentStarts: readonly (number | undefined)[], expiration: Date, nowMs: number): number {
+export function defaultNotBeforeSecs(parentStarts: readonly (number | undefined)[], nowMs: number, latestMs: number): number | undefined {
   const start = parentStarts.reduce<number>(
     (latest, parent) => parent === undefined ? latest : Math.max(latest, Math.ceil(parent)),
     Math.floor(nowMs / 1000) - DEFAULT_NOT_BEFORE_BACKDATE_SECS,
   );
-  if (start >= Math.floor(expiration.getTime() / 1000)) {
-    throw new Error(
-      `delegateTo: the grant it delegates from starts at ${new Date(start * 1000).toISOString()}, which is not before the delegation's expiry (${expiration.toISOString()})`,
-    );
-  }
-  return start;
-}
-
-/**
- * Whether activation failed because every node asked refused the delegation as outside its signed period, so that no
- * node holds it. The node answers the same for one that has ended and one that has not started.
- */
-export function refusedAsNotYetValid(error: unknown): boolean {
-  const refused = (cause: unknown): boolean => {
-    const { status, error: text } = (cause ?? {}) as { status?: unknown; error?: unknown };
-    return status === 401 && typeof text === "string" && text.trim() === "Delegation expired or not yet valid";
-  };
-  if (error instanceof PartialNodeWriteError) {
-    return error.succeeded.length === 0 && error.failed.length > 0 && error.failed.every(({ cause }) => refused(cause));
-  }
-  return error instanceof Error && refused((error as { cause?: unknown }).cause);
+  return start * 1000 <= latestMs ? start : undefined;
 }

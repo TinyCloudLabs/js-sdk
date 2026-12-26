@@ -1,29 +1,35 @@
 ---
 "@tinycloud/node-sdk": minor
 "@tinycloud/web-sdk": minor
+"@tinycloud/sdk-core": minor
 "@tinycloud/courier": patch
 "@tinycloud/cli": patch
 ---
 
-`delegateTo` now signs a start time on session-key delegations, so the node can renew them. This takes effect with a node whose `/info` lists the feature `delegation-inherited-start-v1` (1.26.61 and later). Without the `notBefore` option the start is 60 seconds before now, but never before the signed start of the grant it is delegated from. A `notBefore` you pass is used exactly as before, on every node.
+`delegateTo` now signs a start time on session-key delegations. The start makes a delegation eligible for renewal; the renewal itself takes a lease from the delegation's issuer. This applies when every node a delegation is sent to lists `delegation-inherited-start-v1` in its `/info` (1.26.61 and later), for signed-in and restored sessions.
 
-A delegation stays without a start, as before, when:
+The default start is 60 seconds before now, but never before the signed start of the grant the delegation is made from. It does not change the expiry. The signed period (expiry minus start) is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign at most that length.
 
-- the node does not list the feature, or its `/info` cannot be read (when a delegation goes to several nodes: when that is so for any of them);
-- the node refuses the default start as not yet valid, because your clock runs ahead of the node's. The delegation is then signed once more without a start. No wallet prompt is involved;
-- you pass `onPrepared`. A delegation prepared through it carries no default start, and `onPrepared` runs once in a single `delegateTo` of the node SDK, as before. The web SDK runs the whole `delegateTo` again after registering a missing space through OpenKey, also as before; `onPrepared` then runs for each of the two delegations, and the returned one is the last. Pass `notBefore` as well to sign a start;
-- it is signed by the wallet (`forceWalletSign`).
+**Passing on a delegation with a default start:** leave `notBefore` out or use one no earlier than that delegation's start. An earlier one is refused with 401. This is a change if you backdate: delegations made without `notBefore` had no start before, so an earlier `notBefore` was accepted. It also applies to recipients who use an earlier SDK version.
 
-The node renews a session-key delegation only if it carries a start. A wallet-signed one carries `Issued At` instead, which the node accepts for a renewal lease, as before.
+**Clocks:** the start is left out when the SDK can read a node's time and the start would be later than that. Where it cannot, as in most browsers, a node refuses the delegation with 401 if your clock is more than 60 seconds ahead of the node's. Correct the clock and delegate again.
 
-With a space on several nodes, a node whose clock is more than 60 seconds behind yours refuses the default start. If another node accepts it, `delegateTo` throws `PartialNodeWriteError`, and the delegation is live on the nodes that accepted it.
+**No default start** is signed when:
+
+- a node does not list the feature, is registered as read-only for the space, does not answer within 2 seconds, or one address is registered under two identities;
+- the delegation lasts less than a minute, or the session or grant it is made from ends within about two minutes;
+- the start of the grant it is made from is still ahead;
+- you pass `onPrepared`. Pass `notBefore` as well to sign a start;
+- the wallet signs it (`forceWalletSign`). It carries `Issued At` instead, which the node accepts for a lease.
+
+**A CID in an error message:** when `delegateTo` fails for a session-key delegation and a node may already hold it, the error's message now names its CID. The error keeps its type, and `cause` holds the original error or the node's answer. The CID identifies the delegation and does not contain it; use `onPrepared` to keep the delegation itself. Errors with `forceWalletSign` are unchanged.
+
+A requested `expiry` counts from the call to `delegateTo`. If it is reached before the delegation can be signed, `delegateTo` throws and signs nothing.
 
 If a node is taken back below 1.26.61, it refuses wallet recipients who open delegations made with a default start, and recipients who pass such a delegation on without a start. Sign in again, then delegate again.
 
-The start does not change the expiry, which counts from when the delegation is signed: when `/info` has to be read first, from after that read. A request `delegateTo` refuses itself, such as one the session does not cover, is refused before anything is read. A delegation's signed period is its expiry minus its start, so with the default start it is up to 60 seconds longer than the `expiry` you asked for; pass `notBefore: new Date()` to sign exactly that length.
+`createDelegation` and the other helpers that go through `delegateTo` behave the same. Courier counts renewal timing from when it issued a grant, as before. The setup link that `tinycloud onboard` prints is signed without a start and works as before.
 
-`createDelegation` and the other helpers that go through `delegateTo` behave the same.
-
-Courier counts renewal timing from when it issued a grant, as before. The setup link that `tinycloud onboard` prints is signed without a start and works as before.
+`resolveRegistryResource` in `@tinycloud/sdk-core` now also returns the `mode` (`read-write` or `read-only`) with which a signed v2 record lists each host for a space.
 
 Details: TC-4850

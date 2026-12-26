@@ -77,7 +77,6 @@ import {
   TinyCloud,
   checkNodeInfo,
   ProtocolMismatchError,
-  sameTinyCloudNode,
   TinyCloudSession,
   activateSessionWithHost,
   authorizationVerdictOf,
@@ -274,6 +273,7 @@ import {
   hostedOwnerProofRefusal,
   NodeUserAuthorization,
   type PreparedOpenKeyAuthorization,
+  type RoutedDestination,
   type SpaceHosting,
 } from "./authorization/NodeUserAuthorization";
 import { refuseCaveated } from "./authorization/caveatRefusal";
@@ -295,7 +295,6 @@ import {
   wholeSecondExpiry,
   signedGrantStartSecs,
   defaultNotBeforeSecs,
-  refusedAsNotYetValid,
 } from "./delegateToHelpers";
 import { NodeSecretsService } from "./NodeSecretsService";
 import type {
@@ -651,6 +650,8 @@ function createDefaultSessionKey(wasm: IWasmBindings): { manager: ISessionManage
   return { manager, keyId, jwk: JSON.parse(jwkStr) };
 }
 
+const sessionReplacedError = () => new Error("Service graph has been retired: its session was replaced or signed out.");
+
 /** One replaceable set of services bound to a single host/session authority. */
 class ServiceGraphLifetime {
   private readonly abortController = new AbortController();
@@ -722,7 +723,7 @@ class ServiceGraphLifetime {
 
   assertActive(): void {
     if (this.retired) {
-      throw new Error("Service graph has been retired: its session was replaced or signed out.");
+      throw sessionReplacedError();
     }
   }
 
@@ -815,7 +816,40 @@ function assertDelegationActivated(result: SpaceHostResult, delegation: Portable
   const detail = result.success
     ? `the node skipped ${[...new Set(skipped)].join(", ")} (space not hosted on the node)`
     : describeHostFailure(result);
-  throw Object.assign(new Error(`Failed to activate delegation with host: ${detail}`), { cause: result });
+  const message = `Failed to activate delegation with host: ${detail}`;
+  throw Object.assign(new Error(mayHoldGrant(result) ? withPreparedCid(message, delegation.cid) : message), { cause: result });
+}
+
+/** Whether a node that gave this answer may hold the grant: it accepted it, or a server error leaves that open. */
+function mayHoldGrant(result: SpaceHostResult): boolean {
+  return result.success || result.status >= 500;
+}
+
+/** The CID identifies the one grant that was submitted; it does not carry the grant's token. */
+function withPreparedCid(message: string, cid: string): string {
+  return `${message.replace(/\.?$/, ".")} Delegation ${cid} may already be active.`;
+}
+
+/**
+ * An activation failure that leaves open whether a node holds the grant, as a new error of the same type whose message
+ * names the grant and whose `cause` is what was thrown. Every other failure is returned as it is.
+ */
+function namePreparedGrant(thrown: unknown, cid: string): unknown {
+  if (!(thrown instanceof Error)) return thrown;
+  const message = withPreparedCid(thrown.message, cid);
+  if (thrown instanceof PartialNodeWriteError) {
+    return Object.assign(new PartialNodeWriteError(thrown.succeeded, thrown.failed), { message, cause: thrown });
+  }
+  if (thrown instanceof NodeNotRespondingError) {
+    return Object.assign(new NodeNotRespondingError(thrown.hosts, thrown), { message });
+  }
+  // The node answered 200 and skipped a space the registry routes to it.
+  if (thrown instanceof ResourceNotRoutedError) {
+    return Object.assign(new ResourceNotRoutedError(thrown.resource), { message, cause: thrown });
+  }
+  // `DOMException.message` is read-only, so it is given to the constructor.
+  if (thrown.name === "AbortError") return Object.assign(new DOMException(message, "AbortError"), { cause: thrown });
+  return thrown;
 }
 
 function ownerDelegationPermissions(
@@ -1149,8 +1183,8 @@ export interface DelegateToOptions {
   /**
    * Override expiry. ms-format string ("7d", "1h") or raw milliseconds. Default 7 d (`EXPIRY.SESSION_MS`). When any entry is
    * an encryption grant on a secret's key (or keys under `secrets`), the default is 1 h and an expiry over 7 d is capped to
-   * 7 d (TC-3801); the returned `delegation.expiry` is the expiry signed. It counts from when the delegation is signed: when
-   * the node's `/info` is read for the default start (see `notBefore`), from after that read.
+   * 7 d (TC-3801); the returned `delegation.expiry` is the expiry signed. It counts from the call; nothing is signed when it
+   * is reached before the nodes for the delegation are known.
    */
   expiry?: string | number;
   /**
@@ -1160,22 +1194,26 @@ export interface DelegateToOptions {
    * expiry delegateTo will sign, after the session cap and, on the runtime-grant path, the runtime grant's own end), or not a valid Date, and with `forceWalletSign`, whose SIWE
    * path cannot carry it.
    *
-   * Default, on a node whose `/info` lists `delegation-inherited-start-v1`: 60 seconds before now, but never before the
-   * signed start of the grant it is delegated from. The delegation's signed period is its expiry minus this start, so by
-   * default it is up to 60 seconds longer than the requested `expiry`; the start does not change the expiry. If a node is
-   * taken back below 1.26.61, it refuses wallet recipients who open delegations made with a default start, and recipients
-   * who pass such a delegation on without a start. Sign in again, then delegate again.
+   * If you pass on a grant that has a default start, leave this option out or use a start no earlier than that grant's: an
+   * earlier one is refused with 401. An explicit start is signed as given.
    *
-   * By default the delegation stays without a start: on a node that does not list the feature or whose `/info` cannot be
-   * read (with several nodes: when that is so for any of them); when the node refuses the default start as not yet valid
-   * (this clock runs ahead of the node's), in which case the delegation is signed once more without one; with `onPrepared`;
-   * and on the `forceWalletSign` path.
+   * Without this option the delegation gets a default start when every node it is sent to lists
+   * `delegation-inherited-start-v1` in its `/info`: 60 seconds before now, but never before the signed start of the grant it
+   * is delegated from. Its signed period (expiry minus start) is then up to 60 seconds longer than the requested `expiry`.
+   * It gets none when a node does not list the feature, is registered as read-only for the space or does not answer within
+   * 2 seconds; when the session, the grant it is delegated from or the delegation itself ends too soon to ask; when the
+   * start would be later than now, by this clock or by a node's `Date` header where it can be read; with `onPrepared`; and
+   * with `forceWalletSign`.
    *
-   * When the delegation is signed once more, revoking the returned one does not cover the one the node refused. That one
-   * ends at the same expiry, with the session or grant it was signed under, or when it is revoked by its own CID.
+   * If a node is taken back below 1.26.61, it refuses wallet recipients who open delegations made with a default start, and
+   * recipients who pass such a delegation on without a start. Sign in again, then delegate again.
    *
-   * The node renews a session-key delegation only if it carries a start. A wallet-signed one (`forceWalletSign`) carries
-   * `Issued At` instead, which the node accepts for a renewal lease.
+   * A start makes a session-key delegation eligible for renewal. The renewal itself takes a lease from its issuer.
+   * A wallet-signed delegation (`forceWalletSign`) carries `Issued At` instead, which the node accepts for a lease.
+   *
+   * `delegateTo` signs and sends one delegation. When it fails for a session-key delegation and a node may already hold that
+   * delegation, the error's message names its CID. The CID identifies it and does not contain it: use `onPrepared` to keep
+   * the delegation itself. Errors with `forceWalletSign` do not name it.
    */
   notBefore?: Date;
   /** Force the wallet-signed SIWE path even if the caps are derivable. Default false. */
@@ -1324,6 +1362,24 @@ type DelegationPlan =
 
 /** What a grant is signed for: its space, and the actions by short service name and path. */
 type GrantContents = { spaceId: string; abilities: AbilitiesMap };
+
+/** One resolved routing decision, shared by feature discovery and activation. */
+type ActivationPlan = {
+  readonly targets: readonly {
+    readonly destination: ResourceDestination;
+    readonly spaces: readonly string[];
+  }[];
+  readonly routedSpaces: readonly string[];
+  /** One URL was routed under different node identities, so the identity in `targets` is only the first of them. */
+  readonly identityConflict: boolean;
+  /** The registry lists one of these nodes as read-only for a space of the grant. */
+  readonly readOnlyMember: boolean;
+};
+
+/** How long `delegateTo` waits for the answers a default start needs. Asking is optional, so it never waits longer. */
+const DEFAULT_START_ANSWER_MS = 2_000;
+/** With less time than this left, `delegateTo` does not ask at all. */
+const DEFAULT_START_MIN_TIME_LEFT_MS = 60_000;
 
 interface RuntimePermissionGrant {
   session: ServiceSession;
@@ -2198,43 +2254,58 @@ export class TinyCloudNode {
     return answer;
   }
 
-  /**
-   * Whether every node the grant is activated on lists `feature`. The nodes and their origins are those
-   * {@link activateResourceSession} chooses for the signed grant; a saved host the registry no longer names is not asked.
-   * What a sign-in learned stands for its node under either production name. `false` when it cannot be told: the grant
-   * then goes on as on a node without the feature.
-   */
-  private async grantNodesList(feature: string, { spaceId, abilities }: GrantContents): Promise<boolean> {
-    try {
-      const resources = new Set<string>();
-      let endToEnd = false;
-      for (const [service, paths] of Object.entries(abilities)) {
-        for (const [path, actions] of Object.entries(paths)) {
-          const network = this.isEncryptionNetworkOperation(service, path);
-          resources.add(network ? path.split("/")[0]! : spaceId);
-          // The URI as it is signed, so that it is read by the rule `sessionTouchesVault` applies to the signed grant.
-          endToEnd ||= isVaultResourceUri(network ? path : [spaceId, service, ...(path === "" ? [] : [path])].join("/"), actions);
-        }
+  /** Where activation sends a grant of `contents`: the nodes of its resources, at the origins activation uses. */
+  private grantActivationPlan({ spaceId, abilities }: GrantContents, signal: AbortSignal): Promise<ActivationPlan> {
+    const resources = new Set<string>();
+    let endToEnd = false;
+    for (const [service, paths] of Object.entries(abilities)) {
+      for (const [path, actions] of Object.entries(paths)) {
+        const network = this.isEncryptionNetworkOperation(service, path);
+        resources.add(network ? path.split("/")[0]! : spaceId);
+        // The URI as it is signed, so that it is read by the rule `sessionTouchesVault` applies to the signed grant.
+        endToEnd ||= isVaultResourceUri(network ? path : [spaceId, service, ...(path === "" ? [] : [path])].join("/"), actions);
       }
-      const hosts = new Set<string>();
-      for (const resource of resources) {
-        try {
-          const access = resource.startsWith("urn:tinycloud:encryption:") ? "encryption" : "host";
-          for (const { url } of await this.routingDestinations(resource, access, undefined, undefined, endToEnd)) hosts.add(url);
-        } catch (error) {
-          // Activation leaves out a resource no node serves, too.
-          if (!(error instanceof NodeNotFoundError)) throw error;
-        }
-      }
-      for (const host of hosts) {
-        const signedInHere = this.config.host !== undefined && sameTinyCloudNode(host, this.config.host);
-        const features = (signedInHere ? this.replicationNodeFeatures : undefined) ?? await this.nodeFeaturesAt(host);
-        if (!features?.includes(feature)) return false;
-      }
-      return hosts.size > 0;
-    } catch {
-      return false;
     }
+    return this.resolveActivationPlan(resources, endToEnd, signal);
+  }
+
+  /**
+   * The latest default start (epoch ms) for a grant sent to `plan`: the earliest `Date` its nodes answer with, `Infinity`
+   * when none can be read. `undefined`, for no start, unless every destination answers in time and lists `feature`. What
+   * sign-in learned does not count, and the answer of a registered node counts only with its identity checked.
+   */
+  private async latestDefaultStartMs(feature: string, plan: ActivationPlan, signal: AbortSignal): Promise<number | undefined> {
+    if (plan.identityConflict || plan.readOnlyMember) return undefined;
+    // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
+    const inTime = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_START_ANSWER_MS)]);
+    let latest = Infinity;
+    const ask = async (url: string, init?: RequestInit): Promise<Response> => {
+      const response = await globalThis.fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([inTime, init.signal]) : inTime });
+      const date = Date.parse(response.headers.get("Date") ?? "");
+      if (date < latest) latest = date;
+      return response;
+    };
+    try {
+      const answers = await Promise.all(plan.targets.map(async ({ destination }) => {
+        const node = destination.nodeDid === undefined
+          ? await this.unregisteredNodeInfo(destination.url, ask)
+          : await verifyResourceDestination(destination, ask);
+        return node?.mode !== "read-only" && Array.isArray(node?.features) && node.features.includes(feature);
+      }));
+      return answers.every(Boolean) ? latest : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The `/info` of a node without a registered identity, from exactly `url`. `undefined` when this SDK cannot use the node. */
+  private async unregisteredNodeInfo(
+    url: string,
+    ask: (url: string, init?: RequestInit) => Promise<Response>,
+  ): Promise<{ features?: unknown; mode?: unknown } | undefined> {
+    const response = await ask(`${url}/info`, { redirect: "error" });
+    const info = response.ok ? await response.json() as { protocol?: unknown; features?: unknown; mode?: unknown } | null : null;
+    return info?.protocol === this.wasmBindings.protocolVersion() ? info : undefined;
   }
 
   /** SIWE domain — uses config override or defaults to app.tinycloud.xyz */
@@ -2681,7 +2752,7 @@ export class TinyCloudNode {
     if (this._requestLog) observeReplicaReads(context, this._requestLog);
   }
 
-  private async routingDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean, endToEnd?: boolean): Promise<ResourceDestination[]> {
+  private async routingDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean, endToEnd?: boolean): Promise<RoutedDestination[]> {
     const destinations = await this.registryDestinations(resource, access, noEntryHosts, dataRead);
     // Encryption-network traffic carries key material and public keys, and
     // vault traffic carries secret values and names, so both only use the
@@ -2695,10 +2766,10 @@ export class TinyCloudNode {
   }
 
   /** The destinations `acceptDestination` allows, in order; refuses the route when it allows none of them. */
-  private async acceptedDestinations(resource: string, destinations: ResourceDestination[]): Promise<ResourceDestination[]> {
+  private async acceptedDestinations(resource: string, destinations: RoutedDestination[]): Promise<RoutedDestination[]> {
     const accept = this.config.acceptDestination;
     if (accept === undefined || destinations.length === 0) return destinations;
-    const accepted: ResourceDestination[] = [];
+    const accepted: RoutedDestination[] = [];
     for (const destination of destinations) {
       if (await accept(destination.url)) accepted.push(destination);
     }
@@ -2706,7 +2777,7 @@ export class TinyCloudNode {
     return accepted;
   }
 
-  private async registryDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean): Promise<ResourceDestination[]> {
+  private async registryDestinations(resource: string, access: ResourceAccess, noEntryHosts?: readonly string[], dataRead?: boolean): Promise<RoutedDestination[]> {
     const owner = resource.startsWith("urn:tinycloud:encryption:")
       ? parseNetworkId(resource.split("/")[0]).ownerDid : parseSpaceUri(resource)?.owner ??
         (() => { const key = /^tinycloud:key:(z[^:]+):[^/]+$/.exec(resource); return key ? `did:key:${key[1]}` : undefined; })();
@@ -2748,7 +2819,9 @@ export class TinyCloudNode {
       warnRegistryDefaultNode(resolved.verdict, this.config.registryCacheStore, this.config.onRegistryFallback);
       return [{ url }];
     }
-    const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => ({ url, nodeDid: host.nodeDid })));
+    const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => ({
+      url, nodeDid: host.nodeDid, ...(host.mode === "read-only" ? { readOnlyMember: true as const } : {}),
+    })));
     return destinations;
   }
   private async resolveNodeDestination(
@@ -8575,13 +8648,22 @@ export class TinyCloudNode {
     delegationHeader: TinyCloudSession["delegationHeader"],
     resources: Iterable<string>,
     signal: AbortSignal = this._serviceGraph.signal,
-    { routedNotFoundIsFault = false }: { routedNotFoundIsFault?: boolean } = {},
+    options: { routedNotFoundIsFault?: boolean } = {},
     siwe?: string,
   ): Promise<SpaceHostResult> {
+    const plan = await this.resolveActivationPlan(resources, await sessionTouchesVault({ siwe, delegationHeader }), signal);
+    return this.submitActivationPlan(delegationHeader, plan, signal, options);
+  }
+
+  private async resolveActivationPlan(
+    resources: Iterable<string>,
+    endToEnd: boolean,
+    signal: AbortSignal,
+  ): Promise<ActivationPlan> {
     const targets = new Map<string, { destination: ResourceDestination; spaces: string[] }>();
-    // A grant that names vault data activates only on end-to-end origins.
-    const endToEnd = await sessionTouchesVault({ siwe, delegationHeader });
     const routedSpaces: string[] = [];
+    let identityConflict = false;
+    let readOnlyMember = false;
     let unserved: NodeNotFoundError | undefined;
     let requestedResource: string | undefined;
     for (const resource of new Set(resources)) {
@@ -8597,6 +8679,8 @@ export class TinyCloudNode {
             target = { destination, spaces: [] };
             targets.set(destination.url, target);
           }
+          identityConflict ||= target.destination.nodeDid !== destination.nodeDid;
+          readOnlyMember ||= destination.readOnlyMember === true;
           if (!encryption && destination.nodeDid !== undefined) target.spaces.push(resource);
         }
       } catch (error) {
@@ -8607,14 +8691,34 @@ export class TinyCloudNode {
       }
     }
     if (targets.size === 0) throw unserved ?? new ResourceNotRoutedError(requestedResource ?? "session grant");
+    return Object.freeze({
+      targets: Object.freeze([...targets.values()].map(({ destination, spaces }) => Object.freeze({
+        destination: Object.freeze({ ...destination }),
+        spaces: Object.freeze(spaces),
+      }))),
+      routedSpaces: Object.freeze(routedSpaces),
+      identityConflict,
+      readOnlyMember,
+    });
+  }
 
+  /**
+   * `keepOutcomes`: a cancellation after a destination has answered is
+   * reported with those outcomes instead of alone. Only `delegateTo` opts in.
+   */
+  private async submitActivationPlan(
+    delegationHeader: TinyCloudSession["delegationHeader"],
+    { targets, routedSpaces }: ActivationPlan,
+    signal: AbortSignal,
+    { routedNotFoundIsFault = false, keepOutcomes = false }: { routedNotFoundIsFault?: boolean; keepOutcomes?: boolean },
+  ): Promise<SpaceHostResult> {
     const succeeded: string[] = [];
     const accepted: SpaceHostResult[] = [];
     const failed: Array<PartialNodeWriteError["failed"][number]> = [];
     let refusal: SpaceHostResult | undefined;
-    for (const { destination: target, spaces } of targets.values()) {
-      signal?.throwIfAborted();
+    for (const { destination: target, spaces } of targets) {
       try {
+        signal.throwIfAborted();
         await verifyResourceDestination(target, globalThis.fetch.bind(globalThis));
         signal.throwIfAborted();
         const timeout = AbortSignal.timeout(5_000);
@@ -8622,7 +8726,7 @@ export class TinyCloudNode {
         const result = await activateSessionWithHost(target.url, delegationHeader,
           // node-floor-ok: Node 20.3+; floor raise tracked in TC-4280
           AbortSignal.any([signal, timeout]));
-        signal.throwIfAborted();
+        if (!keepOutcomes) signal.throwIfAborted();
         this.throwRegistryRefusal(result.status, result.error ?? "");
         if (result.success) {
           const skipped = result.skipped?.find((space) => spaces.some((expected) => this.spaceIdsEqual(space, expected)));
@@ -8640,12 +8744,12 @@ export class TinyCloudNode {
           failed.push({ url: target.url, status: result.status, cause: result });
         }
       } catch (error) {
-        if (signal?.aborted) throw error;
-        failed.push({ url: target.url, cause: routingFailure(error) ? error : new NodeNotRespondingError([target.url], error) });
+        if (signal.aborted && !(keepOutcomes && succeeded.length + failed.length > 0)) throw error;
+        failed.push({ url: target.url, cause: signal.aborted || routingFailure(error) ? error : new NodeNotRespondingError([target.url], error) });
       }
     }
     if (failed.length > 0) {
-      if (targets.size > 1) throw new PartialNodeWriteError(succeeded, failed);
+      if (targets.length > 1) throw new PartialNodeWriteError(succeeded, failed);
       if (refusal) return refusal;
       throw failed[0]!.cause;
     }
@@ -8660,6 +8764,30 @@ export class TinyCloudNode {
 
   private activateRoutedDelegation(delegation: PortableDelegation, signal?: AbortSignal): Promise<SpaceHostResult> {
     return this.activateResourceSession(delegation.delegationHeader, this.activationResources(delegation), signal);
+  }
+
+  /** Submit the one grant `delegateTo` signed. A failure after which a node may hold it names its CID. */
+  private async activatePreparedDelegation(
+    delegation: PortableDelegation,
+    graph: ServiceGraphLifetime,
+    requireActivation: boolean,
+    plan?: ActivationPlan,
+  ): Promise<void> {
+    const { delegationHeader } = delegation;
+    // Nothing has been sent when this fails, so its error names no grant.
+    plan ??= await this.resolveActivationPlan(this.activationResources(delegation), await sessionTouchesVault({ delegationHeader }), graph.signal);
+    let result: SpaceHostResult;
+    try {
+      result = await this.submitActivationPlan(delegationHeader, plan, graph.signal, { keepOutcomes: true });
+    } catch (thrown) {
+      throw namePreparedGrant(thrown, delegation.cid);
+    }
+    try {
+      graph.assertActive();
+    } catch (cause) {
+      throw mayHoldGrant(result) ? Object.assign(new Error(withPreparedCid((cause as Error).message, delegation.cid)), { cause }) : cause;
+    }
+    assertDelegationActivated(result, delegation, requireActivation);
   }
 
   private activationResources(delegation: PortableDelegation): string[] {
@@ -9273,11 +9401,9 @@ export class TinyCloudNode {
     const expiryMs = expandedEntries.some(isSecretKeyEntry)
       ? secretKeyGrantExpiryMs(options?.expiry)
       : resolveExpiryMs(options?.expiry);
-    const effectiveExpirationAt = (atMs: number): Date => {
-      const sessionExpiry = sessionEndAt(atMs);
-      const expirationTime = new Date(atMs + expiryMs);
-      return sessionExpiry !== undefined && sessionExpiry < expirationTime ? sessionExpiry : expirationTime;
-    };
+    const sessionExpiry = sessionEndAt(nowMs);
+    const requestedExpiration = new Date(nowMs + expiryMs);
+    const effectiveExpiration = sessionExpiry !== undefined && sessionExpiry < requestedExpiration ? sessionExpiry : requestedExpiration;
 
     // 5. forceWalletSign short-circuit → always legacy path. The
     //    legacy wallet path currently handles one `(space, path)` at
@@ -9301,7 +9427,7 @@ export class TinyCloudNode {
       const delegation = await this.createDelegationLegacyWalletPath(
         did,
         expandedEntries[0],
-        effectiveExpirationAt(nowMs),
+        effectiveExpiration,
       );
       return { delegation, prompted: true };
     }
@@ -9313,49 +9439,60 @@ export class TinyCloudNode {
     //    SESSION_EXPIRING / NOT_COVERED.
     let granted: PermissionEntry[] | undefined;
     const signedCapabilities = () => granted ??= this.projectSignedRecapCapabilities(session.siwe);
-    const planAt = (atMs: number) => {
-      const plan = this.planDerivation(expandedEntries, session, effectiveExpirationAt(atMs), atMs, signedCapabilities);
-      if ("refused" in plan) {
-        if (plan.refused === "SESSION_EXPIRING") {
-          throw new SessionExpiredError(plan.expiredAt ?? new Date(0));
-        }
-        if (plan.refused === "CAVEATED_AUTHORITY") {
-          throw new CaveatedDelegationUnsupportedError(plan.caveated ?? []);
-        }
-        throw new PermissionNotInManifestError(plan.missing ?? [], plan.granted ?? []);
+    const plan = this.planDerivation(expandedEntries, session, effectiveExpiration, nowMs, signedCapabilities);
+    if ("refused" in plan) {
+      if (plan.refused === "SESSION_EXPIRING") {
+        throw new SessionExpiredError(plan.expiredAt ?? new Date(0));
       }
-      return plan;
-    };
-    let plan = planAt(nowMs);
+      if (plan.refused === "CAVEATED_AUTHORITY") {
+        throw new CaveatedDelegationUnsupportedError(plan.caveated ?? []);
+      }
+      throw new PermissionNotInManifestError(plan.missing ?? [], plan.granted ?? []);
+    }
 
-    // 7. A default start is signed only on a node that accepts a delegation
-    //    without a start under one that has a start. This may ask the node,
-    //    so it comes after everything that is refused here, and the time is
-    //    read again afterwards: the session margin, the expiry, the plan and
-    //    the start all count from that one moment. A delegation handed to
-    //    `onPrepared` gets no default start, so exactly one is signed and the
-    //    caller can store or send it.
+    const originalExpiration = new Date(plan.expiresAt);
+
+    // 7. A default start is signed only when every node the grant is
+    //    activated on lists the feature. Fix the route before the nodes are
+    //    asked and reuse it for submission. Asking is optional: it is bounded,
+    //    skipped when an end is near, and never moves the end or selects a new
+    //    parent. onPrepared keeps its no-discovery, no-default-start contract.
     const graph = this._serviceGraph;
-    let defaultStart = false;
+    let activationPlan: ActivationPlan | undefined;
+    let latestStartMs: number | undefined;
     if (options?.notBefore === undefined && !onPrepared) {
       const contents = plan.path === "runtime"
         ? { spaceId: plan.grant.session.spaceId, abilities: this.permissionsToAbilities(expandedEntries) }
         : this.sessionGrantContents(expandedEntries, session);
-      defaultStart = await this.grantNodesList("delegation-inherited-start-v1", contents);
+      activationPlan = await this.grantActivationPlan(contents, graph.signal);
+      const parentEnd = Math.min(sessionExpiry?.getTime() ?? Infinity, plan.path === "runtime" ? plan.grant.expiresAt.getTime() : Infinity);
+      const askUntil = Math.min(originalExpiration.getTime(), parentEnd - TinyCloudNode.SESSION_EXPIRY_SAFETY_MARGIN_MS);
+      if (askUntil - Date.now() >= DEFAULT_START_MIN_TIME_LEFT_MS) {
+        latestStartMs = await this.latestDefaultStartMs("delegation-inherited-start-v1", activationPlan, graph.signal);
+      }
       graph.assertActive();
       nowMs = Date.now();
-      plan = planAt(nowMs);
+      // The end lies within the parent's, so this covers an ended parent too.
+      if (Math.floor(originalExpiration.getTime() / 1000) <= Math.floor(nowMs / 1000)) {
+        throw new Error("delegateTo: the delegation's expiry was reached before it could be signed");
+      }
+      // A sign-in replaces the session, and clears the runtime grants, before it retires the graph. Nothing from here to
+      // the signature is asynchronous, so what is checked here is what signs. The same grant installed again counts.
+      if (this.currentTinyCloudSession() !== session || (plan.path === "runtime" &&
+        !this.runtimePermissionGrants.some((grant) => grant.delegation.cid === plan.grant.delegation.cid))) {
+        throw sessionReplacedError();
+      }
     }
     let notBeforeSecs: number | undefined;
     if (options?.notBefore !== undefined) {
-      notBeforeSecs = resolveNotBeforeSecs(options.notBefore, plan.effectiveExpiration, nowMs);
-    } else if (defaultStart) {
+      notBeforeSecs = resolveNotBeforeSecs(options.notBefore, originalExpiration, nowMs);
+    } else if (latestStartMs !== undefined) {
       notBeforeSecs = defaultNotBeforeSecs(
         plan.path === "runtime" ? this.runtimeGrantStarts(plan.grant, session) : [
           signedGrantStartSecs(session.delegationHeader.Authorization, session.siwe),
         ],
-        plan.effectiveExpiration,
         nowMs,
+        Math.min(nowMs, latestStartMs),
       );
     }
 
@@ -9363,38 +9500,31 @@ export class TinyCloudNode {
     //    every requested entry, under the runtime grant or the session the
     //    plan chose. No wallet prompt. The single PortableDelegation's
     //    `.resources` field lists every granted entry.
-    const chosen = plan;
-    const signAndActivate = (startSecs: number | undefined): Promise<PortableDelegation> => chosen.path === "runtime"
-      ? this.createDelegationViaRuntimeGrant(
+    const delegation = plan.path === "runtime"
+      ? await this.createDelegationViaRuntimeGrant(
           did,
           expandedEntries,
-          chosen.effectiveExpiration,
-          chosen.grant,
-          chosen.operations,
+          originalExpiration,
+          plan.grant,
+          plan.operations,
           onPrepared,
           options?.disableSubDelegation === true,
           options?.requireActivation === true,
-          startSecs,
+          notBeforeSecs,
+          activationPlan,
         )
-      : this.createDelegationViaWasmPath(
+      : await this.createDelegationViaWasmPath(
           did,
           expandedEntries,
-          chosen.effectiveExpiration,
+          originalExpiration,
           session,
           onPrepared,
           options?.disableSubDelegation === true,
           options?.requireActivation === true,
-          startSecs,
+          notBeforeSecs,
+          activationPlan,
         );
-    try {
-      return { delegation: await signAndActivate(notBeforeSecs), prompted: false };
-    } catch (error) {
-      // This clock runs ahead of the node's by more than the backdating. A
-      // start the caller did not ask for must not cost them the grant.
-      if (!defaultStart || !refusedAsNotYetValid(error)) throw error;
-      graph.assertActive();
-      return { delegation: await signAndActivate(undefined), prompted: false };
-    }
+    return { delegation, prompted: false };
   }
 
   /** Signed starts of the grant a runtime-path delegation is signed under, and of the received grant behind it. */
@@ -9717,6 +9847,7 @@ export class TinyCloudNode {
     disableSubDelegation = false,
     requireActivation = false,
     notBeforeSecs?: number,
+    activationPlan?: ActivationPlan,
   ): Promise<PortableDelegation> {
     const graph = this._serviceGraph;
     graph.assertActive();
@@ -9791,9 +9922,7 @@ export class TinyCloudNode {
     // a backend calling useDelegation) can find it by CID when building
     // their invoker SIWE. The host validates the UCAN's parent chain
     // (session key → wallet SIWE) to confirm authority.
-    const activateResult = await this.activateRoutedDelegation(delegation, graph.signal);
-    graph.assertActive();
-    assertDelegationActivated(activateResult, delegation, requireActivation);
+    await this.activatePreparedDelegation(delegation, graph, requireActivation, activationPlan);
 
     return delegation;
   }
@@ -9866,6 +9995,7 @@ export class TinyCloudNode {
     disableSubDelegation = false,
     requireActivation = false,
     notBeforeSecs?: number,
+    activationPlan?: ActivationPlan,
   ): Promise<PortableDelegation> {
     const graph = this._serviceGraph;
     graph.assertActive();
@@ -9902,9 +10032,7 @@ export class TinyCloudNode {
       await onPrepared(delegation);
     }
 
-    const activateResult = await this.activateRoutedDelegation(delegation, graph.signal);
-    graph.assertActive();
-    assertDelegationActivated(activateResult, delegation, requireActivation);
+    await this.activatePreparedDelegation(delegation, graph, requireActivation, activationPlan);
 
     return delegation;
   }

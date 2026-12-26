@@ -128,6 +128,12 @@ import { clearPersistedSessionIfOwn } from "../storage/clearPersistedSessionIfOw
 import { SessionHosts } from "../sessionRetire";
 import type { OpenKeyBridgeInput, NodeUserAuthorizationAuthorizeFn, OpenKeySignInIdentity } from "./openKeyBridge";
 
+/** A destination as the registry routes it. The mark stays apart from `mode`, which request routing acts on. */
+export type RoutedDestination = ResourceDestination & {
+  /** The registry lists the node as read-only for the requested space. */
+  readonly readOnlyMember?: true;
+};
+
 export type OpenKeyAuthorizeInput = OpenKeyBridgeInput;
 
 /** SIWE and session key prepared before an OpenKey approval click. */
@@ -1389,7 +1395,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
   }
 
   /** Current registry routing; mutable restored hosts never supply no-entry authority. */
-  async resolveResourceDestinations(resource: string, access: ResourceAccess, noEntryHosts: readonly string[] = this.registryNoEntryHosts, dataRead?: boolean, ignoreProof = false): Promise<ResourceDestination[]> {
+  async resolveResourceDestinations(resource: string, access: ResourceAccess, noEntryHosts: readonly string[] = this.registryNoEntryHosts, dataRead?: boolean, ignoreProof = false): Promise<RoutedDestination[]> {
     const owner = resource.startsWith("urn:tinycloud:encryption:")
       ? parseNetworkId(resource.split("/")[0]).ownerDid
       : parseSpaceUri(resource)?.owner ?? (() => {
@@ -1455,7 +1461,7 @@ export class NodeUserAuthorization implements IUserAuthorization {
         const destinations = resolved.hosts.flatMap((host) => host.urls.map((url) => {
           const lanShortcut = host.nodeDid ? this.verifiedLanByNodeDid.get(host.nodeDid) : undefined;
           const preferredUrl = lanShortcut?.remoteUrl === url ? lanShortcut.url : url;
-          return { url: preferredUrl, nodeDid: host.nodeDid };
+          return { url: preferredUrl, nodeDid: host.nodeDid, ...(host.mode === "read-only" ? { readOnlyMember: true as const } : {}) };
         }));
         return destinations;
       } catch (error) {

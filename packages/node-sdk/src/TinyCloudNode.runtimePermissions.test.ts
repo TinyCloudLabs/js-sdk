@@ -300,8 +300,6 @@ Expiration Time: 2999-01-01T00:00:00.000Z`;
   (node as any).auth = {
     resolveResourceDestinations: async () => [{ url: "https://tinycloud.test" }],
     nodeIdForHost: () => node.did,
-    nodeFeaturesKnown: true,
-    nodeFeatures: [],
     tinyCloudSession: {
       address,
       chainId: 1,
@@ -1136,8 +1134,8 @@ describe("TinyCloudNode runtime permission delegations", () => {
     });
     const activated: string[] = [];
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = withRegistryMetadata((async (_input: RequestInfo | URL, init?: RequestInit) => {
-      activated.push(new Headers(init?.headers).get("Authorization") ?? "");
+    globalThis.fetch = withRegistryMetadata((async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/delegate")) activated.push(new Headers(init?.headers).get("Authorization") ?? "");
       return new Response(JSON.stringify({ activated: ["x"] }), {
         status: 200,
         headers: { "content-type": "application/json" },
