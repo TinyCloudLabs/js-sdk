@@ -2384,9 +2384,10 @@ async function secretManagerSupportsAccess(url: string, host: string): Promise<b
     const response = await fetch(new URL("/request/access.json", url), {
       redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
     });
-    if (response.ok && response.headers.get("content-type")?.startsWith("application/json")) {
+    if (response.ok && /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
       const marker = await response.json() as { secretRequestAccess?: unknown; nodeOrigin?: unknown } | null;
-      return marker?.secretRequestAccess === 1 && marker.nodeOrigin === host;
+      return marker?.secretRequestAccess === 1 && typeof marker.nodeOrigin === "string" &&
+        new URL(marker.nodeOrigin).origin === new URL(host).origin;
     }
   } catch { /* Older or unreachable Secret Manager: keep the save-only flow. */ }
   return false;

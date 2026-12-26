@@ -17,6 +17,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
   const address = await wallet.getAddress();
   const owner = `did:pkh:eip155:1:${address}`;
   let marker: { secretRequestAccess: number; nodeOrigin: string };
+  let mediaType = 'application/json';
   let record: LinkRecord | undefined;
   let delivery: { expiresAt: string; relay: object } | undefined;
   let acknowledged = false;
@@ -30,7 +31,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       return new Response(REGISTRY_NOT_FOUND_BODY, { status: 404, headers: { 'Content-Type': 'application/json' } });
     }
     switch (path) {
-      case '/request/access.json': probes++; return Response.json(marker);
+      case '/request/access.json': probes++; return Response.json(marker, { headers: { 'Content-Type': mediaType } });
       case '/invoke':
         return storedLegacy
           ? Response.json({ v: 1, networkId: `urn:tinycloud:encryption:${owner}:default`, alg: 'x25519-aes256gcm/v1',
@@ -54,7 +55,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       default: return new Response(null, { status: 404 });
     }
   } });
-  const nodeOrigin = server.url.origin;
+  const nodeOrigin = `http://localhost:${server.port}`;
   marker = { secretRequestAccess: 1, nodeOrigin };
   const home = await mkdtemp(join(tmpdir(), 'tc-request-compat-'));
   try {
@@ -62,10 +63,11 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     await writeFile(preload, `const send=fetch; globalThis.fetch=Object.assign((input,init)=>{
       const url=new URL(input instanceof Request ? input.url : input);
       if(url.origin===${JSON.stringify(manager)}||url.origin==='https://links.example')return send(new URL(url.pathname,process.env.TEST_SITE),init);
+      if(url.origin===process.env.TEST_NODE)return send(new URL(url.pathname+url.search,process.env.TEST_SITE),init);
       if(url.hostname==='127.0.0.1')return send(input,init);
       throw new Error('test network is loopback-only');
     },{preconnect:()=>{}});`);
-    const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TEST_SITE: server.url.origin,
+    const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TEST_SITE: server.url.origin, TEST_NODE: nodeOrigin,
       TC_OPENKEY_API_HOST: server.url.origin, TC_LINKS_API_ORIGIN: 'https://links.example', TC_REGISTRY_URL: server.url.origin };
     async function run(...args: string[]) {
       const child = Bun.spawn([process.execPath, '--preload', preload, `${import.meta.dir}/../index.ts`, '--profile', 'test-agent', '--host', nodeOrigin, '--json', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
@@ -157,6 +159,22 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     const authZero = await run('auth', 'request', '--grant', '--timeout', '0s');
     expect(authZero.code).toBe(2);
     expect(authZero.stderr).toContain('wait until the approval is answered');
+
+    marker = { secretRequestAccess: 1, nodeOrigin: nodeOrigin.replace('localhost', 'LOCALHOST') + '/' };
+    const normalized = await run('secrets', 'request', 'NORMALIZED_NODE', '--owner', owner, '--with-access');
+    expect(normalized.code).toBe(8);
+    expect(normalized.body.pending.approvalUrl).toContain('#approval=');
+
+    marker = { secretRequestAccess: 1, nodeOrigin };
+    mediaType = 'Application/JSON; Charset=UTF-8';
+    const mixedCase = await run('secrets', 'request', 'MIXED_MEDIA', '--owner', owner, '--with-access');
+    expect(mixedCase.code).toBe(8);
+    expect(mixedCase.body.pending.approvalUrl).toContain('#approval=');
+
+    mediaType = 'application/jsonp';
+    const nonJson = await run('secrets', 'request', 'WRONG_MEDIA', '--owner', owner, '--with-access');
+    expect(nonJson.code).toBe(2);
+    expect(nonJson.body.accessRequested).toBe(false);
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });
