@@ -28,7 +28,7 @@ export interface AnsweredInFeed {
 }
 
 const WHERE_MAX = 40;
-/** A place is a name ("Agent Civ", "tinycloud.chat", "Slack #ops"), never a sentence: no quotation marks, and a dot only inside a word. */
+/** A place is a name ("Day Planner", "tinycloud.chat", "Slack #ops"), never a sentence: no quotation marks, and a dot only inside a word. */
 const PLACE = /^(?=.*[\p{L}\p{N}])(?:[\p{L}\p{M}\p{N} &+/@_#()-]|\.(?=[\p{L}\p{N}]))+$/u;
 /** The most the Feed itself takes as an answer's words. */
 const TEXT_MAX = 10_000;
@@ -56,7 +56,7 @@ export function parseReportedAnswer(
   const text = options.text?.trim();
   if (text !== undefined && (!oneLine(text) || text.length > TEXT_MAX)) throw usage(`--text must be 1 to ${TEXT_MAX} characters.`);
   const where = oneLine(options.where);
-  if (where.length > WHERE_MAX || !PLACE.test(where)) throw usage(`--where must be the name of the place the owner answered, such as "Agent Civ": at most ${WHERE_MAX} letters, numbers and spaces.`);
+  if (where.length > WHERE_MAX || !PLACE.test(where)) throw usage(`--where must be the name of the place the owner answered, such as "Day Planner": at most ${WHERE_MAX} letters, numbers and spaces.`);
   const time = options.at === undefined ? now.getTime() : UTC_TIME.test(options.at) ? Date.parse(options.at) : Number.NaN;
   // A day the month doesn't have parses as a day in the next one.
   if (!Number.isFinite(time) || (options.at !== undefined && new Date(time).toISOString().slice(0, 10) !== options.at.slice(0, 10))) {

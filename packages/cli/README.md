@@ -279,7 +279,7 @@ moves out of the live feed to Expired, Home stops asking for an answer, and earl
 corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
 
 When the owner answered a decision somewhere other than the Feed, `feed answered --agent writer --card <cardId>
---choice <choiceId> --where "Agent Civ"` closes it (`--text <words>` for an answer in their own words, `--at <UTC time>`
+--choice <choiceId> --where "Day Planner"` closes it (`--text <words>` for an answer in their own words, `--at <UTC time>`
 for when they gave it): it stops asking, and History shows it as Answered, saying that the agent reported it. This is
 never an owner response. An answer the owner already gave in the Feed stands: nothing is written, and the output has it
 as `answeredInFeed`. The same command again writes nothing (`alreadyAnswered`), and a different answer is refused. It

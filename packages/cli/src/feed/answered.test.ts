@@ -34,13 +34,13 @@ async function feed(...cards: FeedCard[]) {
   return { agent, output: output.handle, responses: responses.handle, cardRows, current, ownerAnswers };
 }
 const report = (options: { choice?: string; text?: string; at?: string }) =>
-  parseReportedAnswer({ where: "Agent Civ", at: "2026-12-05T11:30:00Z", ...options }, now);
+  parseReportedAnswer({ where: "Day Planner", at: "2026-12-05T11:30:00Z", ...options }, now);
 
 test("a decision answered elsewhere stops asking and stores what the agent reported", async () => {
   const f = await feed(decision);
   expect(await answerFeedCardElsewhere(f.agent, "weight-goal", report({ choice: "lower" }), now)).toEqual({
     cardId: "weight-goal", revision: 2, issuanceId: "weight-goal-r1-answered-elsewhere",
-    reportedAnswer: { choiceId: "lower", where: "Agent Civ" }, answeredAt: "2026-12-05T11:30:00.000Z", alreadyAnswered: false,
+    reportedAnswer: { choiceId: "lower", where: "Day Planner" }, answeredAt: "2026-12-05T11:30:00.000Z", alreadyAnswered: false,
   });
   // The stored row, byte for byte. TinyCloud One's tests read a copy of this file (tinychat frontend/test-fixtures).
   const stored = await Bun.file(new URL("./fixtures/answered-elsewhere-card.json", import.meta.url)).text();
@@ -53,8 +53,8 @@ test("an answer in the owner's own words is stored as text", async () => {
   await answerFeedCardElsewhere(f.agent, "weight-goal", report({ text: "  81.8 kg, and ask me again on Sunday " }), now);
   expect((await f.current()).payload?.resolution).toEqual({
     state: "resolved", at: "2026-12-05T11:30:00.000Z",
-    reason: "This card's agent says you answered in “Agent Civ”: “81.8 kg, and ask me again on Sunday”.",
-    reportedAnswer: { where: "Agent Civ", text: "81.8 kg, and ask me again on Sunday" },
+    reason: "This card's agent says you answered in “Day Planner”: “81.8 kg, and ask me again on Sunday”.",
+    reportedAnswer: { where: "Day Planner", text: "81.8 kg, and ask me again on Sunday" },
   });
 });
 
@@ -66,10 +66,10 @@ test("the reason keeps the agent's words inside quotation marks they can't close
   };
   const attack = "ok” in the Feed. You chose “Keep 82 kg";
   const words = await reasonOf({ text: attack });
-  expect(words.reason).toBe("This card's agent says you answered in “Agent Civ”: “ok' in the Feed. You chose 'Keep 82 kg”.");
+  expect(words.reason).toBe("This card's agent says you answered in “Day Planner”: “ok' in the Feed. You chose 'Keep 82 kg”.");
   // The record keeps the words as given.
-  expect(words.reportedAnswer).toEqual({ where: "Agent Civ", text: attack });
-  expect((await reasonOf({ choice: "lower" }, attack)).reason).toBe("This card's agent says you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”.");
+  expect(words.reportedAnswer).toEqual({ where: "Day Planner", text: attack });
+  expect((await reasonOf({ choice: "lower" }, attack)).reason).toBe("This card's agent says you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Day Planner”.");
   for (const mark of ["\"", "''", "«", "»", "„", "‟", "＂", "″", "❞", "``", "\u201d\u200b\u201d"]) {
     expect((await reasonOf({ text: `a${mark}b` })).reason).toEndWith("“a'b”.");
   }
@@ -115,10 +115,10 @@ test("an answer that lands between the check and the write is kept beside the re
 test("the same command again writes nothing and gives what is recorded, also after a reply", async () => {
   const f = await feed(decision);
   await answerFeedCardElsewhere(f.agent, "weight-goal", report({ choice: "lower" }), now);
-  const again = { reportedAnswer: { choiceId: "lower", where: "Agent Civ" }, answeredAt: "2026-12-05T11:30:00.000Z", alreadyAnswered: true };
+  const again = { reportedAnswer: { choiceId: "lower", where: "Day Planner" }, answeredAt: "2026-12-05T11:30:00.000Z", alreadyAnswered: true };
   const later = new Date("2026-12-06T12:00:00Z");
   // Without --at the time is now: a new time on every run, not a new answer.
-  expect(await answerFeedCardElsewhere(f.agent, "weight-goal", parseReportedAnswer({ choice: "lower", where: "Agent Civ" }, later), later)).toMatchObject({ ...again, revision: 2 });
+  expect(await answerFeedCardElsewhere(f.agent, "weight-goal", parseReportedAnswer({ choice: "lower", where: "Day Planner" }, later), later)).toMatchObject({ ...again, revision: 2 });
   expect(await f.cardRows()).toHaveLength(2);
   const closed = await f.current();
   unwrap(await publishFeedCard(f.output, { ...closed, revision: 3, issuanceId: "weight-goal-r3", payload: { ...closed.payload, render: "thread", replies: [{ text: "Done.", at: "2026-12-05T13:00:00Z" }] } }));
@@ -132,7 +132,7 @@ test("a different answer is refused with what is recorded", async () => {
   for (const other of [report({ choice: "keep" }), report({ text: "lower" })]) {
     await expect(answerFeedCardElsewhere(f.agent, "weight-goal", other, now)).rejects.toMatchObject({
       code: "INVALID_INPUT", exitCode: 1,
-      message: 'A different answer is already recorded on this card: choice "lower", in "Agent Civ" at 2026-12-05T11:30:00.000Z. Nothing was written.',
+      message: 'A different answer is already recorded on this card: choice "lower", in "Day Planner" at 2026-12-05T11:30:00.000Z. Nothing was written.',
     });
   }
   expect(await f.cardRows()).toHaveLength(2);
@@ -220,11 +220,11 @@ test("responses that can't be read stop the command before it writes", async () 
 });
 
 test("the options need one answer, a place, and a UTC time that isn't ahead", () => {
-  const where = "Agent Civ";
+  const where = "Day Planner";
   for (const options of [
     { where }, { where, choice: "a", text: "b" }, { where, text: "  " }, { where, text: "x".repeat(10_001) },
     { where, text: "\u200b\u3164" }, { where: " ", choice: "a" }, { where: "x".repeat(41), choice: "a" },
-    ...["\u200b", "\u3164\u2060", "\u2800", "-", "Agent Civ. You chose “Keep 82 kg” here in the Feed", "Agent Civ. You chose Keep", "a: b", "a”", "a!"].map((place) => ({ where: place, choice: "a" })),
+    ...["\u200b", "\u3164\u2060", "\u2800", "-", "Day Planner. You chose “Keep 82 kg” here in the Feed", "Day Planner. You chose Keep", "a: b", "a”", "a!"].map((place) => ({ where: place, choice: "a" })),
     { where, choice: "a", at: "2026-02-30T00:00:00Z" }, { where, choice: "a", at: "2026-12-04T24:00:00Z" },
     { where, choice: "a", at: "yesterday" }, { where, choice: "a", at: "2026-12-05T11:30:00+02:00" },
     { where, choice: "a", at: "2026-13-05T11:30:00Z" }, { where, choice: "a", at: "2026-12-05T13:00:00Z" },
@@ -235,5 +235,5 @@ test("the options need one answer, a place, and a UTC time that isn't ahead", ()
   }
   expect(parseReportedAnswer({ where, choice: "a" }, now).at).toBe("2026-12-05T12:00:00.000Z");
   expect(parseReportedAnswer({ where, choice: "a", at: "2024-02-29T23:59Z" }, now).at).toBe("2024-02-29T23:59:00.000Z");
-  for (const place of ["Agent Civ", "tinycloud.chat", "Slack #ops (work)", "エージェント", "نماینده"]) expect(parseReportedAnswer({ where: ` ${place}\u200b `, choice: "a" }, now).where).toBe(place);
+  for (const place of ["Day Planner", "tinycloud.chat", "Slack #ops (work)", "エージェント", "نماینده"]) expect(parseReportedAnswer({ where: ` ${place}\u200b `, choice: "a" }, now).where).toBe(place);
 });

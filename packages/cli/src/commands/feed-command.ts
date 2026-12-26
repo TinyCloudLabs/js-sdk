@@ -111,7 +111,7 @@ corrected one under a new ID, use feed publish --supersedes <cardId>.
     .requiredOption("--card <cardId>", "ID of the decision the owner answered")
     .option("--choice <choiceId>", "ID of the choice the owner picked")
     .option("--text <words>", "The owner's own words, when they didn't pick a choice")
-    .requiredOption("--where <place>", "Name of the place the owner answered, such as \"Agent Civ\" (at most 40 letters, numbers and spaces)")
+    .requiredOption("--where <place>", "Name of the place the owner answered, such as \"Day Planner\" (at most 40 letters, numbers and spaces)")
     .option("--at <time>", "When they answered, in UTC, such as 2026-11-03T09:00:00Z (default: now)")
     .addHelpText("after", `
 Give either --choice or --text. answered publishes a new revision of the card that no longer asks, and Home shows it in History as
