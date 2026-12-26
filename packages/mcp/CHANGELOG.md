@@ -1,5 +1,27 @@
 # @tinycloud/mcp
 
+## 0.21.9
+
+### Patch Changes
+
+- 8f053c5: Read personal records of several apps, or the app list together with an app, in one call when they were approved separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+- Updated dependencies [8f053c5]
+  - @tinycloud/operations@0.17.8
+
+## 0.21.8
+
+### Patch Changes
+
+- 1c671bb: Restore first personal-record saves after approving the app list and the app separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
 ## 0.21.7
 
 ### Patch Changes

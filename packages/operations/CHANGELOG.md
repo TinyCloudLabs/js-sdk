@@ -1,5 +1,21 @@
 # @tinycloud/operations
 
+## 0.17.8
+
+### Patch Changes
+
+- 8f053c5: Read personal records of several apps, or the app list together with an app, in one call when they were approved separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+## 0.17.7
+
+### Patch Changes
+
+- 1c671bb: Restore first personal-record saves after approving the app list and the app separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
 ## 0.17.6
 
 ### Patch Changes

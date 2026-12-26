@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, realpath, stat, link, rename, rm, unlink } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+import { stdinChunks } from "@tinycloud/courier/stdin";
 import { basename, join, resolve, sep } from "node:path";
 import { canonicalShareFilename, hasUnsafeFilenameCodePoint } from "@tinycloud/share-sdk";
 import { CLIError } from "../output/errors.js";
@@ -23,8 +24,7 @@ export async function readBoundedStdin(limit = MAX_SHARE_STDIN_BYTES): Promise<U
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("MAX_BYTES_EXCEEDED");
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of process.stdin) {
-    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+  for await (const bytes of stdinChunks()) {
     total += bytes.byteLength;
     if (total > limit) throw new Error("MAX_BYTES_EXCEEDED");
     chunks.push(bytes);

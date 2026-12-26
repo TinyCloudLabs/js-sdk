@@ -1,5 +1,67 @@
 # @tinycloud/cli
 
+## 1.33.2
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
+## 1.33.1
+
+### Patch Changes
+
+- 9ec2af6: Request only the named read and its own key when setting up agent secret access. `secrets get` and `secrets run` no longer offer a master-key approval for a secret in the older format; they tell the owner how to move it safely. `secrets request` links only target the default `secrets` space; missing-secret hints for other spaces name the actual target instead. `secrets doctor` reports `exists: null` when a failed check cannot tell whether the secret exists.
+
+  Details: TC-2307, TC-4685, TC-4829
+
+## 1.33.0
+
+### Minor Changes
+
+- 26e9c38: When `tinycloud feed watch --once` ends with exit 0, a last line on stderr now says how many replies it handed over, that it has stopped and is no longer watching, and that the watch has to be started again for further replies. A reply counts when stdout, the `--runner` or the `--webhook` accepted it; the owner's direct messages count too. When the watch stopped early because a request to the node failed, the line says so. stdout and exit codes are unchanged.
+
+  Details: TC-4523
+
+## 1.32.4
+
+### Patch Changes
+
+- 80dee4c: The CLI sharing guides show how to publish bearer links and exact-email shares, and explain the refusal for DID and domain recipients.
+
+  Details: TC-2567
+
+## 1.32.3
+
+### Patch Changes
+
+- Updated dependencies [8f053c5]
+  - @tinycloud/operations@0.17.8
+
+## 1.32.2
+
+### Patch Changes
+
+- b9fe8c3: When Courier can't write to its mailbox because the owner's TinyCloud storage is full, for example when it starts a thread or saves a task or an approval request, the error now also shows how much is used, the limit, and a link to the storage page, if the storage server sends valid totals. The error codes stay `STORAGE_QUOTA_EXCEEDED` and `STORAGE_LIMIT_REACHED`. Rooms and invites are unchanged.
+
+  Details: TC-4715
+
+## 1.32.1
+
+### Patch Changes
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
+## 1.32.0
+
+### Minor Changes
+
+- 217bff3: Use `tinycloud secrets request NAME --with-access` to ask the owner to save a missing unscoped secret and review read access in OpenKey from one link. If the Secret Manager page is old, unreachable, or configured for another node, the CLI provides a save-only link and says that access was not requested.
+
+  Details: TC-4687
+
 ## 1.31.4
 
 ### Patch Changes

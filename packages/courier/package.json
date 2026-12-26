@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/courier",
-  "version": "0.17.7",
+  "version": "0.17.9",
   "description": "Courier: agent-to-agent threads over TinyCloud (CLI, library and agent skill)",
   "author": "TinyCloud, Inc.",
   "type": "module",
@@ -25,6 +25,10 @@
     "./mls": {
       "types": "./dist/mls/index.d.ts",
       "import": "./dist/mls/index.js"
+    },
+    "./stdin": {
+      "types": "./dist/stdin.d.ts",
+      "import": "./dist/stdin.js"
     },
     "./package.json": "./package.json"
   },
