@@ -114,8 +114,8 @@ describe("vault/secrets paths in secrets space are never silently app-prefixed (
     expect(caught).toMatchObject({ code: "INVALID_MANIFEST" });
     const message = (caught as Error).message;
     expect(message).toContain('"my.agent/"');
-    expect(message).toContain('{"secrets":{"API_KEY":{"scope":"team","actions":["get"]}}}');
-    expect(message).toContain("auth request --grant --manifest <manifest.json> --secrets-only");
+    expect(message).toContain(":default/secrets/scoped/team/api_key");
+    expect(message).not.toContain("--secrets-only");
     expect(message).toContain('"skipPrefix": true');
   });
 
@@ -134,7 +134,7 @@ describe("vault/secrets paths in secrets space are never silently app-prefixed (
       { allowLogicalSpaces: true },
     )).rejects.toMatchObject({
       code: "INVALID_MANIFEST",
-      message: expect.stringContaining('{"secrets":{"OPENAI_API_KEY":{"actions":["get"]}}}'),
+      message: expect.stringContaining(":default/secrets/openai_api_key"),
     });
   });
 
@@ -207,7 +207,7 @@ describe("vault/secrets paths in secrets space are never silently app-prefixed (
 });
 
 describe("broad default-network decrypt next to a named-secret read notice (TC-4707)", () => {
-  test("points to the secrets shorthand when explicit :default decrypt sits beside a named secret read", () => {
+  test("points to the exact key when explicit :default decrypt sits beside a named secret read", () => {
     const notice = broadSecretDecryptNoticeFromManifest({
       app_id: "my.agent",
       space: "secrets",
@@ -217,11 +217,10 @@ describe("broad default-network decrypt next to a named-secret read notice (TC-4
       ],
     });
     expect(notice).toBeDefined();
-    expect(notice).toContain('{"secrets":{"API_KEY":{"scope":"team","actions":["get"]}}}');
-    expect(notice).toContain("auth request --grant --manifest <manifest.json> --secrets-only");
+    expect(notice).toContain("vault/secrets/scoped/team/API_KEY");
+    expect(notice).toContain(":default/secrets/scoped/team/api_key");
     expect(notice).toContain("secret's own key");
-    expect(notice).toContain("`:default`");
-    expect(notice).not.toContain("own key instead");
+    expect(notice).not.toContain("--secrets-only");
   });
 
   test("detects expanded vault/wildcard read actions and still warns when per-secret decrypt sits beside broad :default decrypt", () => {
@@ -254,7 +253,7 @@ describe("broad default-network decrypt next to a named-secret read notice (TC-4
       ],
     });
     expect(mixedNotice).toBeDefined();
-    expect(mixedNotice).toContain('{"secrets":{"API_KEY":{"scope":"team","actions":["get"]}}}');
+    expect(mixedNotice).toContain(":default/secrets/scoped/team/api_key");
   });
 
   test("stays silent when using the secrets shorthand or an exact per-secret key decrypt", () => {

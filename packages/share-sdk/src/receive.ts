@@ -12,6 +12,7 @@ import {
   type ShareEnvelopeV3,
 } from "@tinycloud/share-envelope";
 import type { LinkError, ResolvedLink } from "@tinycloud/share-envelope/links";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 import { ArtifactPinError, verifyArtifactShare } from "./artifact-pin.js";
 import type { ShareAuthorizationAdapter, ShareAuthorizationMethod, ShareAuthorizedContent } from "./authorization.js";
 
@@ -207,7 +208,7 @@ async function resolvePolicyShare(link: string, options: ShareFetchOptions): Pro
     resolved = await links.resolveLink(link, {
       trustedOrigins: [options.expectedOrigin ?? url.origin],
       apiOrigin: options.apiOrigin ?? links.DEFAULT_LINKS_API_ORIGIN,
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      fetch: ((input, init) => fetchWithoutRedirect(options.fetch ?? globalThis.fetch, input, init)) as typeof globalThis.fetch,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       now: options.now?.() ?? Date.now(),
     });
@@ -265,8 +266,8 @@ async function resolveLegacyV2(link: string, options: ShareFetchOptions): Promis
       catch { throw new ShareReceiveError("fetch-failed", "legacy registry unavailable"); }
     } else {
       if (options.registryBaseUrl === undefined) throw new ShareReceiveError("fetch-failed", "legacy registry is required");
-      const response = await (options.fetch ?? globalThis.fetch)(`${options.registryBaseUrl.replace(/\/+$/, "")}/ipfs/${parsed.ciphertextCid}?format=raw`, {
-        headers: { accept: "application/vnd.ipld.raw" }, redirect: "error", ...(options.signal === undefined ? {} : { signal: options.signal }),
+      const response = await fetchWithoutRedirect(options.fetch ?? globalThis.fetch, `${options.registryBaseUrl.replace(/\/+$/, "")}/ipfs/${parsed.ciphertextCid}?format=raw`, {
+        headers: { accept: "application/vnd.ipld.raw" }, ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       if (!response.ok) throw new ShareReceiveError("fetch-failed", "legacy registry unavailable");
       if (Number(response.headers.get("content-length")) > limit) throw new ShareReceiveError("max-bytes-exceeded", "sealed envelope exceeds the size limit");
