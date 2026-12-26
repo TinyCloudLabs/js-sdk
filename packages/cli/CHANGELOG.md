@@ -1,5 +1,101 @@
 # @tinycloud/cli
 
+## 1.33.1
+
+### Patch Changes
+
+- 9ec2af6: Request only the named read and its own key when setting up agent secret access. `secrets get` and `secrets run` no longer offer a master-key approval for a secret in the older format; they tell the owner how to move it safely. `secrets request` links only target the default `secrets` space; missing-secret hints for other spaces name the actual target instead. `secrets doctor` reports `exists: null` when a failed check cannot tell whether the secret exists.
+
+  Details: TC-2307, TC-4685, TC-4829
+
+## 1.33.0
+
+### Minor Changes
+
+- 26e9c38: When `tinycloud feed watch --once` ends with exit 0, a last line on stderr now says how many replies it handed over, that it has stopped and is no longer watching, and that the watch has to be started again for further replies. A reply counts when stdout, the `--runner` or the `--webhook` accepted it; the owner's direct messages count too. When the watch stopped early because a request to the node failed, the line says so. stdout and exit codes are unchanged.
+
+  Details: TC-4523
+
+## 1.32.4
+
+### Patch Changes
+
+- 80dee4c: The CLI sharing guides show how to publish bearer links and exact-email shares, and explain the refusal for DID and domain recipients.
+
+  Details: TC-2567
+
+## 1.32.3
+
+### Patch Changes
+
+- Updated dependencies [8f053c5]
+  - @tinycloud/operations@0.17.8
+
+## 1.32.2
+
+### Patch Changes
+
+- b9fe8c3: When Courier can't write to its mailbox because the owner's TinyCloud storage is full, for example when it starts a thread or saves a task or an approval request, the error now also shows how much is used, the limit, and a link to the storage page, if the storage server sends valid totals. The error codes stay `STORAGE_QUOTA_EXCEEDED` and `STORAGE_LIMIT_REACHED`. Rooms and invites are unchanged.
+
+  Details: TC-4715
+
+## 1.32.1
+
+### Patch Changes
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
+## 1.32.0
+
+### Minor Changes
+
+- 217bff3: Use `tinycloud secrets request NAME --with-access` to ask the owner to save a missing unscoped secret and review read access in OpenKey from one link. If the Secret Manager page is old, unreachable, or configured for another node, the CLI provides a save-only link and says that access was not requested.
+
+  Details: TC-4687
+
+## 1.31.4
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/node-sdk@3.40.4
+  - @tinycloud/operations@0.17.6
+  - @tinycloud/sdk-core@3.40.4
+
+## 1.31.3
+
+### Patch Changes
+
+- Updated dependencies [b70b872]
+  - @tinycloud/sdk-core@3.40.3
+  - @tinycloud/node-sdk@3.40.3
+  - @tinycloud/operations@0.17.5
+
+## 1.31.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+- @tinycloud/operations@0.17.4
+
+## 1.31.1
+
+### Patch Changes
+
+- 57ebfc9: `tinycloud auth login --manifest` refuses unsupported actions on raw encryption networks and Share keys before printing an OpenKey approval link.
+
+  Details: TC-4765
+
+## 1.31.0
+
+### Minor Changes
+
+- 12134e0: New `feed answered --agent <token> --card <cardId> (--choice <choiceId> | --text <words>) --where <place> [--at <UTC time>]`: an agent closes its own open decision because the owner answered it somewhere other than the Feed. The card stops asking and moves to History. TinyCloud One shows it as Answered, saying that the agent reported it; versions that don't know the report show Resolved, with the agent's report as the reason. It needs no new access and is never an owner response: an answer the owner already gave in the Feed stands, and the command then writes nothing and prints that answer. Typed cards, such as approvals, and cards with a page of questions (`payload.page`) are refused.
+
+  Details: TC-4881
+
 ## 1.30.0
 
 ### Minor Changes

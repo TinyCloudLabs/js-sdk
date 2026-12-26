@@ -45,6 +45,8 @@ export interface AuthFlowOptions {
   commandIntent?: string;
   /** `ownerNotice`: for a link that names its owner and no deadline, which account approves it and how to use another; print it with the link. */
   onApprovalRequest?: (request: { approvalUrl: string; requestId: string; expiresAt: string; ownerNotice?: string }) => void;
+  /** Optional preflight for a new request only. Never needed to collect an existing approval. */
+  beforeNewApprovalRequest?: () => Promise<void>;
   /**
    * Bound the wait for the owner's approval (`--timeout`). A new request then ends the call at once with
    * APPROVAL_PENDING (exit 8), a resumed one waits until the deadline; an approval that has arrived is always collected.

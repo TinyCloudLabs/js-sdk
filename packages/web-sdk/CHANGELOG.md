@@ -1,5 +1,42 @@
 # @tinycloudlabs/web-sdk
 
+## 3.40.4
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/node-sdk@3.40.4
+  - @tinycloud/sdk-core@3.40.4
+
+## 3.40.3
+
+### Patch Changes
+
+- Updated dependencies [b70b872]
+  - @tinycloud/sdk-core@3.40.3
+  - @tinycloud/node-sdk@3.40.3
+
+## 3.40.2
+
+### Patch Changes
+
+- e8e2af8: Bundle replica profile-gate imports for browsers without Node.js shims. Part of TC-2587.
+
+  Details: TC-2587
+
+- Updated dependencies [e8e2af8]
+  - @tinycloud/replica@0.6.8
+  - @tinycloud/node-sdk@3.40.2
+
+## 3.40.1
+
+### Patch Changes
+
+- eda7d9f: The account panel shows Local TinyCloud only when it can turn local discovery on or off.
+
+  Details: TC-2564
+
 ## 3.40.0
 
 ### Minor Changes

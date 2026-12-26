@@ -41,6 +41,7 @@ import { importFeedPreparedBundle } from "../feed/import.js";
 import { prepareFeedCard } from "../feed/card-check.js";
 import { latestPublishedCard, withdrawFeedCard } from "../feed/withdraw.js";
 import type { WithdrawnFeedCard } from "../feed/withdraw.js";
+import { answerFeedCardElsewhere, parseReportedAnswer } from "../feed/answered.js";
 import { CARD_MD_RESOURCE, DEFAULT_CARD_MD, cardMdChangedText, cardMdOrDefaultForPublish, copyCardMdToAgent, markDefault, rememberCardMdVersion } from "../feed/card-md.js";
 
 function value<T>(result: Result<T>): T {
@@ -176,6 +177,16 @@ export async function runFeedWithdraw(options: { card: string }, command: Comman
       try {
         const { output } = await context(command);
         outputJson(await withdrawFeedCard(output, options.card));
+      } catch (error) { return handleError(error); }
+}
+
+export async function runFeedAnswered(options: { card: string; choice?: string; text?: string; where: string; at?: string }, command: Command): Promise<void> {
+      try {
+        const report = parseReportedAnswer(options);
+        const { output, responses } = await context(command);
+        const result = await answerFeedCardElsewhere({ output, responses }, options.card, report);
+        if ("answeredInFeed" in result) process.stderr.write("The owner already answered this card in the Feed. That answer stands; nothing was written.\n");
+        outputJson(result);
       } catch (error) { return handleError(error); }
 }
 
@@ -397,16 +408,32 @@ export async function runFeedWatch(options: Record<string, any>, command: Comman
         local = await openFeedHandoff(options.handoff ?? join(directory, `feed-${options.agent}.sqlite`));
         process.on("SIGINT", stop);
         process.on("SIGTERM", stop);
-        const baseDeliver = webhook !== undefined
+        const send = webhook !== undefined
           ? (response: FeedWatchEvent) => deliverFeedWebhook(webhook, response, { signal: abort.signal })
           : runner !== undefined
             ? (response: FeedWatchEvent) => runFeedRunner(runner, response, abort.signal)
             : printFeedResponse;
+        let handedOver = 0;
+        const baseDeliver = async (response: FeedWatchEvent) => {
+          const state = await send(response);
+          if (state === "delivered") handedOver += 1;
+          return state;
+        };
+        // `--once` also ends, with exit 0, when a read fails after the first reply: the last read tells the two apart.
+        let readFailed = false;
+        const reads = {
+          query: (async (...args) => {
+            readFailed = true;
+            const result = await responses.query(...args);
+            readFailed = !result.ok;
+            return result;
+          }) as typeof responses.query,
+        };
         const deliver = options.autoAck === true
           ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver })
           : baseDeliver;
         await listenFeedResponses({
-          responses, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
+          responses: reads, handoff: local.handle, recipient: options.recipient, hooks: node.hooks, once: options.once === true,
           subscription: { space, service: "sql", pathPrefix: resources.responseResource },
           signal: abort.signal, deliver,
           ...(sender ? { directMessages: { sender, deliver: baseDeliver } } : {}),
@@ -417,6 +444,10 @@ export async function runFeedWatch(options: Record<string, any>, command: Comman
             if (changed) process.stderr.write(`${cardMdChangedText(changed)}\n`);
           },
         });
+        if (options.once === true) {
+          const early = readFailed && !abort.signal.aborted ? " early because a request to the node failed" : "";
+          process.stderr.write(`feed watch --once handed over ${handedOver} ${handedOver === 1 ? "reply" : "replies"}. It has stopped${early} and is no longer watching. Start the watch again for further replies.\n`);
+        }
       } catch (error) { return handleError(error); }
       finally {
         clearInterval(alive);

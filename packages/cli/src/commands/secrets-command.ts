@@ -9,7 +9,11 @@ export function registerSecretsCommand(
   program: Command,
   openKeyAcquisition?: OpenKeyAcquisition,
 ): void {
-  const secrets = program.command("secrets").description("Encrypted secrets management");
+  const secrets = program.command("secrets").description("Encrypted secrets management")
+    .addHelpText("after", `
+Examples:
+  ${CLI_NAME} secrets request API_KEY --owner "$OWNER"  Print an add link (OWNER is the owner's did:pkh:…)
+  ${CLI_NAME} secrets wait API_KEY --timeout 0 --json   Check once whether the secret is ready`);
 
   const network = secrets
     .command("network")
@@ -127,7 +131,9 @@ export function registerSecretsCommand(
   // tc secrets request <names...>
   secrets
     .command("request <name...>")
-    .description("Print a Secret Manager link asking the owner to add secrets (offline)")
+    .description("Ask the owner to add secrets; use --with-access to request read access as well")
+    .option("--with-access", "Request read access to one unscoped secret on the same link when Secret Manager supports it")
+    .option("--timeout <duration>", "With --with-access: resume the same approval for up to Ns or Nm (default: 30s)")
     .option("--scope <scope>", "Logical secret scope")
     .option("--app <id>", "Derive the scope from an app id (instead of --scope)")
     .option("--owner <did>", "Owner did:pkh when the profile does not record one")

@@ -278,14 +278,25 @@ To retire a card, `feed withdraw --agent writer --card <cardId>` publishes a clo
 moves out of the live feed to Expired, Home stops asking for an answer, and earlier revisions stay readable. To replace a card with a
 corrected one under a new ID, `feed publish --supersedes <cardId>` publishes the new card and then withdraws the old one.
 
+When the owner answered a decision somewhere other than the Feed, `feed answered --agent writer --card <cardId>
+--choice <choiceId> --where "Day Planner"` closes it (`--text <words>` for an answer in their own words, `--at <UTC time>`
+for when they gave it): it stops asking, and History shows it as Answered, saying that the agent reported it. This is
+never an owner response. An answer the owner already gave in the Feed stands: nothing is written, and the output has it
+as `answeredInFeed`. The same command again writes nothing (`alreadyAnswered`), and a different answer is refused. It
+works only on the agent's own open, untyped `decision` cards without a `payload.page`.
+
 Without `--runner` or `--webhook`, `watch` prints each new response as one JSON line on stdout.
 With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON envelope (`{ type: "tinycloud.feed.response", occurredAt, data }`) to an HTTPS URL (or local loopback HTTP) using `--webhook-format standard` (default, Standard Webhooks headers) or `openbot`; redirects are rejected and only HTTP 2xx confirms delivery (`--webhook` is mutually exclusive with `--runner`).
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
 With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. Those lines
-carry the owner's words (`text`, `choiceId`): treat stdout as you would the
-runner's stdin, and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. When it ends
+with exit 0, a last line on stderr says how many replies it handed over, that it
+has stopped, and that the watch has to be started again for further replies. A
+reply counts when stdout, the `--runner` or the `--webhook` accepted it; the
+owner's direct messages count too. The stdout lines carry the owner's words
+(`text`, `choiceId`): treat stdout as you would the runner's stdin, and never
+pipe it into shared logs.
 
 On restart with the same `--recipient` and ledger, `watch` only delivers
 responses it has not attempted yet. If a delivery attempt fails, such as when a

@@ -62,7 +62,7 @@ const APPROVAL_STARTED = /\/delegate|Open this URL|Opening browser/;
  * request. A request or a printed approval URL kills the CLI and fails the
  * test immediately, so a missing refusal never waits on an approval.
  */
-async function runCli(args: string[], files: Record<string, string> = {}): Promise<CliResult> {
+async function runCli(args: string[], files: Record<string, string> = {}, ownerDid = OWNER_DID): Promise<CliResult> {
   const home = await mkdtemp(join(tmpdir(), "tc1856-"));
   homes.push(home);
   for (const [name, content] of Object.entries(files)) await writeFile(join(home, name), content);
@@ -82,7 +82,7 @@ async function runCli(args: string[], files: Record<string, string> = {}): Promi
   servers.push(server);
   await withTinyCloudStateRoot(home, () => writeJsonAtomic(profileConfigPath(PROFILE), {
     name: PROFILE, host: server.url.origin, chainId: 1, spaceName: "default", did: "did:key:prior",
-    ownerDid: OWNER_DID, posture: "owner-openkey", authMethod: "openkey",
+    ownerDid, posture: "owner-openkey", authMethod: "openkey",
     createdAt: "2026-10-01T00:00:00.000Z",
   }));
   const child = Bun.spawn([process.execPath, cliEntry, "--quiet", "--json", "--profile", PROFILE, ...args.map((arg) => arg.replace("$HOME", home))], {
@@ -134,6 +134,32 @@ for (const [name, manifest] of Object.entries(limitedManifests)) {
 test("login refuses a manifest whose caveats are several empty objects", async () => {
   const manifest = manifestSource({ app_id: "tc1856-app", space: "default", permissions: [kvEntry([{}, {}])] });
   expectRefused(await runCli(["auth", "login", "--method", "openkey", "--manifest", manifest, "--no-popup", "--owner", OWNER_DID]));
+});
+
+test.each([
+  ["tinycloud.encryption/encrypt", "default"],
+  ["encrypt", "default/share/"],
+  ["network.create", "default"],
+  ["network.revoke", "default"],
+])("login refuses %s on a raw encryption resource (%s) before asking OpenKey", async (action, resource) => {
+  const owner = "did:pkh:eip155:1:0x0000000000000000000000000000000000000001";
+  const manifest = manifestSource({
+    app_id: "test.encryption",
+    space: "default",
+    permissions: [
+      { service: "tinycloud.kv", path: "notes/", actions: ["get"] },
+      { service: "tinycloud.encryption", path: `urn:tinycloud:encryption:${owner}:${resource}`, actions: [action] },
+    ],
+  });
+  const result = await runCli(["auth", "login", "--method", "openkey", "--manifest", manifest, "--no-popup", "--paste"], {}, owner);
+  expect(result.exitCode).toBe(2);
+  expect(result.requests).toEqual([]);
+  expect(result.output).toContain("INVALID_LOGIN_SCOPE");
+  const ability = action.includes("/") ? action : `tinycloud.encryption/${action}`;
+  expect(JSON.parse(result.output).error.message).toBe(
+    `Remove "${ability}" from the encryption actions. Add tinycloud.encryption/decrypt only if you need to read encrypted data.`,
+  );
+  expect(result.output).not.toMatch(APPROVAL_STARTED);
 });
 
 test("auth grant on an OpenKey owner profile refuses a limited request before printing a scope, prompting or any request", async () => {

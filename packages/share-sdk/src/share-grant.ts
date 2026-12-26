@@ -9,6 +9,7 @@ import {
   assertActiveShareNetwork, lookupShareNetwork, nodeDidOf, perShareNetworkIdFor, retireShareNetwork, sameNetworkUrn, sendNetworkAdmin,
 } from "./share-network.js";
 import { encryptionNodeOrigin } from "./encryption-origin.js";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 import {
   SHARE_ROOT_LINK_MAX_LIFETIME_MS, ShareRootError,
   assertSpace, assertUsableKey, errorMessage, isExactKeyUnder, isRevokeReceiptFor, ownerPolicySigner, parseOwnerDid, requireNodeOrigin, sameOwner,
@@ -466,7 +467,7 @@ export async function revokeShareGrant(input: {
   const fetchFn = input.fetch ?? defaultFetch;
   const network = await input.grant.retireNetwork();
   try {
-    const response = await fetchFn(new URL("/revoke", input.grant.nodeOrigin), { method: "POST", redirect: "error", headers: { Authorization: await input.owner.signOwnerRevocation(input.grant.cid) } });
+    const response = await fetchWithoutRedirect(fetchFn, new URL("/revoke", input.grant.nodeOrigin), { method: "POST", headers: { Authorization: await input.owner.signOwnerRevocation(input.grant.cid) } });
     const status = response.status;
     if (!await isRevokeReceiptFor(response, input.grant.cid)) throw new Error(`HTTP ${status}: no receipt confirming this grant`);
   } catch (error) {

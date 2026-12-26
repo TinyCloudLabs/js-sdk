@@ -273,6 +273,19 @@ describe("TC-500 accountless v4 recipient", () => {
     }).establishPolicySession()).rejects.toMatchObject({
       status: 401,
     });
+
+    // A redirect answer rejects like a failed fetch: it is neither returned nor reported as an HTTP refusal.
+    const redirect = () => new Response("moved", { status: 307, headers: { location: "https://elsewhere.example/" } });
+    for (const path of ["/policy/v3/challenges", "/policy/v3/delegations", "/delegate"]) {
+      refusal = { path, response: redirect };
+      await expect(new ShareRecipientClient({
+        nodeOrigin: "https://node.example", holderDid: receiverDid, envelope, fetchFn, sign,
+        buildPresentation: async () => ({ holderDid: receiverDid, credential: "not-sent", holderBinding: {}, proof: {}, sign, presentation, credentialEnvelope: credential, requirement }),
+      }).establishPolicySession()).rejects.toBeInstanceOf(TypeError);
+    }
+    refusal = { path: "/invoke", response: redirect };
+    await expect(client.nativeInvoke({ action: "get", resource: envelope.resource })).rejects.toBeInstanceOf(TypeError);
+    await expect(client.decryptV3Content(encryptedEnvelope)).rejects.toBeInstanceOf(TypeError);
   });
 
   test("rejects substituted, inactive, or overbroad S0 authority before import", async () => {
