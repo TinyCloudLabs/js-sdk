@@ -2325,7 +2325,7 @@ export async function runSecretsRequest(
           const saveOnly = async () => {
             const message = "Access was not requested. This link saves the secret; request access separately in OpenKey.";
             outputJson({ url: link.url, names: link.names, owner: link.owner, accessRequested: false, message });
-            if (!shouldOutputJson()) console.error(message);
+            if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
             if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
             process.exitCode = ExitCode.USAGE_ERROR;
           };
@@ -2353,7 +2353,7 @@ export async function runSecretsRequest(
               if (status === "not_found") {
                 const message = `${granted}, but ${name} hasn’t been saved. Send this link to the owner to save it.`;
                 outputJson({ ...access, secretStatus: "missing", message, url: link.url, names: link.names, owner: link.owner });
-                if (!shouldOutputJson()) console.error(message);
+                if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
                 if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
                 return;
               }
@@ -2362,7 +2362,7 @@ export async function runSecretsRequest(
                 ? `${granted}, but ${name} uses an older format. Ask the owner to replace it in Secret Manager, then retry.`
                 : `${granted}, but ${name} couldn’t be read. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
               outputJson({ ...access, secretStatus: legacy ? "legacy_format" : "unreadable", message });
-              if (!shouldOutputJson()) console.error(message);
+              if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
               process.exitCode = legacy ? ExitCode.PERMISSION_DENIED : ExitCode.ERROR;
             },
             presentUrl(approvalUrl, agent) {
