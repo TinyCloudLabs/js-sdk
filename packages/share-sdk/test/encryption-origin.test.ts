@@ -35,7 +35,7 @@ describe("share encryption origin", () => {
     await sendNetworkAdmin({ nodeOrigin: PROXIED, nodeDid: NODE_DID, networkId: NETWORK, action: NETWORK_CREATE_ABILITY, signer, proof: "bafy-proof", fetch });
     expect(await retireShareNetwork({ nodeOrigin: PROXIED, nodeDid: NODE_DID, networkId: NETWORK, signer, proof: "bafy-proof", fetch })).toBe("absent");
     expect(requests.map(({ origin }) => origin)).toEqual([TEE, TEE, TEE, TEE]);
-    expect(requests.every(({ redirect }) => redirect === "error")).toBe(true);
+    expect(requests.every(({ redirect }) => redirect === "manual")).toBe(true);
   });
 
   it("a self-hosted node keeps its own origin", async () => {
