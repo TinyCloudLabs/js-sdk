@@ -1,5 +1,24 @@
 # @tinycloud/mcp
 
+## 0.21.8
+
+### Patch Changes
+
+- 1c671bb: Restore first personal-record saves after approving the app list and the app separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
+## 0.21.7
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.4
+- @tinycloud/operations@0.17.6
+- @tinycloud/sdk-core@3.40.4
+
 ## 0.21.6
 
 ### Patch Changes

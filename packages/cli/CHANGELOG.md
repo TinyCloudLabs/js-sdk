@@ -1,5 +1,30 @@
 # @tinycloud/cli
 
+## 1.32.1
+
+### Patch Changes
+
+- Updated dependencies [1c671bb]
+  - @tinycloud/operations@0.17.7
+
+## 1.32.0
+
+### Minor Changes
+
+- 217bff3: Use `tinycloud secrets request NAME --with-access` to ask the owner to save a missing unscoped secret and review read access in OpenKey from one link. If the Secret Manager page is old, unreachable, or configured for another node, the CLI provides a save-only link and says that access was not requested.
+
+  Details: TC-4687
+
+## 1.31.4
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/node-sdk@3.40.4
+  - @tinycloud/operations@0.17.6
+  - @tinycloud/sdk-core@3.40.4
+
 ## 1.31.3
 
 ### Patch Changes

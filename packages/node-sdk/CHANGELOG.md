@@ -1,5 +1,13 @@
 # @tinycloudlabs/node-sdk
 
+## 3.40.4
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/sdk-core@3.40.4
+
 ## 3.40.3
 
 ### Patch Changes

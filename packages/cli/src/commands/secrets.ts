@@ -60,11 +60,13 @@ import { abortableSleep, DEFAULT_WAIT_TIMEOUT, parseWaitTimeout, runSecretsWait 
 import { isBotHistoryScope, secretKeyPathForVaultPath, secretKeyResource, secretKeyResourceForVaultPath, isOverlongStoredScope, unreadableSecretNote } from "../lib/secret-keys.js";
 import { canonicalNetworkUrn } from "../lib/owner-did.js";
 import { migrateSecrets } from "@tinycloud/sdk-services/secrets/migrate";
+import { secretReadPermissions } from "@tinycloud/sdk-services";
 import { keyApprovalsLine, MOVE_APPROVAL_LEAD_BYTES, planKeyApprovals, type KeyApprovalPlan } from "../lib/key-approval-batches.js";
 import { resolveProfilePosture, type CLIContext, type ProfileConfig } from "../config/types.js";
 import {
   ensureDelegationAuthority,
   refreshOpenKeySession,
+  runAuthRequest,
   type OpenKeyAcquisition,
 } from "./auth.js";
 
@@ -2305,11 +2307,98 @@ export async function runSecretsRequest(
         } catch (error) {
           throw secretRequestUsageError(error);
         }
+        if (options.timeout !== undefined && !options.withAccess) {
+          throw new CLIError("INVALID_ARGUMENT", "--timeout requires --with-access.", ExitCode.USAGE_ERROR);
+        }
+        if (options.withAccess && (link.names.length !== 1 || scope !== undefined)) {
+          throw new CLIError("INVALID_ARGUMENT", "--with-access requests one unscoped secret.", ExitCode.USAGE_ERROR);
+        }
+        if (options.withAccess) {
+          if (!profile || resolveProfilePosture(profile) !== "owner-openkey" || profile.authSignedOut) {
+            throw new CLIError("AUTH_REQUIRED", "Initialize an OpenKey profile with init --key-only to request access.", ExitCode.AUTH_REQUIRED);
+          }
+          const defaultTimeout = "30s";
+          const timeout = options.timeout ?? defaultTimeout;
+          if (/^(?:0|0+[sm])$/.test(timeout)) {
+            throw new CLIError("INVALID_TIMEOUT", `--timeout must be longer than zero. Omit it for a ${defaultTimeout} wait, or use a duration up to 9m.`, ExitCode.USAGE_ERROR);
+          }
+          const saveOnly = async () => {
+            const message = "Access was not requested. This link saves the secret; request access separately in OpenKey.";
+            outputJson({ url: link.url, names: link.names, owner: link.owner, accessRequested: false, message });
+            if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
+            if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+            process.exitCode = ExitCode.USAGE_ERROR;
+          };
+          const host = combinedSecretNodeOrigin(ctx.host);
+          if (host === undefined) return saveOnly();
+          const name = link.names[0]!;
+          const space = `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`;
+          const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, name, { space });
+          return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout }, cmd, {
+            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), saveOnly,
+            async beforeCreate(host) {
+              if (!(await secretManagerSupportsAccess(link.url, host))) {
+                throw new CLIError("SECRET_REQUEST_SAVE_ONLY", "Secret Manager does not offer combined access for this node.", ExitCode.USAGE_ERROR);
+              }
+            },
+            async reportAccess(node, grant) {
+              // This probe uses only the agent's installed grant. Never include the value or raw node errors.
+              const status = await node.readSecret({ name, space }).then(result => result.status, () => "read_failed" as const);
+              const access = { ...grant, accessGranted: true };
+              const granted = grant.changed ? "Access was granted" : "Access was already granted";
+              if (status === "ok") {
+                outputJson({ ...access, secretStatus: "readable", message: `${granted}, and ${name} can be read now.` });
+                return;
+              }
+              if (status === "not_found") {
+                const message = `${granted}, but ${name} hasn’t been saved. Send this link to the owner to save it.`;
+                outputJson({ ...access, secretStatus: "missing", message, url: link.url, names: link.names, owner: link.owner });
+                if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
+                if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+                return;
+              }
+              const legacy = status === "legacy_envelope";
+              const message = legacy
+                ? `${granted}, but ${name} uses the older format. Ask the owner to run \`${CLI_NAME} secrets migrate ${name} --dry-run\` in their own profile on their own machine. Remove \`--dry-run\` only if exactly one entry is selected; otherwise stop. Then retry with the same approval.`
+                : `${granted}, but ${name} couldn’t be read. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
+              outputJson({ ...access, secretStatus: legacy ? "legacy_format" : "unreadable", message });
+              if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
+              process.exitCode = legacy ? ExitCode.PERMISSION_DENIED : ExitCode.ERROR;
+            },
+            presentUrl(approvalUrl, agent) {
+              const url = new URL(link.url);
+              const approval = new URL(approvalUrl);
+              url.searchParams.delete("requester");
+              url.hash = new URLSearchParams({ approval: approval.pathname + approval.hash, agent }).toString();
+              return url.href;
+            },
+          });
+        }
         outputJson({ url: link.url, names: link.names, ...(link.scope === undefined ? {} : { scope: link.scope }), owner: link.owner });
         if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
       } catch (error) {
         return handleError(error);
       }
+}
+
+function combinedSecretNodeOrigin(host: string): string | undefined {
+  // Check the raw URL first: the parser can erase a dot path or empty credentials.
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(host)) return undefined;
+  try { return new URL(host).origin; } catch { return undefined; }
+}
+
+async function secretManagerSupportsAccess(url: string, host: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/request/access.json", url), {
+      redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
+    });
+    if (response.ok && /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
+      const marker = await response.json() as { secretRequestAccess?: unknown; nodeOrigin?: unknown } | null;
+      return marker?.secretRequestAccess === 1 && typeof marker.nodeOrigin === "string" &&
+        new URL(marker.nodeOrigin).origin === host;
+    }
+  } catch { /* Older or unreachable Secret Manager: keep the save-only flow. */ }
+  return false;
 }
 
 export async function runSecretsManage(

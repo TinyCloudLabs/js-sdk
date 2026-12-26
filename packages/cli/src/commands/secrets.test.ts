@@ -531,6 +531,7 @@ mock.module("@tinycloud/operations", () => ({
 }));
 
 mock.module("./auth.js", () => ({
+  runAuthRequest: async () => { throw new Error("Unexpected auth request in secrets unit test"); },
   refreshOpenKeySession: async (profile: string, host: string) => {
     recorded.sessionRefreshes.push({ profile, host });
     currentSession = { expiresAt: "2099-01-01T00:00:00.000Z", siwe: "siwe-message", signature: "0xsignature" };
