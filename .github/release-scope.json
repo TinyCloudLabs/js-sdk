@@ -32,7 +32,7 @@
     "@tinycloud/share-sdk": "1.9.0",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/mcp": "0.21.3",
+    "@tinycloud/mcp": "0.21.4",
     "@tinycloud/vfs": "0.2.22"
   },
   "expect": {}
