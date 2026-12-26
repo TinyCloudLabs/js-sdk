@@ -421,7 +421,7 @@
     {
       "pr": "#1426",
       "ticket": "TC-2587",
-      "replica.mjs": -503,
+      "replica.mjs": -506,
       "replica.cjs": -424,
       "activation.mjs": 2,
       "activation.cjs": 0,
