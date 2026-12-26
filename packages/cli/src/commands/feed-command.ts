@@ -76,11 +76,11 @@ slash prefix and output are explicit; source get/sync grants are separate from f
     .option("--expiry <duration>", "Delegation expiry duration", "24h")
     .action(async (options, command) => (await import("./feed.js")).runFeedConnect(options, command));
 
-  agentOptions(feed.command("disconnect").description("Owner: revoke an agent's feed grant and remove it from the registry"))
+  agentOptions(feed.command("disconnect").description("Owner: cancel an agent's known Feed grants and remove its registry entry"))
     .addHelpText("after", `
-Reads the grant ID from the owner registry and revokes it with this profile's own key, so no OpenKey approval is
-needed. Run it with the profile that ran feed connect: a profile can revoke only grants its own key issued. The registry
-row is removed only after the revoke succeeds; the token stays reserved for the same agent DID.
+Checks the Feed registry and the node's delegation records. Uses this profile's sign-in key without requesting approval.
+Reports each grant and any known expiry for access that could not be cancelled. The registry entry is removed only when
+no known grants remain and the issuing key's listing is complete. The token stays reserved for the same agent DID.
 `)
     .action(async (options, command) => (await import("./feed.js")).runFeedDisconnect(options, command));
 

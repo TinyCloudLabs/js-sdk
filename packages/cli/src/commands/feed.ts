@@ -34,7 +34,7 @@ import {
 } from "../feed/service.js";
 import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
 import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
-import { disconnectFeedAgent } from "../feed/disconnect.js";
+import { disconnectFeedAgent, formatFeedDisconnect } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
@@ -131,10 +131,20 @@ export async function runFeedConnect(options: { agent: string; to: string; label
 
 export async function runFeedDisconnect(options: { agent: string }, command: Command): Promise<void> {
       try {
-        const { node, sql, profile } = await context(command);
-        outputJson(await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, async (cid) => {
-          await revokeIssuedDelegation(node, profile, cid);
-        }));
+        const { node, sql, profile, space } = await context(command);
+        const accountList = [node.accountSpaceId, node.spaceId].some((spaceId) => spaceId !== undefined &&
+          node.hasRuntimePermissions([{ service: "tinycloud.delegation", space: spaceId, path: "", actions: ["tinycloud.delegation/list"] }]));
+        const { result, failure } = await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, node.sessionDid, {
+          space, accountList,
+          query: (options) => node.delegationManager.query(options),
+          revoke: async (cid) => { await revokeIssuedDelegation(node, profile, cid); },
+        });
+        output(result, () => formatFeedDisconnect(result));
+        if (failure) {
+          // Flush the partial receipt before the error handler exits (Node 20 has no Promise.withResolvers).
+          await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+          return handleError(failure);
+        }
       } catch (error) { return handleError(error); }
 }
 
