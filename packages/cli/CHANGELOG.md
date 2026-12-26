@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.33.2
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
 ## 1.33.1
 
 ### Patch Changes

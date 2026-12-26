@@ -1,5 +1,13 @@
 # @tinycloud/courier
 
+## 0.17.9
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
 ## 0.17.8
 
 ### Patch Changes
