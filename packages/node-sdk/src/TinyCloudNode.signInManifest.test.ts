@@ -1236,7 +1236,7 @@ describe("TinyCloudNode.signIn — manifest-driven recap", () => {
       if (url.endsWith("/delegate")) {
         return Response.json({ activated: [accountSpaceId], skipped: [] });
       }
-      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      const body = await new Response(init?.body ?? "{}").json() as Record<string, unknown>;
       if (typeof body.action === "string") sqlRequests.push(body);
       if (body.app_id === manifest.app_id) writes.push({ url, body });
       return Response.json({ columns: [], rows: [], rowCount: 0, changes: 1, results: [] });
