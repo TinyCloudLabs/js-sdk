@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import type { ShareKeySigner } from "./share-key-signer.js";
 import { ShareRootError, errorMessage, parseOwnerDid, readJsonCapped, sameOwner, seconds, type Owner } from "./share-root.js";
 import { encryptionNodeOrigin } from "./encryption-origin.js";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 
 /**
  * One encryption network per addressed share (TC-1423, PERSHARE-NETWORK
@@ -66,7 +67,7 @@ export function sameNetworkUrn(left: string, right: string): boolean {
 /** The Node's `nodeId` from `GET /info` (capped JSON). */
 export async function nodeDidOf(nodeOrigin: string, fetchFn: FetchFn): Promise<string> {
   let info: unknown;
-  try { info = await readJsonCapped(await fetchFn(new URL("/info", nodeOrigin), { redirect: "error" })); } catch (error) { throw new ShareRootError("node-refused", `node identity is unavailable: ${errorMessage(error)}`); }
+  try { info = await readJsonCapped(await fetchWithoutRedirect(fetchFn, new URL("/info", nodeOrigin))); } catch (error) { throw new ShareRootError("node-refused", `node identity is unavailable: ${errorMessage(error)}`); }
   const nodeDid = typeof info === "object" && info !== null && "nodeId" in info ? info.nodeId : undefined;
   if (typeof nodeDid !== "string" || !nodeDid.startsWith("did:key:")) throw new ShareRootError("node-refused", "node identity is unavailable");
   return nodeDid;
@@ -78,7 +79,7 @@ export type ShareNetworkLookup =
 
 /** `GET /encryption/networks/<id>`: `absent` on 404, else the descriptor's state (not yet validated). */
 export async function lookupShareNetwork(nodeOrigin: string, networkId: string, fetchFn: FetchFn): Promise<ShareNetworkLookup> {
-  const response = await fetchFn(new URL(`/encryption/networks/${encodeURIComponent(networkId)}`, encryptionNodeOrigin(nodeOrigin)), { redirect: "error" });
+  const response = await fetchWithoutRedirect(fetchFn, new URL(`/encryption/networks/${encodeURIComponent(networkId)}`, encryptionNodeOrigin(nodeOrigin)));
   if (response.status === 404) return { state: "absent" };
   if (!response.ok) throw new ShareRootError("node-refused", `share network lookup failed: HTTP ${response.status}`);
   let body: unknown;
@@ -151,9 +152,8 @@ export async function sendNetworkAdmin(input: NetworkAdminInput): Promise<number
     sign: input.signer.sign,
   });
   const path = input.action === NETWORK_CREATE_ABILITY ? "/encryption/networks" : `/encryption/networks/${encodeURIComponent(input.networkId)}/revoke`;
-  const response = await input.fetch(new URL(path, encryptionNodeOrigin(input.nodeOrigin)), {
+  const response = await fetchWithoutRedirect(input.fetch, new URL(path, encryptionNodeOrigin(input.nodeOrigin)), {
     method: "POST",
-    redirect: "error",
     headers: { Authorization: invocation.authorization, ...(input.action === NETWORK_CREATE_ABILITY ? { "content-type": "application/json" } : {}) },
     ...(input.action === NETWORK_CREATE_ABILITY ? { body } : {}),
   });

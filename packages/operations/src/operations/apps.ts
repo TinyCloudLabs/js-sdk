@@ -358,18 +358,25 @@ async function executeRead(context: OperationContext, input: ReadInput): Promise
     }
     const prefixes = parsed.data.prefixes ?? [];
     const requested = parsed.data.keys ?? [];
-    const layouts = (["legacy", "new"] as const)
-      .map((layout) => ({ layout, keys: requested.filter((key) => keyParts(key).layout === layout) }))
-      .filter((entry) => entry.keys.length > 0);
-    const [lists, layoutRecords] = await Promise.all([
+    // A batch needs one grant covering all its keys. The app list and each app can be approved separately, so each
+    // gets its own batch; the original layout's records grant also covers its catalog, so those keys share one.
+    const batches = new Map<string, { layout: Layout; keys: string[] }>();
+    for (const key of requested) {
+      const { layout, area, app } = keyParts(key);
+      const scope = layout === "legacy" ? TC_APPS_LEGACY_ROOT : area === "discovery" ? TC_APPS_DISCOVERY_ROOT : appRoot(app);
+      const batch = batches.get(scope);
+      if (batch) batch.keys.push(key);
+      else batches.set(scope, { layout, keys: [key] });
+    }
+    const [lists, batchRecords] = await Promise.all([
       Promise.all(prefixes.map(async (prefix) => ({
         prefix,
         keys: await listAppsKeys(appsKv(context, parsePrefix(prefix)!.layout), prefix),
       }))),
-      Promise.all(layouts.map(({ layout, keys }) => readAppsRecords(appsKv(context, layout), keys))),
+      Promise.all([...batches.values()].map(({ layout, keys }) => readAppsRecords(appsKv(context, layout), keys))),
     ]);
     const found = new Map<string, ReadRecord>();
-    for (const records of layoutRecords) {
+    for (const records of batchRecords) {
       for (const record of records) found.set(record.key, record);
     }
     return { status: "ok", output: { lists, records: requested.map((key) => found.get(key)!) } };
@@ -490,16 +497,18 @@ async function writeOne(kv: AppsKv, op: WriteOp, timezone: string | null, listRe
     const appCatalogKey = catalogKey(parts.app, undefined, parts.layout);
     const needsDiscovery = parts.layout === "new" && op.op === "put" && op.etag === undefined && listReadable;
     const needsKindCatalog = op.op !== "delete";
-    const keysToRead = [
-      appCatalogKey,
-      ...(needsDiscovery ? [discoveryKey(parts.app)] : []),
-      ...(needsKindCatalog ? [catalogKey(parts.app, recordParts(key).kind, parts.layout)] : []),
-    ];
-    const prefetched = await readAppsRecords(kv, keysToRead);
-    let cursor = 0;
-    prefetchedAppCatalog = prefetched[cursor++]!;
-    const prefetchedDiscovery = needsDiscovery ? prefetched[cursor++]! : undefined;
-    prefetchedKindCatalog = needsKindCatalog ? prefetched[cursor++]! : undefined;
+    // Discovery and app records can be covered by separate approvals. A batch
+    // needs one grant covering all its keys, so keep discovery in its own read.
+    const [prefetched, discovery] = await Promise.all([
+      readAppsRecords(kv, [
+        appCatalogKey,
+        ...(needsKindCatalog ? [catalogKey(parts.app, recordParts(key).kind, parts.layout)] : []),
+      ]),
+      needsDiscovery ? readAppsRecords(kv, [discoveryKey(parts.app)]) : undefined,
+    ]);
+    prefetchedAppCatalog = prefetched[0]!;
+    prefetchedKindCatalog = needsKindCatalog ? prefetched[1]! : undefined;
+    const prefetchedDiscovery = discovery?.[0];
     // Every change to a record (create, replace, move, delete) needs the app's own catalog record, so a folder that holds
     // another app's files can never be edited as a generic app.
     if (!("value" in prefetchedAppCatalog)) {

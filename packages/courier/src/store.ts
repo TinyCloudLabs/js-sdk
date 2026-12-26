@@ -1,6 +1,6 @@
 import { defer } from './defer.js';
 import type { TinyCloudNode } from '@tinycloud/node-sdk';
-import { CourierError, unwrap, isInvocationTimeRefusal, isNotFoundError, isPreconditionError, isTransientError, type ResultLike } from './errors.js';
+import { CourierError, unwrap, isInvocationTimeRefusal, isNotFoundError, isPreconditionError, isTransientError, withStorageTotals, type ResultLike } from './errors.js';
 import { canonicalJson } from './canonical.js';
 
 /** `DelegatedAccess.path` reflects only the first grant entry — always pass full keys (TC-708). */
@@ -83,7 +83,7 @@ function storedForm(value: unknown): string {
 async function attemptPut(kv: KV, key: string, value: unknown, options: Record<string, unknown>): Promise<{ r: ResultLike<KVResponse<void>> } | { unknown: unknown }> {
   try {
     const r = (await kv.put(key, value, { ...FULL, ...options })) as ResultLike<KVResponse<void>>;
-    if (r && typeof r === 'object' && r.ok === false && transientWrite(r.error)) return { unknown: r.error };
+    if (r && typeof r === 'object' && r.ok === false) return transientWrite(r.error) ? { unknown: r.error } : { r: { ...r, error: withStorageTotals(r.error) } };
     return { r };
   } catch (error) {
     if (transientWrite(error)) return { unknown: error };
