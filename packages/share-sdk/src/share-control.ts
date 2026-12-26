@@ -4,6 +4,7 @@ import { ownerRootCacaoCid } from "./owner-root-cacao.js";
 import { createDelegatedShareKey, type DelegatedShareKey } from "./owner-policy.js";
 import { NETWORK_REVOKE_ABILITY, isPerShareNetworkOf, nodeDidOf, retireShareNetwork } from "./share-network.js";
 import { encryptionNodeOrigin } from "./encryption-origin.js";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 import { ShareRootError, errorMessage, isRevokeReceiptFor, parseOwnerDid, requireNodeOrigin, sameOwner, seconds, type Owner } from "./share-root.js";
 
 /**
@@ -337,7 +338,7 @@ export async function runShareControlBatch(input: {
     if (sized > SHARE_CONTROL_HEADER_BUDGET_BYTES) throw new ShareRootError("invalid-request", `control is ${sized} bytes, above the ${SHARE_CONTROL_HEADER_BUDGET_BYTES}-byte budget`);
     const bytes = signedControlBytes(control.payload, signatureBytes(await input.owner.signMessage(control.message)));
     const controlCid = ownerRootCacaoCid(bytes);
-    const imported = await fetchFn(new URL("/delegate", nodeOrigin), { method: "POST", redirect: "error", headers: { Authorization: headerValue(bytes) } });
+    const imported = await fetchWithoutRedirect(fetchFn, new URL("/delegate", nodeOrigin), { method: "POST", headers: { Authorization: headerValue(bytes) } });
     if (!imported.ok) throw new ShareRootError("node-refused", `owner control import failed: HTTP ${imported.status} ${(await imported.text()).slice(0, 120)}`);
     await imported.body?.cancel();
 
@@ -367,7 +368,7 @@ export async function runShareControlBatch(input: {
         nonce: `urn:uuid:${crypto.randomUUID()}`,
         sign: signer.sign,
       });
-      const response = await fetchFn(new URL("/revoke", nodeOrigin), { method: "POST", redirect: "error", headers: { Authorization: invocation.authorization } });
+      const response = await fetchWithoutRedirect(fetchFn, new URL("/revoke", nodeOrigin), { method: "POST", headers: { Authorization: invocation.authorization } });
       const status = response.status;
       if (await isRevokeReceiptFor(response, target.grantCid)) {
         grants.push({ grantCid: target.grantCid, result: "revoked", status });
@@ -377,7 +378,7 @@ export async function runShareControlBatch(input: {
         grants.push({ grantCid: target.grantCid, result: "refused", status });
         continue;
       }
-      const fallback = await fetchFn(new URL("/revoke", nodeOrigin), { method: "POST", redirect: "error", headers: { Authorization: await input.revokeFallback.signOwnerRevocation(target.grantCid) } });
+      const fallback = await fetchWithoutRedirect(fetchFn, new URL("/revoke", nodeOrigin), { method: "POST", headers: { Authorization: await input.revokeFallback.signOwnerRevocation(target.grantCid) } });
       const fallbackStatus = fallback.status;
       grants.push({ grantCid: target.grantCid, result: await isRevokeReceiptFor(fallback, target.grantCid) ? "revoked-by-owner" : "refused", status: fallbackStatus });
     }

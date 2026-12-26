@@ -20,20 +20,20 @@
   ],
   "baselines": {
     "@tinycloud/sdk-services": "3.40.0",
-    "@tinycloud/sdk-core": "3.40.3",
-    "@tinycloud/node-sdk": "3.40.3",
+    "@tinycloud/sdk-core": "3.40.4",
+    "@tinycloud/node-sdk": "3.40.4",
     "@tinycloud/replica": "0.6.8",
     "@tinycloud/bootstrap": "2.13.0",
-    "@tinycloud/web-sdk": "3.40.3",
-    "@tinycloud/courier": "0.17.6",
-    "@tinycloud/cli": "1.31.3",
-    "@tinycloud/operations": "0.17.5",
+    "@tinycloud/web-sdk": "3.40.4",
+    "@tinycloud/courier": "0.17.7",
+    "@tinycloud/cli": "1.31.4",
+    "@tinycloud/operations": "0.17.6",
     "@tinycloud/share-envelope": "1.8.0",
-    "@tinycloud/share-sdk": "1.9.0",
+    "@tinycloud/share-sdk": "1.9.1",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/mcp": "0.21.6",
-    "@tinycloud/vfs": "0.2.24"
+    "@tinycloud/mcp": "0.21.7",
+    "@tinycloud/vfs": "0.2.25"
   },
   "expect": {}
 }

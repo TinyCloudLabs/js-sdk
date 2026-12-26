@@ -199,19 +199,19 @@
     },
     "packages/cli": {
       "name": "@tinycloud/cli",
-      "version": "1.31.3",
+      "version": "1.31.4",
       "bin": {
         "tc": "./bin/tinycloud",
         "tinycloud": "./bin/tinycloud",
       },
       "dependencies": {
-        "@tinycloud/node-sdk": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
         "@tinycloud/node-sdk-wasm": "2.0.0",
-        "@tinycloud/operations": "0.17.5",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/operations": "0.17.6",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/sdk-services": "3.40.0",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
         "chalk": "^5.3.0",
         "commander": "^14.0.0",
         "jsdom": "26.1.0",
@@ -220,7 +220,7 @@
         "sigstore": "4.1.1",
       },
       "devDependencies": {
-        "@tinycloud/courier": "0.17.6",
+        "@tinycloud/courier": "0.17.7",
         "@tinycloud/replica": "0.6.8",
         "@types/node": "^20",
         "siwe": "^3.0.0",
@@ -230,7 +230,7 @@
     },
     "packages/courier": {
       "name": "@tinycloud/courier",
-      "version": "0.17.6",
+      "version": "0.17.7",
       "bin": {
         "courier": "./dist/cli.js",
       },
@@ -238,10 +238,10 @@
         "@noble/curves": "2.4.0",
         "@noble/hashes": "1.8.0",
         "@scure/base": "2.0.0",
-        "@tinycloud/node-sdk": "3.40.3",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
         "ts-mls": "2.0.0",
         "ulid": "^3.0.2",
       },
@@ -253,7 +253,7 @@
     },
     "packages/mcp": {
       "name": "@tinycloud/mcp",
-      "version": "0.21.6",
+      "version": "0.21.7",
       "bin": {
         "tinycloud-mcp": "./bin/tinycloud-mcp",
         "tinycloud-mcp-http": "./bin/tinycloud-mcp-http",
@@ -261,10 +261,10 @@
       "dependencies": {
         "@modelcontextprotocol/node": "2.1.3",
         "@modelcontextprotocol/server": "2.6.0",
-        "@tinycloud/node-sdk": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
         "@tinycloud/node-sdk-wasm": "2.0.0",
-        "@tinycloud/operations": "0.17.5",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/operations": "0.17.6",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/share-envelope": "1.8.0",
         "jose": "6.2.4",
         "undici": "7.21.0",
@@ -278,16 +278,16 @@
     },
     "packages/node-sdk": {
       "name": "@tinycloud/node-sdk",
-      "version": "3.40.3",
+      "version": "3.40.4",
       "dependencies": {
         "@noble/curves": "^1.9.7",
         "@noble/hashes": "1.8.0",
         "@tinycloud/node-sdk-wasm": "2.0.0",
         "@tinycloud/replica": "0.6.8",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/sdk-services": "3.40.0",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
       },
       "devDependencies": {
         "@types/node": "^20",
@@ -298,13 +298,13 @@
     },
     "packages/operations": {
       "name": "@tinycloud/operations",
-      "version": "0.17.5",
+      "version": "0.17.6",
       "dependencies": {
-        "@tinycloud/node-sdk": "3.40.3",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/sdk-services": "3.40.0",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
         "node-sql-parser": "5.4.0",
         "siwe": "^3.0.0",
         "zod": "^3.22.0",
@@ -335,7 +335,7 @@
     },
     "packages/sdk-core": {
       "name": "@tinycloud/sdk-core",
-      "version": "3.40.3",
+      "version": "3.40.4",
       "dependencies": {
         "@multiformats/multiaddr": "^13.0.1",
         "@multiformats/multiaddr-to-uri": "^12.0.0",
@@ -345,7 +345,7 @@
         "@tinycloud/bootstrap": "2.13.0",
         "@tinycloud/sdk-services": "3.40.0",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
         "ms": "^2.1.3",
         "multiformats": "^13.4.1",
         "zod": "^3.22.0",
@@ -412,8 +412,8 @@
       "name": "@tinycloud/server",
       "version": "2.6.0-beta.19",
       "dependencies": {
-        "@tinycloud/node-sdk": "3.40.3",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
+        "@tinycloud/sdk-core": "3.40.4",
         "viem": "^2.21.53",
       },
       "devDependencies": {
@@ -440,7 +440,7 @@
     },
     "packages/share-sdk": {
       "name": "@tinycloud/share-sdk",
-      "version": "1.9.0",
+      "version": "1.9.1",
       "dependencies": {
         "@noble/curves": "^1.9.2",
         "@noble/hashes": "^1.8.0",
@@ -454,14 +454,15 @@
         "tsup": "^8.0.0",
         "typescript": "^5.9.3",
         "vitest": "^3.2.4",
+        "workerd": "^1.20261217.1",
       },
     },
     "packages/vfs": {
       "name": "@tinycloud/vfs",
-      "version": "0.2.24",
+      "version": "0.2.25",
       "dependencies": {
         "@platformatic/vfs": "^0.4.0",
-        "@tinycloud/node-sdk": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
       },
       "devDependencies": {
         "@types/node": "^20",
@@ -471,16 +472,16 @@
     },
     "packages/web-sdk": {
       "name": "@tinycloud/web-sdk",
-      "version": "3.40.3",
+      "version": "3.40.4",
       "dependencies": {
         "@multiformats/multiaddr": "^13.0.1",
         "@multiformats/multiaddr-to-uri": "^12.0.0",
         "@noble/curves": "^1.9.7",
-        "@tinycloud/node-sdk": "3.40.3",
+        "@tinycloud/node-sdk": "3.40.4",
         "@tinycloud/replica": "0.6.8",
-        "@tinycloud/sdk-core": "3.40.3",
+        "@tinycloud/sdk-core": "3.40.4",
         "@tinycloud/share-envelope": "1.8.0",
-        "@tinycloud/share-sdk": "1.9.0",
+        "@tinycloud/share-sdk": "1.9.1",
         "@tinycloud/web-sdk-wasm": "2.0.1",
         "axios": "^1.7.9",
         "viem": "^2.45.0",
@@ -963,6 +964,16 @@
     "@changesets/types": ["@changesets/types@6.1.0", "", {}, "sha512-rKQcJ+o1nKNgeoYRHKOS07tAMNd3YSN0uHaJOZYjBAgxfV7TUE7JE+z4BzZdQwb5hKaYbayKN5KrYV7ODb2rAA=="],
 
     "@changesets/write": ["@changesets/write@0.4.0", "", { "dependencies": { "@changesets/types": "^6.1.0", "fs-extra": "^7.0.1", "human-id": "^4.1.1", "prettier": "^2.7.1" } }, "sha512-CdTLvIOPiCNuH71pyDu3rA+Q0n65cmAbXnwWH84rKGiFumFzkmHNT8KHTMEchcxN+Kl8I54xGUhJ7l3E7X396Q=="],
+
+    "@cloudflare/workerd-darwin-64": ["@cloudflare/workerd-darwin-64@1.20261223.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-sGENMovmRAW8rb8De4nuD0hL0nXqURxqYrRNXqMOxy92R6iTiKD98kc8/AfsVXkZOPBjm76gnpZuwaFdY/B96Q=="],
+
+    "@cloudflare/workerd-darwin-arm64": ["@cloudflare/workerd-darwin-arm64@1.20261223.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-8v6VwghCGG/cOcQdX5Q32u8omgEgAGXE+B80YapyKBecT1OUaPj1uPC4coK9q2O/QSDW2MVB4OUg6XR/Fr1Iuw=="],
+
+    "@cloudflare/workerd-linux-64": ["@cloudflare/workerd-linux-64@1.20261223.1", "", { "os": "linux", "cpu": "x64" }, "sha512-zJVTrFy0KpVYHv3nxiOwHVgHs6a47PFPh2IFoQYDSHKVdqBmWQHYQl4ZSvDaEia0oR/Ek4Av8YTIZRRatn5HXA=="],
+
+    "@cloudflare/workerd-linux-arm64": ["@cloudflare/workerd-linux-arm64@1.20261223.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-UgRfAFAA8eVERhyA4+NrsX7OiE0nrjbE+z26bg4SHLKOxJGSZzlitX1XGSDnw7toeR8qO2tErRX3EX73j6AbGQ=="],
+
+    "@cloudflare/workerd-windows-64": ["@cloudflare/workerd-windows-64@1.20261223.1", "", { "os": "win32", "cpu": "x64" }, "sha512-ASkMsMK9AAHG8ztZGI60uv57jS/fYxj+0DT9Rvns+qpsjt7ls2YKgrJAKkiwxFk41e5hWMPG/bh2XeSmlmoItw=="],
 
     "@coinbase/cdp-sdk": ["@coinbase/cdp-sdk@1.44.0", "", { "dependencies": { "@solana-program/system": "^0.10.0", "@solana-program/token": "^0.9.0", "@solana/kit": "^5.1.0", "@solana/web3.js": "^1.98.1", "abitype": "1.0.6", "axios": "^1.12.2", "axios-retry": "^4.5.0", "jose": "^6.0.8", "md5": "^2.3.0", "uncrypto": "^0.1.3", "viem": "^2.21.26", "zod": "^3.24.4" } }, "sha512-0I5O1DzbchR91GAYQAU8lxx6q9DBvN0no9IBwrTKLHW8t5bABMg8dzQ/jrGRd6lr/QFJJW4L0ZSLGae5jsxGWw=="],
 
@@ -5535,6 +5546,8 @@
     "workbox-webpack-plugin": ["workbox-webpack-plugin@6.6.1", "", { "dependencies": { "fast-json-stable-stringify": "^2.1.0", "pretty-bytes": "^5.4.1", "upath": "^1.2.0", "webpack-sources": "^1.4.3", "workbox-build": "6.6.1" }, "peerDependencies": { "webpack": "^4.4.0 || ^5.9.0" } }, "sha512-zpZ+ExFj9NmiI66cFEApyjk7hGsfJ1YMOaLXGXBoZf0v7Iu6hL0ZBe+83mnDq3YYWAfA3fnyFejritjOHkFcrA=="],
 
     "workbox-window": ["workbox-window@6.6.1", "", { "dependencies": { "@types/trusted-types": "^2.0.2", "workbox-core": "6.6.1" } }, "sha512-wil4nwOY58nTdCvif/KEZjQ2NP8uk3gGeRNy2jPBbzypU4BT4D9L8xiwbmDBpZlSgJd2xsT9FvSNU0gsxV51JQ=="],
+
+    "workerd": ["workerd@1.20261223.1", "", { "optionalDependencies": { "@cloudflare/workerd-darwin-64": "1.20261223.1", "@cloudflare/workerd-darwin-arm64": "1.20261223.1", "@cloudflare/workerd-linux-64": "1.20261223.1", "@cloudflare/workerd-linux-arm64": "1.20261223.1", "@cloudflare/workerd-windows-64": "1.20261223.1" }, "bin": { "workerd": "bin/workerd" } }, "sha512-L7kUw+Y20Efhgj1vHZS5lF4/pCOjyG2d8HkxqWiq+OWtYMn3jLvnnvt34NC/xuhFgg8Jr45wLKLQO6vIAs68mg=="],
 
     "wrap-ansi": ["wrap-ansi@8.1.0", "", { "dependencies": { "ansi-styles": "^6.1.0", "string-width": "^5.0.1", "strip-ansi": "^7.0.1" } }, "sha512-si7QWI6zUMq56bESFvagtmzMdGOtoxfR+Sez11Mobfc7tm+VkUckk9bW2UeffTGVUbOksxmSw0AA2gs8g71NCQ=="],
 
