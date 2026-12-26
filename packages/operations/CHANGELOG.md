@@ -1,5 +1,13 @@
 # @tinycloud/operations
 
+## 0.17.7
+
+### Patch Changes
+
+- 1c671bb: Restore first personal-record saves after approving the app list and the app separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
 ## 0.17.6
 
 ### Patch Changes

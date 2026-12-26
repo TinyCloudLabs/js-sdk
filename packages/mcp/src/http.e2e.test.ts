@@ -17,7 +17,7 @@ import { serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSes
 import { RemoteTenantStore } from "./remote-store.js";
 import { deriveRequesterKey } from "./requester-keys.js";
 import { createHostedMcpApp, type HostedMcpApp } from "./http.js";
-import { registerMcpFixtureServer, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
+import { installMcpRegistryFixture, registerMcpFixtureServer, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 import {
   LINKS_API_ORIGIN,
   OPENKEY_API_ORIGIN,
@@ -1348,6 +1348,85 @@ test("a partial or unreadable stored session offers new approval without breakin
     });
   }
 }, 90_000);
+
+for (const resourcePath of ["/mcp", "/chatgpt/mcp"]) {
+test.skipIf(!nodeBinary)(`${resourcePath} saves a first personal record with separately approved discovery and app access`, async () => {
+  const host = await startLocalNode(nodeBinary!);
+  installMcpRegistryFixture(host);
+  const owner = new TinyCloudNode({
+    host, privateKey: REQUESTER_KEY, wasmBindings: new NodeWasmBindings(),
+    domain: "mcp.test", autoCreateSpace: true, enablePublicSpace: false,
+  });
+  await owner.signIn();
+  await owner.hostOwnedSpace("applications");
+  await owner.hostOwnedSpace("default");
+  const { app, client, stateDir } = await startHostedMcp({
+    nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)], resourcePath,
+  });
+  const publicSurface = resourcePath !== "/mcp";
+  const connectTool = publicSurface ? "tinycloud_connect" : "connect_account";
+  const contextTool = publicSurface ? "tinycloud_apps_context" : "get_apps_context";
+  const writeTool = publicSurface ? "tinycloud_apps_write" : "write_app_records";
+  const readTool = publicSurface ? "tinycloud_apps_read" : "read_app_records";
+  const first = record((await client.callTool({ name: connectTool, arguments: {} })).structuredContent);
+  const tenants = publicSurface ? join(stateDir, "chatgpt", "tenants") : join(stateDir, "tenants");
+  const [tenantId] = await readdir(tenants);
+  const call = async (name: string, args: Record<string, unknown>) =>
+    record((await client.callTool({ name, arguments: args })).structuredContent);
+  const approve = async (url: string) => {
+    const link = await openKeyRedirect(app, url);
+    const body = await openKeyApprovalBody({ redirect: link, tenantStateRoot: join(tenants, tenantId!), privateKey: REQUESTER_KEY });
+    await activateOnNode(host, body);
+    const { id } = await fakeOpenKey().approve(link, body);
+    expect(await fakeOpenKey().delivery(id, () => call(connectTool, {}))).toEqual({ status: "stored" });
+  };
+  await approve(String(first.approvalUrl));
+  // Read the app list before choosing a new app, as the personal-record instructions require.
+  const contextArgs = publicSurface ? { timezone: "Europe/Berlin" } : {};
+  const context = await call(contextTool, contextArgs);
+  expect(context.status).toBe("authority_required");
+  await approve(String(record(context.approval).url));
+  expect(await call(contextTool, contextArgs)).toMatchObject({ status: "ok", output: { apps: [] } });
+  if (!publicSurface) {
+    expect(await call(writeTool, { timezone: "Europe/Berlin" }))
+      .toMatchObject({ status: "ok", output: { timezone: "Europe/Berlin" } });
+  }
+  const root = "xyz.tinycloud.tinyapps.fitness/";
+  const key = `${root}weight/2026-12/2026-12-26`;
+  const value = { at: "2026-12-26", data: { kg: 80.5 } };
+  const args = {
+    ...(!publicSurface ? { timezone: "Europe/Berlin" } : {}),
+    ops: [
+      { op: "put", key: `${root}catalog`, value: { app: "fitness", title: "Fitness", about: "Body weight", created: "2026-12-26" } },
+      { op: "put", key: `${root}catalog/weight`, value: { app: "fitness", kind: "weight", about: "Body weight", shape: "log", per: "day", v: 1, fields: { kg: "number: kilograms" }, created: "2026-12-26" } },
+      { op: "put", key: "xyz.tinycloud.tinyapps.catalog/fitness/entry", value: { v: 1, app: "fitness", id: "xyz.tinycloud.tinyapps.fitness", title: "Fitness" } },
+      { op: "put", key, value },
+    ],
+  };
+  // Approve only the server's requests: app-folder changes, exact entry put, then the legacy list.
+  for (let approvals = 0; ; approvals++) {
+    const result = await call(writeTool, args);
+    if (result.status !== "authority_required") {
+      expect(result).toMatchObject({ status: "ok", output: { ops: [
+        { outcome: "ok" }, { outcome: "ok" }, { outcome: "ok" }, { outcome: "ok", value: { data: { kg: 80.5 } } },
+      ] } });
+      break;
+    }
+    expect(approvals).toBeLessThan(2);
+    await approve(String(record(result.approval).url));
+  }
+  const read = await call(readTool, { keys: [key] });
+  expect(read).toMatchObject({ status: "ok", output: { records: [{ key, value: { v: 1, data: { kg: 80.5 } } }] } });
+  const saved = (record(read.output).records as Record<string, unknown>[])[0]!;
+  const changed = await call(writeTool, { ops: [{ op: "put", key, etag: saved.etag, value: { ...value, data: { kg: 80.4 } } }] });
+  expect(changed).toMatchObject({ status: "ok", output: { ops: [{ outcome: "ok" }] } });
+  expect(await call(readTool, { keys: [key] })).toMatchObject({ status: "ok", output: { records: [{ value: { data: { kg: 80.4 } } }] } });
+  const updated = (record(changed.output).ops as Record<string, unknown>[])[0]!;
+  expect(await call(writeTool, { ops: [{ op: "delete", key, etag: updated.etag }] }))
+    .toMatchObject({ status: "ok", output: { ops: [{ outcome: "ok" }] } });
+  expect(await call(readTool, { keys: [key] })).toMatchObject({ status: "ok", output: { records: [{ key, outcome: "NOT_FOUND" }] } });
+}, 60_000);
+}
 
 test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and restores tool access", async () => {
   const host = await startLocalNode(nodeBinary!);
