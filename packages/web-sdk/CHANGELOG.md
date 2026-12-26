@@ -1,5 +1,17 @@
 # @tinycloudlabs/web-sdk
 
+## 3.40.2
+
+### Patch Changes
+
+- e8e2af8: Bundle replica profile-gate imports for browsers without Node.js shims. Part of TC-2587.
+
+  Details: TC-2587
+
+- Updated dependencies [e8e2af8]
+  - @tinycloud/replica@0.6.8
+  - @tinycloud/node-sdk@3.40.2
+
 ## 3.40.1
 
 ### Patch Changes
