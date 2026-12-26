@@ -13,6 +13,24 @@ function fast(t) {
   t.after(() => Object.assign(writeRetry, saved));
 }
 
+test('a write refused for full storage adds the account\'s numbers and storage page when the node sends them (TC-4715)', async () => {
+  const text = 'TinyCloud storage is full, so this change was not saved.';
+  const refusing = (code, meta) => ({ put: async () => ({ ok: false, error: { code, message: text, meta: { status: 402, ...meta } } }) });
+  const account = { usedBytes: 389777359, limitBytes: 104857600, plan: 'free' };
+  const totals = '\n371.7 MiB used of 100 MiB (free plan).\nFree up space or upgrade: https://account.tinycloud.xyz/storage';
+  const writes = [(kv) => putCreate(kv, 'k', {}), (kv) => putMatch(kv, 'k', {}, '"1"'), (kv) => putOverwrite(kv, 'k', {})];
+  for (const write of writes) {
+    for (const code of ['STORAGE_QUOTA_EXCEEDED', 'STORAGE_LIMIT_REACHED']) {
+      await assert.rejects(write(refusing(code, { account })), { code, message: `put k: ${text}${totals}` });
+      // Without usable numbers (an older node, a proxy's own 402) nothing is added.
+      for (const meta of [{}, { usedBytes: 5, limitBytes: 0 }, { account: { ...account, limitBytes: 0 } }]) {
+        await assert.rejects(write(refusing(code, meta)), { code, message: `put k: ${text}` });
+      }
+    }
+    await assert.rejects(write(refusing('KV_WRITE_FAILED', { account })), { code: 'KV_WRITE_FAILED', message: `put k: ${text}` });
+  }
+});
+
 /** A KV whose next `failures` puts fail transiently; `land` makes each failed put apply first (a lost reply). */
 function flaky(failures, { land = false, thrown = false } = {}) {
   const kv = memoryKv();

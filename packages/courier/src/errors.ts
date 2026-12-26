@@ -103,6 +103,32 @@ export function refusedInvocationCid(error: unknown): string | undefined {
   return typeof cid === 'string' && cid.length > 0 ? cid : undefined;
 }
 
+const isByteCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/** 389777359 → "371.7 MiB", 104857600 → "100 MiB", as the CLI prints them. */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  for (; value >= 1024 && unit < units.length - 1; unit++) value /= 1024;
+  return `${value.toFixed(1).replace(/\.0$/, '')} ${units[unit]}`;
+}
+
+/**
+ * A write refused for full storage, with the account's usage, limit and storage page added to its message in the CLI's words
+ * (`describeStorageRejection`). Any other error, and one without the account's numbers, is returned as it is.
+ */
+export function withStorageTotals<E extends ResultLike<unknown>['error']>(error: E): E {
+  const code = fieldOf(error, 'code');
+  if (code !== 'STORAGE_QUOTA_EXCEEDED' && code !== 'STORAGE_LIMIT_REACHED') return error;
+  const account = fieldOf(fieldOf(error, 'meta'), 'account');
+  const [used, limit, plan] = [fieldOf(account, 'usedBytes'), fieldOf(account, 'limitBytes'), fieldOf(account, 'plan')];
+  if (!isByteCount(used) || !isByteCount(limit) || limit === 0) return error;
+  const planned = typeof plan === 'string' && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/.test(plan) ? ` (${plan} plan)` : '';
+  return { ...error, message: `${error?.message}\n${formatBytes(used)} used of ${formatBytes(limit)}${planned}.\nFree up space or upgrade: https://account.tinycloud.xyz/storage` };
+}
+
 /** Unwrap an SDK Result, throwing a CourierError on failure. */
 export function unwrap<T>(r: ResultLike<T> | T, what: string): T {
   if (r && typeof r === 'object' && 'ok' in (r as ResultLike<T>)) {
