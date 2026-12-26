@@ -160,6 +160,24 @@ test('half-life issuance records its successor before conditional publication an
   assert.ok(f.counts.saves.some(peer => peer.outbound.some(entry => entry.cid === 'new')));
 });
 
+test('half-life is counted from when the grant was issued, not from a start signed a minute before it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = lifecycleFixture();
+  const [tip] = f.records;
+  // Issued three days ago and ending in three days, so half of its life is over now.
+  const issuedAt = tip.expiresAt.getTime() - 6 * DAY;
+  f.peer.outbound[0].issuedAt = new Date(issuedAt).toISOString();
+  tip.issuedAt = tip.notBefore = new Date(issuedAt - 60_000);
+  // Counted from the signed start instead, it would have been over 30 seconds earlier.
+  const halfLife = issuedAt + 3 * DAY;
+  t.mock.timers.setTime(halfLife - 15_000);
+  assert.equal((await maintainOutbound(f.node, f.profile, f.peer, f.save)).state, 'live');
+  assert.equal(f.counts.sign, 0);
+  t.mock.timers.setTime(halfLife + 15_000);
+  assert.equal((await maintainOutbound(f.node, f.profile, f.peer, f.save)).state, 'renewed');
+  assert.equal(f.counts.sign, 1);
+});
+
 test('publication CAS loss records cleanup before revoking the signed successor', async () => {
   const f = lifecycleFixture(); f.failCas();
   await assert.rejects(maintainOutbound(f.node, f.profile, f.peer, f.save), /changed|conflict/);

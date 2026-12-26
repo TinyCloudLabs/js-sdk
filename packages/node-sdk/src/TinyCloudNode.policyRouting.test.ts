@@ -688,6 +688,32 @@ test("replacing the graph in an issued grant's prepared hook prevents activation
   expect(attempts.map(({ method, url }) => ({ method, url }))).toEqual([]);
 });
 
+test("a default start depends on the nodes the grant is activated on, never on a saved host", async () => {
+  const feature = "delegation-inherited-start-v1";
+  for (const [listing, ambiguous, start] of [
+    [[ROUTED], false, true],
+    [[STALE], false, false],
+    [[ROUTED, SECOND], true, true],
+    [[ROUTED, STALE], true, false],
+  ] as const) {
+    const { node, attempts } = await fixture("registered", { ambiguous });
+    const fetchFn = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const response = await fetchFn(input, init);
+      return url.pathname === "/info" && (listing as readonly string[]).includes(url.origin)
+        ? Response.json({ ...await response.json() as object, features: [feature] }) : response;
+    }) as typeof fetch;
+    await node.delegateTo(OTHER_DID, [{
+      service: "tinycloud.kv", space: "default", path: "route-probe", actions: ["tinycloud.kv/get"],
+    }]).catch(() => undefined);
+    const sent = attempts.find(({ url }) => new URL(url).pathname === "/delegate")!.authorization!;
+    const signed = JSON.parse(Buffer.from(sent.split(".")[1]!, "base64url").toString()) as object;
+    expect({ listing, start: "nbf" in signed }).toEqual({ listing, start });
+    expect(attempts.some(({ url }) => new URL(url).origin === STALE)).toBe(false);
+  }
+});
+
 test("retiring an issued graph during destination verification sends no activation credential", async () => {
   const { node, proof, attempts } = await fixture("registered");
   const fetchFn = globalThis.fetch;

@@ -7,8 +7,9 @@ import { startUnregisteredLocationRegistry, type UnregisteredLocationRegistry } 
 
 /**
  * `delegateTo({ notBefore })` must reach the WASM signer as whole seconds (its sixth argument) on both signing
- * paths, and a delegation asked for without it must reach the signer with none. The signer is a mock that records
- * its arguments; the Rust signer's own handling of `notBeforeSecs` is the pinned tinycloud-node tag's.
+ * paths, and a delegation asked for without it must reach the signer with the default start: 60 seconds before now, never
+ * before the start its parent was signed with. The node of these sessions lists the feature that start needs. Here the signer is a mock that records its arguments; what the Rust signer
+ * puts in the UCAN is covered by `TinyCloudNode.defaultGrantStart.test.ts`.
  */
 
 const ADDRESS = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
@@ -72,8 +73,8 @@ function wasmBindings(sessionRecap: unknown[]): IWasmBindings {
   };
 }
 
-/** A node holding a session that ends at `sessionExpiry`; `sessionRecap` is what its signed SIWE grants. */
-function makeNode(sessionExpiry: Date, sessionRecap: unknown[] = []): TinyCloudNode {
+/** A node holding a session that ends at `sessionExpiry`; `sessionRecap` is what its signed SIWE grants, from `sessionStart` on. */
+function makeNode(sessionExpiry: Date, sessionRecap: unknown[] = [], sessionStart?: string): TinyCloudNode {
   const node = new TinyCloudNode({
     host: "https://tinycloud.test",
     tinycloudRegistryUrl: registry.url.origin,
@@ -90,10 +91,12 @@ Version: 1
 Chain ID: 1
 Nonce: 32891756
 Issued At: 2026-05-05T00:00:00.000Z
-Expiration Time: ${sessionExpiry.toISOString()}`;
+Expiration Time: ${sessionExpiry.toISOString()}${sessionStart === undefined ? "" : `\nNot Before: ${sessionStart}`}`;
   Reflect.set(node, "auth", {
     resolveResourceDestinations: async () => [{ url: "https://tinycloud.test" }],
     nodeIdForHost: () => node.did,
+    nodeFeaturesKnown: true,
+    nodeFeatures: ["delegation-inherited-start-v1"],
     tinyCloudSession: {
       address: ADDRESS,
       chainId: 1,
@@ -137,6 +140,30 @@ const signerCalls = (node: TinyCloudNode): unknown[][] =>
 // A fixed whole second plus 900 ms, so "floored" is distinguishable from "rounded" whatever instant the suite runs at.
 const wholeSecond = () => Math.floor(Date.now() / 1000) * 1000;
 
+/** Run `fn` with the clock frozen `ms` milliseconds into a whole second; it is given that whole second. */
+async function atWholeSecond(ms: number, fn: (base: number) => Promise<void>): Promise<void> {
+  const base = wholeSecond();
+  setSystemTime(new Date(base + ms));
+  try {
+    await fn(base);
+  } finally {
+    setSystemTime();
+  }
+}
+
+const ucan = (payload: object) =>
+  [{ alg: "EdDSA", typ: "JWT" }, payload].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".") + ".c2ln";
+
+/** A node whose only cover for `runtimePermission` is a runtime grant signed under `signedUnder`, received as `received`. */
+async function makeRuntimeNode(signedUnder: string, received = signedUnder, expiry = "1d"): Promise<TinyCloudNode> {
+  const node = makeNode(farFuture());
+  await withActivation(() => node.grantRuntimePermissions([runtimePermission], { expiry }));
+  const [grant] = Reflect.get(node, "runtimePermissionGrants").slice(-1);
+  grant.session = { ...grant.session, delegationHeader: { Authorization: signedUnder } };
+  grant.delegation = { ...grant.delegation, delegationHeader: { Authorization: received }, siweProof: undefined };
+  return node;
+}
+
 describe("delegateTo notBefore", () => {
   test("session path: the requested instant reaches the signer floored to the whole second", async () => {
     const node = makeNode(farFuture(), sessionRecap);
@@ -159,17 +186,19 @@ describe("delegateTo notBefore", () => {
     expect(signerCalls(node)[0][5]).toBe(base / 1000 - 60);
   });
 
-  test("without the option the signer is given no not-before, on both paths", async () => {
-    const session = makeNode(farFuture(), sessionRecap);
-    await withActivation(() => session.delegateTo(BACKEND, [sessionPermission], { expiry: "1d" }));
-    expect(signerCalls(session)[0][5]).toBeUndefined();
+  test("without the option the signer is given a start 60 seconds before now, on both paths", async () => {
+    await atWholeSecond(900, async (base) => {
+      const session = makeNode(farFuture(), sessionRecap);
+      await withActivation(() => session.delegateTo(BACKEND, [sessionPermission], { expiry: "1d" }));
+      expect(signerCalls(session)[0][5]).toBe(base / 1000 - 60);
 
-    const runtime = makeNode(farFuture());
-    await withActivation(async () => {
-      await runtime.grantRuntimePermissions([runtimePermission]);
-      await runtime.delegateTo(BACKEND, [runtimePermission]);
+      const runtime = makeNode(farFuture());
+      await withActivation(async () => {
+        await runtime.grantRuntimePermissions([runtimePermission]);
+        await runtime.delegateTo(BACKEND, [runtimePermission]);
+      });
+      expect(signerCalls(runtime)[0][5]).toBe(base / 1000 - 60);
     });
-    expect(signerCalls(runtime)[0][5]).toBeUndefined();
   });
 
   test("a not-before after the expiry is refused and nothing is signed", async () => {
@@ -284,5 +313,119 @@ describe("delegateTo notBefore", () => {
       node.delegateTo(BACKEND, [sessionPermission], { forceWalletSign: true, notBefore: new Date() }),
     ).rejects.toThrow(/cannot be combined with forceWalletSign/);
     expect(signerCalls(node)).toHaveLength(0);
+  });
+});
+
+describe("delegateTo default start", () => {
+  const delegate = (node: TinyCloudNode, permission: PermissionEntry, options?: Parameters<TinyCloudNode["delegateTo"]>[2]) =>
+    withActivation(() => node.delegateTo(BACKEND, [permission], { expiry: "1d", ...options }));
+
+  test("it lengthens the signed period by exactly 60 seconds and leaves the expiry where it was", async () => {
+    await atWholeSecond(900, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap);
+      await delegate(node, sessionPermission);
+      await delegate(node, sessionPermission, { notBefore: new Date() });
+      const [byDefault, fromNow] = signerCalls(node).map((call) => ({ exp: call[4] as number, nbf: call[5] as number }));
+      expect(byDefault!.exp).toBe(base / 1000 + 86_400);
+      expect(fromNow!.exp).toBe(byDefault!.exp);
+      expect(fromNow!.exp - fromNow!.nbf).toBe(86_400);
+      expect(byDefault!.exp - byDefault!.nbf).toBe(86_460);
+    });
+  });
+
+  test("session path: it never precedes the session's signed Not Before, whose fraction is rounded up", async () => {
+    await atWholeSecond(0, async (base) => {
+      for (const [ago, start] of [[10_000, base / 1000 - 10], [9_500, base / 1000 - 9], [60_000, base / 1000 - 60], [3600_000, base / 1000 - 60]] as const) {
+        const node = makeNode(farFuture(), sessionRecap, new Date(base - ago).toISOString());
+        await delegate(node, sessionPermission);
+        expect(signerCalls(node)[0][5]).toBe(start);
+      }
+    });
+  });
+
+  test("runtime-grant path: it never precedes the runtime grant's signed start, nor that of the grant received", async () => {
+    await atWholeSecond(0, async (base) => {
+      const now = base / 1000;
+      for (const [signedUnder, received, start] of [
+        [ucan({ nbf: now - 10 }), undefined, now - 10],
+        [ucan({ nbf: now - 9.5 }), undefined, now - 9],
+        [`Bearer ${ucan({ nbf: now - 10 })}`, undefined, now - 10],
+        [ucan({ nbf: now - 3600 }), undefined, now - 60],
+        [ucan({}), undefined, now - 60],
+        // A wallet holder chains its own session, which carries no start, under the grant it received.
+        ["own-session-token", ucan({ nbf: now - 10 }), now - 10],
+      ] as const) {
+        const node = await makeRuntimeNode(signedUnder, received);
+        await delegate(node, runtimePermission);
+        expect(signerCalls(node)[0][5]).toBe(start);
+      }
+    });
+  });
+
+  test("runtime-grant path: the session's own start does not hold back a grant that is not signed under it", async () => {
+    await atWholeSecond(0, async (base) => {
+      const node = makeNode(farFuture(), [], new Date(base - 5_000).toISOString());
+      await withActivation(() => node.grantRuntimePermissions([runtimePermission], { expiry: "1d" }));
+      await delegate(node, runtimePermission);
+      expect(signerCalls(node)[0][5]).toBe(base / 1000 - 60);
+    });
+  });
+
+  test("an explicit notBefore wins, even one before the parent's start", async () => {
+    await atWholeSecond(0, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap, new Date(base - 10_000).toISOString());
+      await delegate(node, sessionPermission, { notBefore: new Date(base - 5 * MINUTE) });
+      await delegate(node, sessionPermission, { notBefore: new Date(base) });
+      expect(signerCalls(node).map((call) => call[5])).toEqual([base / 1000 - 300, base / 1000]);
+    });
+  });
+
+  test("a parent that starts ahead of this clock is followed, not preceded", async () => {
+    await atWholeSecond(0, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap, new Date(base + 30_000).toISOString());
+      await delegate(node, sessionPermission);
+      expect(signerCalls(node)[0][5]).toBe(base / 1000 + 30);
+    });
+  });
+
+  test("a parent that starts at or after the expiry is refused and nothing is signed", async () => {
+    await atWholeSecond(0, async (base) => {
+      const session = makeNode(farFuture(), sessionRecap, new Date(base + MINUTE).toISOString());
+      await expect(delegate(session, sessionPermission, { expiry: MINUTE })).rejects.toThrow(/starts at .*, which is not before the delegation's expiry/);
+      expect(signerCalls(session)).toHaveLength(0);
+      await delegate(session, sessionPermission, { expiry: MINUTE + 1000 });
+      expect(signerCalls(session)).toHaveLength(1);
+
+      const runtime = await makeRuntimeNode(ucan({ nbf: base / 1000 + 90 }));
+      await expect(delegate(runtime, runtimePermission, { expiry: MINUTE })).rejects.toThrow(/is not before the delegation's expiry/);
+      expect(signerCalls(runtime)).toHaveLength(0);
+    });
+  });
+
+  test("a delegation shorter than the backdating still starts before it ends", async () => {
+    await atWholeSecond(999, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap);
+      for (const expiry of [1, 1000, 30_000]) await delegate(node, sessionPermission, { expiry });
+      const now = base / 1000;
+      expect(signerCalls(node).map((call) => [call[5], call[4]])).toEqual([[now - 60, now + 1], [now - 60, now + 1], [now - 60, now + 30]]);
+    });
+  });
+
+  test("the wallet-signed path is not refused for it and signs no not-before", async () => {
+    const node = makeNode(farFuture(), sessionRecap);
+    await withActivation(() => node.delegateTo(BACKEND, [sessionPermission], { forceWalletSign: true }));
+    expect(signerCalls(node)).toHaveLength(0);
+    const { prepareSession } = Reflect.get(node, "wasmBindings") as { prepareSession: { mock: { calls: [object][] } } };
+    expect(prepareSession.mock.calls.length).toBeGreaterThan(0);
+    for (const [config] of prepareSession.mock.calls) expect(config).not.toHaveProperty("notBefore");
+  });
+
+  test("createDelegation carries it when the session key signs", async () => {
+    await atWholeSecond(0, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap);
+      await withActivation(() =>
+        node.createDelegation({ delegateDID: BACKEND, path: "items/", actions: ["tinycloud.kv/get"], expiryMs: 3600_000 }));
+      expect(signerCalls(node)[0][5]).toBe(base / 1000 - 60);
+    });
   });
 });

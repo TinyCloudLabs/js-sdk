@@ -300,6 +300,8 @@ Expiration Time: 2999-01-01T00:00:00.000Z`;
   (node as any).auth = {
     resolveResourceDestinations: async () => [{ url: "https://tinycloud.test" }],
     nodeIdForHost: () => node.did,
+    nodeFeaturesKnown: true,
+    nodeFeatures: [],
     tinyCloudSession: {
       address,
       chainId: 1,

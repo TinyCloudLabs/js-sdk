@@ -108,6 +108,7 @@ async function createHandoff(node: TinyCloudNode, permissions: PermissionEntry[]
     expiry,
     requireActivation: true,
     disableSubDelegation: true,
+    // With `onPrepared` the SDK signs no default start. tinycloud.one accepts a signed period of at most 24 hours, which a start would exceed.
     onPrepared: async (prepared) => {
       const ucan = prepared.delegationHeader.Authorization;
       const proof = parseSignedUcan(ucan, prepared.cid);
