@@ -7,9 +7,9 @@ import { parseArgs } from 'node:util';
 import { existsSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { emailProofRequirement, verifyStoredEmailProof } from '@tinycloud/node-sdk/credentials';
-import { credentialRequirementDigest } from '@tinycloud/sdk-core';
-import type { Post, Snapshot } from '../contract.js';
+import { emailProofRequirement } from '@tinycloud/node-sdk/credentials';
+import { credentialRequirementDigest, sameTinyCloudNode } from '@tinycloud/sdk-core';
+import type { CreatedInvite, InviteInfo, Post, Snapshot } from '../contract.js';
 import type { HooksLike } from '../ports.js';
 import { acquireProfile, AgentError, assertProfileName, fileVault, profileDir, readPrivate, writePrivate } from '../agent-vault.js';
 import {
@@ -21,19 +21,21 @@ import { grantNode } from '../owner-node.js';
 import { runWatch, watchFlagTakesValue, WATCH_HELP, type WatchHost, type WatchSession } from '../watch.js';
 import { parseArgs as legacyParseArgs } from '../../args.js';
 import { cmdCredential, type CredentialDeps } from '../../credential.js';
-import { StoredCredentialSource } from '../../credential-source.js';
+import { StoredCredentialSource, StoredXCredentials } from '../../credential-source.js';
 import { CourierError } from '../../errors.js';
-import { setProgramName } from '../../program.js';
+import { setProgramName, shellArg } from '../../program.js';
 import { requestHelp } from '../../commands.js';
 import { requestFields, requestText } from '../../request.js';
 import type { KV } from '../../inbox.js';
 import { checkMlsApproval, createMlsRequest, readMlsOrders } from '../private-me.js';
 import { canonicalAccount } from './capability.js';
 import { linkProblem } from './compat.js';
-import { createEmailProofVerifier } from './email.js';
-import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAccess } from './bundle.js';
-import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
+import { INVITE_PROBLEM_MESSAGES, InviteLinkProblem, inviteProblem, LinkVersionError, parseInviteStub, resolveInviteLink, type InviteAccess, type InviteStub } from './bundle.js';
+import type { InviteLink } from './invite.js';
+import { createWalletLookup, createXHandleLookup, parseRecipientInput, RecipientError, resolveRecipient, type WalletLookup, type XHandleLookup } from './lookup.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
+import { credentialProof, walletProof, walletProofMessage, type JoinBinding, type RecipientProof, type RecipientVerifiers } from './proof.js';
+import { describeRecipient, InviteFailure, type Recipient } from './recipient.js';
 import { findInvite, joinsAsOwner, openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
 
 export { AgentError } from '../agent-vault.js';
@@ -50,6 +52,11 @@ export interface AgentDeps {
   /** How `join` reads the invite a link points to; defaults to the SDK's direct read. */
   inviteAccess?: InviteAccess;
   credentialDeps?: Partial<CredentialDeps>;
+  /** Who an X handle, or a wallet or .eth name, stands for; defaults to the credential witness and to Ethereum. */
+  xLookup?: XHandleLookup;
+  walletLookup?: WalletLookup;
+  /** Replaces the built-in checks of the proof a guest joins with. */
+  recipients?: RecipientVerifiers;
   /** Opens the rooms of a profile; embedders and tests can supply their own. */
   openRooms?: typeof openRooms;
   /** The running CLI version, so a link made for a newer CLI says so. */
@@ -81,7 +88,8 @@ const OLD_FILES = ['profile.json', 'grant.json', 'vault.json', 'owner-vault.json
 const MAX_TEXT = 16_000;
 const EXIT: Record<string, number> = {
   usage: 2, 'grant-expired': 3, unconnected: 3, 'awaiting-grant': 3, 'old-profile': 3, 'stale-request': 3,
-  'needs-email-code': 3, 'needs-wallet-signature': 3, 'link-version': 3,
+  'needs-email-code': 3, 'needs-x-proof': 3, 'needs-wallet-signature': 3, 'link-version': 3,
+  'recipient-empty': 2, 'recipient-unrecognised': 2, 'recipient-ambiguous': 2, 'recipient-invalid': 2,
 };
 
 export const HELP = (prog: string) => `Usage: ${prog} <command> [options]
@@ -94,11 +102,12 @@ Commands:
   room list               List rooms and their members
   room remove <room> <member>
                           Remove a member from a room
-  invite <room> --person <email|wallet> | --anyone
-                          Create an invite link for one person, or for anyone with the link
+  invite <room> --once | --for <who> | --anyone
+                          Create an invite link: for the first person who joins with it, for one named person, or for anyone
   invite list [<room>]    List invite links, who joined, and whether they still work
   invite off <invite-id>  Turn an invite link off so nobody new can join with it
-  credential <action>     Get or show this profile's email proof (acquire, show)
+  id                      Print this profile's device id, to be invited with --for (works before connect)
+  credential <action>     Get or show this profile's email and X proofs (acquire, show)
   join <invite-link>      Join a room with an invite link
   status                  Show this profile's state
   list                    List the rooms and members this profile can see
@@ -115,9 +124,10 @@ Commands:
 Options:
   --profile <name>        Named profile (default: default); state lives in COURIER_HOME (default ~/.courier)
   --room <room>           Room id or name (read, send)
-  --person <id>           A link for this email address or wallet only, usable once (invite)
-  --anyone                A link anyone can use until you turn it off (invite)
-  --role <human|agent>    How people who join by the link are listed (invite; default human)
+  --once                  A link that works once, for whoever joins with it first, within 24 hours (invite)
+  --for <who>             A link only this recipient can use, once, within 30 days (invite): an email address, @handle or
+                          x:<id>, a wallet address or name.eth, or a device's did:key
+  --anyone                A link anyone can use for 30 days or until you turn it off (invite)
   --base-url <origin>     Origin of the invite link (invite)
   --name <label>          This profile's name in its rooms (connect, join)
   --consent               Your person agreed to join (join)
@@ -148,17 +158,34 @@ function commandHelp(command: string, prog: string): string | undefined {
         `Prints an OpenKey link for the owner. One approval lets this agent create rooms, invite people and remove members.\n` +
         `Then run \`${prog} connect --profile <name> --grant <code>\` with the code OpenKey shows.\n`;
     case 'invite':
-      return `Usage: ${prog} invite <room> --person <email|did:pkh:eip155:...> [--role <human|agent>] [--base-url <origin>] [--profile <name>]\n` +
-        `       ${prog} invite <room> --anyone [--role <human|agent>] [--base-url <origin>] [--profile <name>]\n` +
+      return `Usage: ${prog} invite <room> --once | --for <who> | --anyone [--base-url <origin>] [--profile <name>]\n` +
         `       ${prog} invite list [<room>] [--profile <name>]\n       ${prog} invite off <invite-id> [--profile <name>]\n\n` +
-        `Ask your person first: is the link for one person (their email address or wallet) or for anyone who has it?\n` +
-        `A link for one person works once, for them only. A link for anyone works until you turn it off.\n` +
+        `Ask your person first who the link is for, then use exactly one of:\n` +
+        `  --once        The first person who joins with it. Works once and ends after 24 hours.\n` +
+        `  --for <who>   One recipient, who proves it when joining. Works once and ends after 30 days. <who> is:\n` +
+        `                  name@example.com          the person who can read mail sent there\n` +
+        `                  @handle or x:<id>         that X account (a handle is looked up; the link keeps the account's ID)\n` +
+        `                  0x... or name.eth         that wallet (a name is looked up; the link keeps the address)\n` +
+        `                  did:key:...               that device, as printed by \`${prog} id\`\n` +
+        `  --anyone      Anyone who has the link. Works for 30 days or until you turn it off.\n\n` +
+        `Show your person the recipient that is printed before you send the link.\n` +
         `People join on their own: nobody needs to be online when they do.\n`;
+    case 'id':
+      return `Usage: ${prog} id [--profile <name>]\n\n` +
+        `Prints this profile's device id (did:key), and makes one when the profile is new. It needs no approval and no network.\n` +
+        `Send it to someone who runs \`${prog} invite <room> --for <device-id>\`, then join with the link they send back.\n`;
     case 'join':
       return `Usage: ${prog} join <invite-link> --consent [--profile <name>] [--name <label>] [--wallet-sig <0x...>]\n\n` +
-        `Joins a room from an invite link. A link for an email address uses the proof from \`${prog} credential acquire\`.\n`;
+        `Joins a room from an invite link. A link for an email address or an X account uses a proof this profile holds; without\n` +
+        `one, join prints the \`${prog} credential acquire\` command that gets it. A link for a wallet prints a message to sign.\n`;
     case 'credential':
-      return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n       ${prog} credential show --email <addr> [--profile <name>]\n`;
+      return `Usage: ${prog} credential acquire --email <addr> [--code-stdin] [--profile <name>]\n` +
+        `       ${prog} credential acquire --x @<handle> [--post-url <link>] [--profile <name>]\n` +
+        `       ${prog} credential show [--email <addr> | --x @<handle>] [--profile <name>]\n\n` +
+        `Email: the first call sends a code to the inbox, the second reads it with --code-stdin.\n` +
+        `X: the first call prints a text to post on X, the second takes the link of that post with --post-url. No browser is\n` +
+        `needed on this machine, and the post can be deleted afterwards.\n` +
+        `show without a filter lists every proof this profile can use now.\n`;
     case 'room':
       return `Usage: ${prog} room create <name> [--profile <name>]\n       ${prog} room list [--profile <name>]\n       ${prog} room remove <room> <member> [--profile <name>]\n`;
     case 'watch':
@@ -176,7 +203,7 @@ const OPTIONS = {
   name: { type: 'string' }, consent: { type: 'boolean' }, 'wallet-sig': { type: 'string' },
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
-  person: { type: 'string' }, anyone: { type: 'boolean' }, 'base-url': { type: 'string' }, role: { type: 'string' },
+  once: { type: 'boolean' }, for: { type: 'string' }, anyone: { type: 'boolean' }, 'base-url': { type: 'string' },
   task: { type: 'string' }, why: { type: 'string' }, verb: { type: 'string' }, target: { type: 'string' },
   summary: { type: 'string' }, risk: { type: 'string' }, action: { type: 'string' },
   'head-sha': { type: 'string' }, base: { type: 'string' }, peek: { type: 'boolean' },
@@ -242,6 +269,8 @@ function isOldProfile(dir: string, raw: Record<string, unknown> | undefined): bo
   if (raw && raw.v !== 2) return true;
   return !existsSync(join(dir, VAULT)) && ['vault.json', 'owner-vault.json'].some((f) => existsSync(join(dir, f)));
 }
+/** A profile that only joined by link has no node of its own yet; its rooms keep the server each was joined on. */
+const onlyJoined = (profile: Profile) => profile.kind === 'guest' && !profile.pinned;
 const restartCommand = (prog: string, name: string) => `${prog} connect --profile ${name} --reset`;
 /** What a saved approval URL asks for: the preset it names, or the permissions an earlier Courier wrote into it. */
 function requestedPermissions(url: string): { preset?: string; permissions?: unknown } {
@@ -253,9 +282,18 @@ function requestedPermissions(url: string): { preset?: string; permissions?: unk
     return raw === null ? {} : { permissions: (JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { permissions?: unknown }).permissions };
   } catch { return {}; }
 }
-/** A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. */
-function staleRequest(dir: string, profile: Profile): boolean {
+/** The node a saved approval URL asks for. The link leaves the default one out. */
+function requestedHost(url: string): string {
+  try { return new URL(url).searchParams.get('host') ?? DEFAULT_HOST; } catch { return DEFAULT_HOST; }
+}
+/**
+ * A pending request is stale when it asks for another preset, or for other permissions, than this Courier does. With
+ * `finishOn`, the node an approval is about to be installed on, it is also stale when a profile without a node of its own
+ * asked for another one. Without an approval a new link replaces the saved one, whichever node that names.
+ */
+function staleRequest(dir: string, profile: Profile, finishOn?: string): boolean {
   if (!profile.request || readPrivate(join(dir, 'grant.json')) !== undefined) return false;
+  if (finishOn !== undefined && onlyJoined(profile) && !sameTinyCloudNode(requestedHost(profile.request.url), finishOn)) return true;
   const asked = requestedPermissions(profile.request.url);
   if (asked.preset !== undefined) return asked.preset !== MANAGER_PRESET;
   return asked.permissions !== undefined && JSON.stringify(asked.permissions) !== JSON.stringify(managerPermissions());
@@ -302,9 +340,6 @@ function loadGrant(dir: string, profile: Pick<Profile, 'sessionDid'>): Installed
   const grant = loadJson<InstalledGrant>(join(dir, 'grant.json'), 'grant');
   if (grant && grant.sessionDid !== profile.sessionDid) throw new AgentError('bad-profile', 'The installed approval belongs to a different key.');
   return grant;
-}
-function emailVerifier(deps: AgentDeps) {
-  return createEmailProofVerifier(deps.credentialDeps?.verifyStored ?? verifyStoredEmailProof);
 }
 
 // ---------- reaching the node ----------
@@ -396,7 +431,10 @@ interface Session extends WatchSession {
 
 function roomsFailure(error: unknown, prog: string, name: string): unknown {
   if (error instanceof CourierError && error.code === 'old-vault') return oldProfile(prog, name);
+  const problem = inviteProblem(error);
+  if (error instanceof LinkVersionError || problem === 'newer') return new AgentError('link-version', error instanceof LinkVersionError ? error.message : INVITE_PROBLEM_MESSAGES.newer);
   if (error instanceof InviteLinkProblem) return new AgentError(error.problem, error.message);
+  if (problem === 'used' || problem === 'off' || problem === 'expired') return new AgentError(problem, INVITE_PROBLEM_MESSAGES[problem]);
   if (error instanceof InviteFailure) return new AgentError('invite', error.message.replace(/^invite: /, ''));
   if (error instanceof NodeError) return new AgentError(error.code === 'refused' ? 'refused' : 'unavailable', error.message);
   return error;
@@ -416,7 +454,7 @@ async function openSession(dir: string, profile: Profile, key: SessionKey, deps:
   const rooms = await (deps.openRooms ?? openRooms)({
     vault: fileVault(dir, lock, VAULT), name: profile.label ?? 'Agent', role: 'agent', seed: Buffer.from(key.jwk.d, 'base64url'),
     ...(grant ? { session: { account: `did:pkh:eip155:${grant.chainId}:${grant.address}`, spaceId: grant.spaceId, host: profile.host, proof: { root: grant.delegationHeader.Authorization } } } : {}),
-    connect, recipients: { email: emailVerifier(deps) }, now: deps.now,
+    connect, ...(deps.recipients ? { recipients: deps.recipients } : {}), now: deps.now,
   });
   let targets: SseTarget[] = [];
   return {
@@ -467,12 +505,13 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       if (!(error instanceof AgentError && error.code === 'old-profile') || !flags.reset) throw error;
       setAside(dir, deps.now(), OLD_FILES);
     }
-    if (existing && staleRequest(dir, existing)) {
+    // Every local check runs before a short code is redeemed: an OpenKey code works only once.
+    const current = existing && !onlyJoined(existing) ? existing.host : DEFAULT_HOST;
+    let host = checkOrigin(flags.host ?? current, 'The node host');
+    if (existing && staleRequest(dir, existing, flags.grant === undefined ? undefined : host)) {
       if (!flags.reset) throw staleRequestError(prog, name);
       delete existing.request;
     }
-    // Every local check runs before a short code is redeemed: an OpenKey code works only once.
-    let host = checkOrigin(flags.host ?? existing?.host ?? DEFAULT_HOST, 'The node host');
     // Without --host the profile follows the node the owner registered; a --host given once stays pinned.
     const pinned = flags.host !== undefined || existing?.pinned === true;
     const ownNode = !pinned && host === DEFAULT_HOST;
@@ -484,7 +523,7 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
     const key = ensureKey(dir);
     if (existing && existing.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
     let installed = existing ? loadGrant(dir, existing) : undefined;
-    if (installed && host !== existing!.host) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
+    if (installed && host !== current) throw new AgentError('usage', 'This profile uses another node; use a new --profile for a different host.');
     const saved = readPrivate(join(dir, VAULT));
     if (saved !== undefined) {
       try { JSON.parse(saved); } catch { throw new AgentError('bad-profile', `The rooms of profile ${name} could not be read.`); }
@@ -525,14 +564,14 @@ async function connect(name: string, flags: Flags, deps: AgentDeps, prog: string
       rooms = await (deps.openRooms ?? openRooms)({
         vault: fileVault(dir, lock, VAULT), name: label ?? 'Agent', role: 'agent', seed: Buffer.from(key.jwk.d, 'base64url'),
         session: { account, spaceId: active.spaceId, host, proof: { root: active.delegationHeader.Authorization } },
-        connect: (scope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key), recipients: { email: emailVerifier(deps) }, now: deps.now,
+        connect: (scope) => (deps.connectRoom ?? defaultConnectRoom)(scope, manager, key), ...(deps.recipients ? { recipients: deps.recipients } : {}), now: deps.now,
       });
       await rooms.refresh();
       for (const line of await rooms.takeNotices()) deps.stderr(safeText(line));
       emit(deps, {
         state: 'active', profile: name, device: rooms.device, account, expiresAt: active.expiresAt,
         rooms: rooms.snapshot().rooms.map((c) => ({ id: safeId(c.id), name: safeText(c.name).slice(0, 256) })),
-        next: `Create a room with \`${prog} room create <name> --profile ${name}\`, then invite people with \`${prog} invite <room> --profile ${name}\`.`,
+        next: `Create a room with \`${prog} room create <name> --profile ${name}\`, then invite people with \`${prog} invite <room> --profile ${name}\` and one of --once, --for <who> or --anyone.`,
       });
       return 0;
     }
@@ -631,12 +670,30 @@ function managerOnly(session: Session, prog: string): void {
   }
 }
 
+/** The recipient in words that also name exactly what the invite keeps: `@alice (x:123)`. */
+function recipientText(recipient: Recipient, label?: string): string {
+  const exact = recipient.kind === 'x' ? `x:${recipient.value}` : recipient.kind === 'wallet' ? recipient.value.slice(recipient.value.lastIndexOf(':') + 1) : recipient.value;
+  return label ? `${label} (${exact})` : exact;
+}
+/** An invite as this command prints it: `for` names the recipient, the other fields are for programs. */
+const inviteView = <T extends CreatedInvite | InviteInfo>(i: T) => ({ ...i, ...(i.recipient ? { for: recipientText(i.recipient, i.label) } : {}) });
+
+const CHOOSE = 'Ask your person who the link is for, then add exactly one of --once (the first person who joins with it), --for <who> (an email address, @handle, x:<id>, a wallet, name.eth or a did:key) or --anyone.';
+
+/** The lookups an invite may need. X handles are looked up with the approval this profile already has. */
+function lookups(session: Session, deps: AgentDeps): { x?: XHandleLookup; wallet: WalletLookup } {
+  const { grant, key } = session;
+  const web = (url: string, init: RequestInit) => deps.fetch(url, init);
+  const x = deps.xLookup ?? (grant && createXHandleLookup({ session: { siwe: grant.siwe, signature: grant.signature, seed: Buffer.from(key.jwk.d, 'base64url') }, fetch: web, now: deps.now }));
+  return { ...(x ? { x } : {}), wallet: deps.walletLookup ?? createWalletLookup({ fetch: web }) };
+}
+
 async function inviteCmd(name: string, rest: string[], flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
   const sub = rest[0];
   if (sub === 'list' && rest.length <= 2) {
     return withRooms(name, deps, async (session) => {
       const room = rest[1] === undefined ? undefined : roomId(session.snapshot(), rest[1]);
-      for (const i of await session.rooms.invites(room)) emit(deps, i);
+      for (const i of await session.rooms.invites(room)) emit(deps, inviteView(i));
       return 0;
     }, prog);
   }
@@ -648,19 +705,18 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
     }, prog);
   }
   if (rest.length !== 1) throw new AgentError('usage', commandHelp('invite', prog)!);
-  if ((flags.person === undefined) === !flags.anyone) {
-    throw new AgentError('usage', 'Ask your person whether the link is for one person or for anyone, then add --person <email|wallet> or --anyone.');
-  }
-  const role = flags.role ?? 'human';
-  if (role !== 'human' && role !== 'agent') throw new AgentError('usage', '--role must be human or agent.');
+  if ([flags.once, flags.for !== undefined, flags.anyone].filter(Boolean).length !== 1) throw new AgentError('usage', CHOOSE);
+  const typed = flags.for === undefined ? undefined : parseRecipientInput(flags.for);
   const baseUrl = flags['base-url'] === undefined ? undefined : checkOrigin(flags['base-url'], 'The invite link origin');
   return withRooms(name, deps, async (session) => {
     managerOnly(session, prog);
     const room = roomId(session.snapshot(), rest[0]!);
-    const created = await session.rooms.invite(room, {
-      mode: flags.anyone ? 'anyone' : 'person', ...(flags.person !== undefined ? { recipient: flags.person } : {}), role, ...(baseUrl ? { baseUrl } : {}),
-    });
-    emit(deps, { ...created, room, next: 'Send this link to the person it is for. They can join while you are offline.' });
+    const who = typed ? { mode: 'for' as const, ...await resolveRecipient(typed, lookups(session, deps)) } : { mode: flags.once ? 'once' as const : 'anyone' as const };
+    const created = await session.rooms.invite(room, { ...who, ...(baseUrl ? { baseUrl } : {}) });
+    const use = who.mode === 'for' ? `Only ${recipientText(who.recipient, who.label)} can join with this link, once, until ${created.expiresAt}. Check that this is the right recipient, then send it.`
+      : who.mode === 'once' ? `This link works once, for whoever uses it first, and ends after 24 hours (${created.expiresAt}). Send it to one person.`
+        : `Anyone who has this link can join until ${created.expiresAt} or until you run \`${prog} invite off ${created.inviteId} --profile ${name}\`.`;
+    emit(deps, { ...inviteView(created), room, next: `${use} They can join while you are offline.` });
     return 0;
   }, prog);
 }
@@ -668,8 +724,51 @@ async function inviteCmd(name: string, rest: string[], flags: Flags, deps: Agent
 // ---------- join ----------
 
 /** What this profile saved of an invite it used or started to use; the invite's link may have closed since. */
-function savedInvite(dir: string, inviteId: string, now: number) {
-  try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), inviteId, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
+function savedInvite(dir: string, stub: InviteStub, now: number) {
+  try { return findInvite(JSON.parse(readPrivate(join(dir, VAULT)) ?? 'null'), stub, now); } catch { return undefined; /* opening the rooms says what is wrong */ }
+}
+
+/** What went wrong, with the real time to wait when the service gave one. */
+function withWait(error: Error): string {
+  const seconds = error instanceof RecipientError ? error.retryAfterSeconds : undefined;
+  if (!seconds) return error.message;
+  const [n, unit] = seconds < 60 ? [seconds, 'second'] : seconds <= 5400 ? [Math.ceil(seconds / 60), 'minute'] : [Math.ceil(seconds / 3600), 'hour'];
+  return error.message.replace(/Try again (in an hour|in a moment|tomorrow)/, `Try again in ${n} ${unit}${n === 1 ? '' : 's'}`);
+}
+
+/**
+ * The proof that this profile may use an invite for one recipient, from what it already holds. A device that is named
+ * itself needs none. Otherwise the error names the one command that gets the proof.
+ */
+async function proofFor(binding: JoinBinding, { dir, name, key, flags, deps, prog }: { dir: string; name: string; key: SessionKey; flags: Flags; deps: AgentDeps; prog: string }): Promise<RecipientProof | undefined> {
+  const { kind, value } = binding.recipient;
+  const holderSeed = Buffer.from(key.jwk.d, 'base64url');
+  const at = { holderDid: key.did, now: new Date(deps.now()) };
+  const retry = 'then run this join again.';
+  switch (kind) {
+    case 'did':
+      if (value !== binding.guest) throw new AgentError('wrong-device', `This link is for another device (${describeRecipient(binding.recipient)}). This profile is ${binding.guest}. Join with the profile it was made for, or ask for a link for this one.`);
+      return undefined;
+    case 'email': {
+      const requirement = emailProofRequirement(value);
+      const requirementDigest = await credentialRequirementDigest(requirement);
+      const stored = await new StoredCredentialSource(dir, deps.credentialDeps?.verifyStored).find({ requirement, requirementDigest, ...at }).catch(() => undefined);
+      if (stored) return credentialProof(binding, { credential: stored.credential, holderSeed });
+      throw new AgentError('needs-email-code', `This link is for ${value}. Run \`${prog} credential acquire --email ${shellArg(value)} --profile ${name}\`, enter the code sent to that inbox, ${retry}`);
+    }
+    case 'x': {
+      const store = new StoredXCredentials(dir, deps.credentialDeps?.verifyX);
+      const stored = store.list(at).find((x) => x.xAccountId === value);
+      if (stored) return credentialProof(binding, { credential: stored.credential, holderSeed });
+      throw new AgentError('needs-x-proof', `This link is for one X account (x:${value}, https://x.com/i/user/${value}). Run \`${prog} credential acquire --x @<handle> --profile ${name}\` with that account's handle, post the text it prints, ${retry}`);
+    }
+    case 'wallet': {
+      if (flags['wallet-sig']) return walletProof(binding, flags['wallet-sig']);
+      emit(deps, { state: 'needs-wallet-signature', wallet: value, message: walletProofMessage(binding),
+        next: `Ask the person to sign this message with ${value} (personal_sign), ${retry.replace('.', '')} with --wallet-sig <signature>.` });
+      throw new AgentError('needs-wallet-signature', `This link is for the wallet ${value}; it needs that wallet's signature.`);
+    }
+  }
 }
 
 async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps, prog: string): Promise<number> {
@@ -686,13 +785,13 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
   const key = ensureKey(dir);
   if (profile && profile.sessionDid !== key.did) throw new AgentError('bad-profile', `Profile ${name} changed key; use a new --profile.`);
   if (!profile) {
-    profile = { v: 2, name, host: stub.host, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
+    profile = { v: 2, name, host: DEFAULT_HOST, openkeyHost: DEFAULT_OPENKEY_HOST, sessionDid: key.did, agentId: key.did, kind: 'guest' };
   }
   if (label) profile.label = label;
   if (profile.kind === 'manager' && profile.request && !readPrivate(join(dir, 'grant.json'))) {
     throw new AgentError('awaiting-grant', `Profile ${name} is waiting for the owner's approval. Finish \`${prog} connect --profile ${name}\` first, or join with another --profile.`);
   }
-  const saved = savedInvite(dir, stub.inviteId, deps.now());
+  const saved = savedInvite(dir, stub, deps.now());
   let link: InviteLink;
   try { link = saved?.invite ?? await resolveInviteLink(stub, { access: deps.inviteAccess ?? defaultInviteAccess, now: deps.now() }); } catch (error) { throw roomsFailure(error, prog, name); }
   writePrivate(join(dir, 'profile.json'), JSON.stringify(profile));
@@ -708,42 +807,9 @@ async function joinCmd(name: string, raw: string, flags: Flags, deps: AgentDeps,
     if (session.profile.kind === 'manager' && grant && joinsAsOwner(`did:pkh:eip155:${grant.chainId}:${grant.address}`, link)) return enter();
     // Already in the room, or a join that was cut short and whose saved proof is still valid.
     if (saved?.state === 'joined' || (saved?.recipient?.ready && !flags['wallet-sig'])) return enter();
-    const inviteId = inviteIdOfLink(link);
-    let r: { kind?: string; value?: string } | undefined = saved?.recipient && { kind: saved.recipient.kind, value: saved.recipient.identifier };
-    if (!r) {
-      // Read who the link is for, through this device's own ticket, before joining.
-      let policy: { mode?: string; recipient?: { kind?: string; value?: string } } | undefined;
-      try {
-        const conn = await session.connect({ account: link.account, spaceId: link.spaceId, host: link.host, proof: saved?.proof ?? await ticketForGuest(link, guest), via: 'invite' });
-        const text = await conn.node.get(invitePolicyKey(inviteId));
-        policy = text === undefined ? undefined : JSON.parse(text);
-      } catch (error) {
-        if (error instanceof NodeError || error instanceof AgentError) throw error;
-        policy = undefined;
-      }
-      r = policy?.mode === 'person' ? policy.recipient : undefined;
-    }
-    let recipient: RecipientProof | undefined;
-    if (r?.kind === 'email' && typeof r.value === 'string') {
-      const requirement = emailProofRequirement(r.value);
-      const requirementDigest = await credentialRequirementDigest(requirement);
-      const store = new StoredCredentialSource(dir, deps.credentialDeps?.verifyStored);
-      const stored = await store.find({ requirement, requirementDigest, holderDid: key.did, now: new Date(deps.now()) }).catch(() => undefined);
-      if (!stored) {
-        throw new AgentError('needs-email-code', `This link is for ${safeText(r.value)}. Run \`${prog} credential acquire --email ${safeText(r.value)} --profile ${name}\`, enter the code sent to that inbox, then run this join again.`);
-      }
-      recipient = { kind: 'email', identifier: r.value, credential: stored };
-    } else if (r?.kind === 'wallet' && typeof r.value === 'string') {
-      const wallet = r.value;
-      if (!flags['wallet-sig']) {
-        const message = walletProofMessage({ inviteId, room: link.room, guest, wallet });
-        emit(deps, { state: 'needs-wallet-signature', wallet, message,
-          next: `Ask the person to sign this message with ${wallet} (personal_sign), then run this join again with --wallet-sig <signature>.` });
-        throw new AgentError('needs-wallet-signature', `This link is for the wallet ${wallet}; it needs that wallet's signature.`);
-      }
-      recipient = { kind: 'wallet', identifier: wallet, sig: flags['wallet-sig'] };
-    }
-    return enter(recipient);
+    // The whole invite is checked before anyone is asked for a proof: signed, still on, and for the recipient it was saved for.
+    const policy = await session.rooms.checkInvite(link);
+    return enter(policy.mode === 'for' ? await proofFor({ inviteId: policy.inviteId, room: policy.room, guest, recipient: policy.recipient }, { dir, name, key, flags, deps, prog }) : undefined);
   }, prog, { refresh: false });
 }
 
@@ -815,7 +881,7 @@ const watchHost: WatchHost = {
   safePost,
 };
 
-const CREDENTIAL_FLAGS = new Set(['help', 'profile', 'email', 'code', 'code-stdin']);
+const CREDENTIAL_FLAGS = new Set(['help', 'profile', 'email', 'code', 'code-stdin', 'x', 'post-url']);
 
 async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): Promise<number> {
   const parsed = legacyParseArgs(subArgv);
@@ -832,12 +898,17 @@ async function runCredential(subArgv: string[], prog: string, deps: AgentDeps): 
   const name = assertProfileName(rawProfile ?? 'default');
   if (action !== 'acquire' && action !== 'show') throw new AgentError('usage', commandHelp('credential', prog)!);
   const profileRoot = join(homeOf(deps), 'profiles', name);
+  if (action === 'show' && !parsed.has('email') && !parsed.has('x') && (!existsSync(profileRoot) || !loadKey(profileDir(homeOf(deps), name, false)))) {
+    emit(deps, { ok: true, credentials: [] });
+    return 0;
+  }
   const missing = () => {
-    const email = parsed.get('email')?.trim() || '<addr>';
-    return new CourierError('credential.show.NOT_FOUND', `No valid stored email credential for ${email}. Run \`${prog} credential acquire --email ${email} --profile ${name}\`.`);
+    const [kind, flag, who] = parsed.has('x') ? ['X', '--x', parsed.get('x')?.trim() || '@<handle>'] : ['email', '--email', parsed.get('email')?.trim() || '<addr>'];
+    return new CourierError('credential.show.NOT_FOUND', `No valid stored ${kind} credential for ${who}. Run \`${prog} credential acquire ${flag} ${who.startsWith('x:') || who === '@<handle>' ? '@<handle>' : who === '<addr>' ? who : shellArg(who)} --profile ${name}\`.`);
   };
   await cmdCredential(parsed, {
     home: profileRoot,
+    profile: name,
     now: () => new Date(deps.now()),
     fetch: deps.fetch,
     readStdinLine: async () => (await deps.readStdin()).split(/\r?\n/, 1)[0] ?? '',
@@ -900,7 +971,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
             const id = await session.rooms.createRoom(rest[1]!);
             const room = session.snapshot().rooms.find((c) => c.id === id);
             emit(deps, { ...(room ? roomView(room) : { id: safeId(id), name: safeText(rest[1]).slice(0, 256), members: [] }),
-              next: `Invite people with \`${prog} invite ${safeId(id)} --person <email|wallet> --profile ${name}\` or --anyone.` });
+              next: `Invite people with \`${prog} invite ${safeId(id)} --profile ${name}\` and one of --once, --for <who> or --anyone.` });
             return 0;
           }, prog);
         }
@@ -919,6 +990,11 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
       }
       case 'invite': return await inviteCmd(name, rest, flags, deps, prog);
       case 'join': expect(1); return await joinCmd(name, rest[0]!, flags, deps, prog);
+      case 'id': {
+        expect(0);
+        emit(deps, { profile: name, device: ensureKey(profileDir(homeOf(deps), name, true)).did });
+        return 0;
+      }
       case 'status': expect(0); return status(name, deps, prog);
       case 'list': expect(0); return await withRooms(name, deps, async (session) => {
         const s = session.snapshot();
@@ -998,7 +1074,7 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
     }
   } catch (error) {
     if (error instanceof AgentError || error instanceof CourierError) {
-      deps.stderr(`error[${error.code}]: ${error.message}`);
+      deps.stderr(`error[${error.code}]: ${withWait(error)}`);
       return EXIT[error.code] ?? 1;
     }
     // Unknown failures: long token-like runs are redacted so no grant or key material can reach the terminal.

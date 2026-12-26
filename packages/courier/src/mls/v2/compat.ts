@@ -1,8 +1,13 @@
 // What an invite link says about itself before its `#`: the link format, and the first Courier and CLI releases that
 // read it. Nothing here is secret, so a website or an agent can check it without touching the part after the `#`.
-//   https://courier.tinycloud.xyz/join?format=4&courier=0.16.0&cli=1.29.0#…
+//   https://courier.tinycloud.xyz/join?format=5&courier=0.18.0&cli=1.30.0#…
 /** The link format this Courier writes and reads, and the releases it first shipped in (a test keeps them true). */
-export const LINK_FORMAT={format:4,courier:'0.16.0',cli:'1.29.0'} as const
+export const LINK_FORMAT={format:5,courier:'0.18.0',cli:'1.30.0'} as const
+/**
+ * The room format this Courier writes and reads, in a room's creation record and in every commit. Rooms of another format
+ * are not opened: they stay where they are, and a new room takes their place.
+ */
+export const ROOM_FORMAT=3
 export interface LinkMarker{format:number;courier:string;cli:string}
 const VERSION=/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 

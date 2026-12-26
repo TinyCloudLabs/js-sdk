@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INVITE_OFF_MESSAGE, INVITE_PROBLEM_MESSAGES, LINK_FORMAT, OLD_LINK_MESSAGE, buildInviteLink, inviteBundleKey, inviteStatusKey, issueInvite, parseInviteStub } from '../dist/mls/v2/index.js';
+import { INVITE_PROBLEM_MESSAGES, LINK_FORMAT, OLD_LINK_MESSAGE, buildInviteLink, inviteBundleKey, inviteStatusKey, issueInvite, parseInviteStub } from '../dist/mls/v2/index.js';
 import { MANAGER, memoryNode, newDevice, wallet } from './support-v2.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +28,7 @@ function harness(more = {}) {
     sleep: async () => { calls.sleep++; },
     nodeFactory: async () => { calls.node++; throw new Error('node used'); },
     connectRoom: async () => { calls.room++; throw new Error('room used'); },
-    cliVersion: '1.29.0', ...more,
+    cliVersion: '1.30.0', ...more,
   };
   const run = async (...argv) => { out.length = 0; err.length = 0; const code = await main(argv, { prog: 'courier', deps }); return { code, out: [...out], err: [...err] }; };
   return { home, calls, run };
@@ -39,9 +39,9 @@ const cases = [
   ['no marker (older link)', `${base}#v=2&owner=x&claimKey=y`, OLD_LINK_MESSAGE],
   ['marker without a format', `${base}?courier=0.15.0&cli=1.28.0${FRAGMENT}`, OLD_LINK_MESSAGE],
   ['a lower format', `${base}?format=2&courier=0.13.0&cli=1.25.2${FRAGMENT}`, OLD_LINK_MESSAGE],
-  ['the format before this one', `${base}?format=3&courier=0.15.0&cli=1.28.0#v=3&owner=x`, OLD_LINK_MESSAGE],
-  ['a newer format', `${base}?format=5&courier=0.17.0&cli=1.40.0${FRAGMENT}`, `This invite needs @tinycloud/cli 1.40.0 or newer (Courier 0.17.0). Set INVITATION_URL to the invite link, then run: ${upgrade('1.40.0')}`],
-  ['a newer CLI in the same format', `${base}?format=4&courier=0.16.0&cli=1.99.0${FRAGMENT}`, `This invite needs @tinycloud/cli 1.99.0 or newer (Courier 0.16.0). Set INVITATION_URL to the invite link, then run: ${upgrade('1.99.0')}`],
+  ['the format before this one', `${base}?format=4&courier=0.17.1&cli=1.29.4#k=x&t=y&a=z`, OLD_LINK_MESSAGE],
+  ['a newer format', `${base}?format=6&courier=0.19.0&cli=1.40.0${FRAGMENT}`, `This invite needs @tinycloud/cli 1.40.0 or newer (Courier 0.19.0). Set INVITATION_URL to the invite link, then run: ${upgrade('1.40.0')}`],
+  ['a newer CLI in the same format', `${base}?format=5&courier=0.18.0&cli=1.99.0${FRAGMENT}`, `This invite needs @tinycloud/cli 1.99.0 or newer (Courier 0.18.0). Set INVITATION_URL to the invite link, then run: ${upgrade('1.99.0')}`],
 ];
 
 for (const [name, link, line] of cases) {
@@ -78,8 +78,8 @@ async function invited() {
   return { url, id: parseInviteStub(url).inviteId, cid: parseInviteStub(url).ticketCid, node: memoryNode() };
 }
 for (const [what, arrange, code, line] of [
-  ['an invite that ended', () => {}, 'inactive', INVITE_PROBLEM_MESSAGES.inactive],
-  ['an invite that was turned off', (x) => { x.node.known.set(x.cid, Date.now() + 60_000); x.node.raw(inviteStatusKey(x.id), JSON.stringify({ v: 1, status: 'off', at: 1 })); }, 'inactive', INVITE_OFF_MESSAGE],
+  ['an invite the node no longer knows', () => {}, 'inactive', INVITE_PROBLEM_MESSAGES.inactive],
+  ['an invite that was turned off', (x) => { x.node.known.set(x.cid, Date.now() + 60_000); x.node.raw(inviteStatusKey(x.id), JSON.stringify({ v: 1, status: 'off', at: 1 })); }, 'off', INVITE_PROBLEM_MESSAGES.off],
   ['an invite that is damaged', (x) => { x.node.known.set(x.cid, Date.now() + 60_000); x.node.raw(inviteBundleKey(x.id), '{}'); }, 'damaged', INVITE_PROBLEM_MESSAGES.damaged],
   ['a node that does not answer', (x) => { x.node.access = () => ({ kv: { get: async () => { throw new Error('fetch failed'); } } }); }, 'unreachable', INVITE_PROBLEM_MESSAGES.unreachable],
   ['a link that was cut short', (x) => { x.url = x.url.split('&h=')[0].slice(0, -10); }, 'damaged', INVITE_PROBLEM_MESSAGES.damaged],

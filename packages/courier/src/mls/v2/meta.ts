@@ -4,6 +4,7 @@ import {ed25519} from '@noble/curves/ed25519.js'
 import {base64urlnopad} from '@scure/base'
 import {canonicalJson} from '../../canonical-json.js'
 import {canonicalAccount, didKeyOf, ed25519KeyOfDid, validRoomId, verifyCapabilityProof, type CapabilityProof} from './capability.js'
+import {ROOM_FORMAT} from './compat.js'
 import {gcmOpen, gcmSeal} from './seal.js'
 
 const enc=new TextEncoder()
@@ -16,7 +17,7 @@ export const metaEncKeyPath=(room:string)=>`${roomPrefix(room)}meta-enc.json`
 export class MetaFailure extends Error {constructor(message:string){super(`room meta: ${message}`);this.name='MetaFailure'}}
 const fail=(message:string):never=>{throw new MetaFailure(message)}
 
-export interface RoomMeta{v:2;account:string;room:string;createdBy:string;at:number;proof:CapabilityProof;sig:string}
+export interface RoomMeta{v:typeof ROOM_FORMAT;account:string;room:string;createdBy:string;at:number;proof:CapabilityProof;sig:string}
 export interface RoomRosterEntry{did:string;name:string;role:'human'|'agent';account?:string}
 export interface RoomDetails{v:2;room:string;name:string;roster:RoomRosterEntry[];at:number}
 export interface SealedDetails{v:2;room:string;iv:string;ct:string}
@@ -24,12 +25,12 @@ export interface SealedDetails{v:2;room:string;iv:string;ct:string}
 export function newMetaKey(){return crypto.getRandomValues(new Uint8Array(32))}
 const metaBytes=(m:Omit<RoomMeta,'sig'>)=>{const b=enc.encode(canonicalJson(m));const o=new Uint8Array(META_LABEL.length+b.length);o.set(META_LABEL);o.set(b,META_LABEL.length);return o}
 export function signRoomMeta(seed:Uint8Array,f:{account:string;room:string;proof:CapabilityProof;at?:number}):RoomMeta{
-  const body:Omit<RoomMeta,'sig'>={v:2,account:canonicalAccount(f.account)??fail('invalid account'),room:f.room,createdBy:didKeyOf(ed25519.getPublicKey(seed)),at:f.at??Date.now(),proof:f.proof}
+  const body:Omit<RoomMeta,'sig'>={v:ROOM_FORMAT,account:canonicalAccount(f.account)??fail('invalid account'),room:f.room,createdBy:didKeyOf(ed25519.getPublicKey(seed)),at:f.at??Date.now(),proof:f.proof}
   return {...body,sig:base64urlnopad.encode(ed25519.sign(metaBytes(body),seed))}
 }
 export async function verifyRoomMeta(raw:unknown,account:string,room:string):Promise<RoomMeta>{
   const m=raw as RoomMeta
-  if(!m||m.v!==2||m.account!==canonicalAccount(account)||m.room!==room||!validRoomId(room)||!Number.isSafeInteger(m.at))fail('malformed room meta')
+  if(!m||m.v!==ROOM_FORMAT||m.account!==canonicalAccount(account)||m.room!==room||!validRoomId(room)||!Number.isSafeInteger(m.at))fail('malformed room meta')
   const key=ed25519KeyOfDid(m.createdBy)??fail('malformed room meta')
   const {sig,...rest}=m
   let ok=false

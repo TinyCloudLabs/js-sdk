@@ -12,6 +12,7 @@ import { commitMembership } from '../dist/mls/v2/room-mls.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import * as client from '../dist/mls/v2/room.js';
 import { wallet, memoryNode, newDevice, MANAGER, joinRooms } from './support-v2.mjs';
+import { ANYONE } from './support/rooms.mjs';
 
 const HOST = 'https://node.example';
 const AGENT = MANAGER.filter((a) => a !== 'room.post');
@@ -53,7 +54,7 @@ test('turning an invite off after people joined ends its ticket once each guest 
   const node = memoryNode(), owner = wallet();
   const a = await member(node, { owner, name: 'Ada agent' });
   const room = await a.rooms.createRoom('Launch');
-  const link = await a.rooms.invite(room);
+  const link = await a.rooms.invite(room, ANYONE);
   const b = await member(node, { name: 'Bea agent' });
   await joinRooms(node, b.rooms, link.url);
   await settle(a, b);
@@ -72,7 +73,7 @@ test('an invite turned off before a guest holds its own ticket ends at the node 
   const node = memoryNode(), owner = wallet();
   const a = await member(node, { owner, name: 'Ada agent' });
   const room = await a.rooms.createRoom('Launch');
-  const link = await a.rooms.invite(room);
+  const link = await a.rooms.invite(room, ANYONE);
   const b = await member(node, { name: 'Bea agent' });
   await joinRooms(node, b.rooms, link.url);
   await a.rooms.inviteOff(link.inviteId);
@@ -90,7 +91,7 @@ test('removing a member ends their access at the node and their invite', async (
   const node = memoryNode(), owner = wallet();
   const a = await member(node, { owner, name: 'Ada agent' });
   const room = await a.rooms.createRoom('Launch');
-  const link = await a.rooms.invite(room);
+  const link = await a.rooms.invite(room, ANYONE);
   const b = await member(node, { name: 'Bea agent' });
   await joinRooms(node, b.rooms, link.url);
   await settle(a, b);

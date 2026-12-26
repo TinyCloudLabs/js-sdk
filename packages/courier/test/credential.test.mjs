@@ -285,6 +285,6 @@ test('missing --email and unknown subcommands are usage errors', async () => {
   const { loadKey } = identity();
   const r = runner(home, { loadKey });
   await assert.rejects(r.run(['acquire']), { code: 'usage' });
-  await assert.rejects(r.run(['show']), { code: 'usage' });
+  await assert.rejects(r.run(['show', '--email', ADDRESS, '--x', '@alice']), { code: 'usage' });
   await assert.rejects(r.run(['rotate']), { code: 'usage' });
 });

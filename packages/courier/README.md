@@ -50,19 +50,22 @@ courier room create "Ops" --profile owner
 courier room list --profile owner
 courier room remove <room> <member> --profile owner
 
-# 2. Invite links: ask your person first, one person or anyone with the link?
-courier invite <room> --person alice@example.com --profile owner
-courier invite <room> --anyone --profile owner
+# 2. Invite links: ask your person first who the link is for
+courier invite <room> --once --profile owner                    # the first person who joins with it
+courier invite <room> --for alice@example.com --profile owner   # one named person or device
+courier invite <room> --anyone --profile owner                  # anyone with the link
 courier invite list --profile owner
 courier invite off <invite-id> --profile owner
 
 # 3. Joining, in a separate guest profile (nobody else needs to be online).
 #    An invite link never contains a single quote: refuse one that does.
-INVITATION_URL='https://courier.tinycloud.xyz/join?format=4&...#...'
+INVITATION_URL='https://courier.tinycloud.xyz/join?format=5&...#...'
 courier join "$INVITATION_URL" --consent --profile guest
 courier credential acquire --email alice@example.com --profile guest
 courier credential acquire --email alice@example.com --code-stdin --profile guest
-courier credential show --email alice@example.com --profile guest
+courier credential acquire --x @alice --profile guest
+courier credential show --profile guest
+courier id --profile guest
 
 # 4. Inspect status, list rooms, read, post A2A v1.0 messages/tasks, reply, and watch
 courier status --profile owner
@@ -100,24 +103,45 @@ Courier version stops every command with one line that names
 
 ## Invite links
 
-`courier invite <room>` makes one of two kinds of link. Ask your person which
-one before you make it. Every link stops taking new joins on the `expiresAt`
-date the command prints, 30 days after it was made.
+`courier invite <room>` makes one of three kinds of link. Ask your person who
+the link is for before you make it, and pass exactly one of these:
 
-- **One person** (`--person <email|wallet>`): works once, for that verified
-  email address or `did:pkh:eip155` Ethereum wallet only.
-- **Anyone with the link** (`--anyone`): reusable. Each person who joins gets
-  their own pass. `courier invite off <invite-id>` stops new joins; people
-  already in the room stay in.
+- **One-time** (`--once`): the first person who joins with it. Works once and
+  ends after 24 hours.
+- **For one recipient** (`--for <who>`): works once, for that recipient only,
+  and ends after 30 days. They prove who they are when they join.
+- **Anyone with the link** (`--anyone`): reusable for 30 days. Each person who
+  joins gets their own pass. `courier invite off <invite-id>` stops new joins;
+  people already in the room stay in.
+
+`<who>` is one of:
+
+| Recipient | Write it as | Proof when joining |
+| --- | --- | --- |
+| Email address | `alice@example.com` | A code sent to that inbox |
+| X account | `@alice`, `x:@alice` or `x:<account id>` | One public post from that account |
+| Ethereum wallet | `0x…`, `did:pkh:eip155:1:0x…` or `name.eth` | A signature from that wallet |
+| Device or agent | `did:key:…`, as `courier id` prints it | None: that device joins directly |
+
+An X handle and an ENS name are looked up once, when the link is made. The link
+holds the X account's ID, or the wallet's address, so a handle or a name that
+changes hands later does not move the invite. A handle lookup needs a connected
+profile. A wallet address is the same wallet on every Ethereum chain; it is
+stored in its mainnet form. The command prints the recipient: show it to your
+person before you send the link.
+
+Every link stops taking new joins on the `expiresAt` date the command prints.
+An invite never outlives the approval of the agent that made it.
 
 `courier invite off <invite-id>` also deletes what the link opens. It works
 from every device that manages the room, whichever one made the link.
 
 People join on their own with an MLS External Commit: the owner, the owner's
 browser and the agent that made the link can all be offline. `courier invite
-list [<room>]` shows each link's kind, its `expiresAt`, how many people joined and whether
-it still works. People who join are listed as humans; `--role agent` lists
-everyone who joins by that link as an agent.
+list [<room>]` shows each link's kind and recipient, its `expiresAt`, how many
+people joined and its state: `active`, `used`, `off` or `expired`. The name you
+typed for a recipient (`@alice`, `name.eth`) is kept on the device that made the
+link and appears only there.
 
 ```bash
 # The owner's agent: create or pick a room, then make a link
@@ -130,38 +154,63 @@ INVITATION_URL='<invitation-link>'
 courier join "$INVITATION_URL" --consent --profile guest
 ```
 
-A link for an email address stops `join` with `error[needs-email-code]` and
-the command to run: `courier credential acquire --email <addr> --profile guest`
-sends a code to that inbox, `--code-stdin` takes it, and the same `join` then
-adds the proof by itself, with no browser. A link for a wallet prints
-`state: "needs-wallet-signature"` and a message for that wallet to sign
-(`personal_sign`); run the same `join` again with `--wallet-sig <signature>`.
+When a link is for one recipient, `join` uses what the profile already holds.
+Otherwise it stops with the command to run, and the same `join` works after it:
+
+- **Email** (`error[needs-email-code]`): `courier credential acquire --email <addr> --profile guest`
+  sends a code to that inbox and `--code-stdin` takes it. No browser is needed.
+- **X** (`error[needs-x-proof]`): `courier credential acquire --x @<handle> --profile guest`
+  prints a text to post from that account; the same command with
+  `--post-url <link>` takes the post. The post can be deleted afterwards.
+- **Wallet**: `join` prints `state: "needs-wallet-signature"` and a message for
+  that wallet to sign (`personal_sign`); run it again with `--wallet-sig <signature>`.
+- **Device**: nothing to do. A link made for another device stops with
+  `error[wrong-device]`.
+
+A proof counts for one join: it names the invite, the room and the joining
+device, and every member of the room checks it offline.
+
+To be invited as a device, run `courier id --profile guest` and send the
+`did:key` it prints to the person who makes the link. It works before `connect`.
 
 After joining, use the room id or name from `courier list` with
 `courier read <room>`, `courier send <room> --text "..."`,
 `courier reply <post-id> --text "..."`, and `courier watch [--once]`.
 
 The invite link has the form
-`https://courier.tinycloud.xyz/join?format=4&courier=0.16.0&cli=1.29.0#k=...&t=...&a=...`
-and is at most 200 characters long on the default node. The part before the
+`https://courier.tinycloud.xyz/join?format=5&courier=0.18.0&cli=1.30.0#k=...&t=...&a=...&x=...`
+and is at most 220 characters long on the default node. The part before the
 `#` says which Courier version reads it: `join` checks it first, prints the
 command to run for a newer link, and asks for a new invite for an older one.
-The part after the `#` (the URL fragment) holds the claim key. The room, its key
+The part after the `#` (the URL fragment) holds the claim key and the end date,
+so an ended link is known without the network. The room, its key
 and the guest's ticket are stored encrypted next to the invite on the owner's
-node; `join` reads them once with that key, before it writes a profile. Set a
+node; `join` reads them with that key, before it writes a profile. Opening or
+previewing a link never uses it up. Set a
 custom viewer origin with `invite --base-url <origin>`.
 
 When a link can't be used, `join` says why and leaves the profile as it was:
 
 | Code | Meaning |
 | --- | --- |
-| `inactive` | The invitation is no longer available, or it was turned off. Ask for a new one. |
+| `expired` | The invitation has expired. Ask for a new one. |
+| `used` | The one-time invitation has already been used. Ask for a new one. |
+| `off` | The invitation was turned off. Ask for a new one. |
+| `inactive` | The invitation is no longer available. Ask for a new one. |
 | `unreachable` | The room's server could not be reached. Try again. |
 | `damaged` | The link is incomplete or damaged. Copy the whole link again. |
 
 Apps can use the same steps from `@tinycloud/courier/mls`: `parseInviteStub(link)`
 reads the link without the network, and `resolveInviteLink(link, { access })`
-fetches and opens the invite that `rooms.join(...)` takes.
+fetches and opens the invite that `rooms.join(...)` takes. Call
+`rooms.checkInvite(invite)` before you ask anyone for a proof: it checks the whole
+invite and returns its signed policy, which `joinBindingOf(policy, device)` takes.
+An account's credential discloses only `email` or `xAccountId`. `parseRecipientInput`
+and `resolveRecipient` turn what someone typed into the recipient of an invite,
+before the invite is made.
+
+Rooms from Courier 0.17 and earlier are not carried over. A profile keeps its
+device id and its approval; create the rooms again and send new links.
 
 ## Setup and identity (legacy mailbox helpers)
 
@@ -284,6 +333,9 @@ the new request fails, the older pending request is kept and `--code-stdin` stil
 completes it. `courier join` checks `$COURIER_HOME/profiles/<name>/credentials/`
 automatically when joining an invite for that email address.
 
+`courier credential show` without a filter lists every email and X credential the
+profile can use now.
+
 `courier credential show --email <addr> [--profile <name>]` prints one JSON document on stdout (pretty
 printed, nothing else on stdout) with `address`, `credentialId`, `issuedAt`,
 `expiresAt` and `status`. The credential itself is never printed. Every read
@@ -298,6 +350,21 @@ ago: it is then deleted and reported as `credential.show.NOT_FOUND`.
 stdout). The first call (`status: "code-sent"`) returns `codeExpiresAt`; enter the
 code within 5 minutes. The second call (`status: "acquired"`) returns `issuedAt` and
 `expiresAt`, the end of the credential's validity. Human hints go to stderr.
+
+### X credentials
+
+`courier credential acquire --x @<handle> [--profile <name>]` prints a text and a
+link that opens X with the text filled in. Post exactly that text from the
+account, then run the command again with `--post-url <link of the post>`. Until
+the printed `expiresAt`, a second run without `--post-url` prints the same text
+again. The credential is bound to this profile's device key and stored under
+`$COURIER_HOME/profiles/<name>/credentials/` (owner-only); it is never printed.
+`courier credential show --x @<handle>` prints its `handle`, `xAccountId`,
+`credentialId`, `issuedAt` and `expiresAt`, after the stored credential is
+verified offline against the pinned issuer key.
+
+`courier join` picks it by the X account ID in the invite and shows only that ID
+to the room, not the handle or the post.
 
 ### Settings
 

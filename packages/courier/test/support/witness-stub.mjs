@@ -34,7 +34,7 @@ function b58decode(text) {
   return Buffer.from(hex, 'hex');
 }
 
-function holderPublicKey(did) {
+export function holderPublicKey(did) {
   const multibase = did.replace('did:key:', '').split('#')[0];
   const raw = b58decode(multibase.slice(1));
   return createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: b64u(raw.subarray(2)) }, format: 'jwk' });
@@ -176,7 +176,7 @@ export function makeWitness(opts = {}) {
         sub: holder,
         iat: nowS - 5,
         nbf: nowS - 5,
-        exp: nowS + 3600,
+        exp: nowS + 595,
         jti: r.binding.jti,
         vct: DESCRIPTOR.format.vct,
         profile: DESCRIPTOR.profile,
@@ -204,7 +204,7 @@ export function makeWitness(opts = {}) {
         subject: holder,
         holderBinding: { did: holder, signingDomain: 'tinycloud.credentials/holder-binding/v1' },
         claims: { email },
-        validity: { issuedAt: new Date((nowS - 5) * 1000).toISOString(), expiresAt: new Date((nowS + 3600) * 1000).toISOString() },
+        validity: { issuedAt: new Date((nowS - 5) * 1000).toISOString(), expiresAt: new Date((nowS + 595) * 1000).toISOString() },
         status: { type: 'none', freshnessSeconds: 300 },
       });
     }

@@ -390,15 +390,15 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
   const anyone = await runBundled(['invite', 'Ops', '--anyone', '--profile', 'owner']);
   assert.equal(anyone.code, 0, anyone.stderr);
   const anyoneUrl = JSON.parse(anyone.stdout.trim()).url;
-  assert.match(anyoneUrl, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=4&courier=[^&]+&cli=[^#]+#k=/);
+  assert.match(anyoneUrl, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=5&courier=[^&]+&cli=[^#]+#k=/);
   const walletKey = `0x${randomBytes(32).toString('hex')}`;
   const walletAccount = privateKeyToAccount(walletKey);
   const walletDid = `did:pkh:eip155:1:${walletAccount.address}`;
-  const person = await runBundled(['invite', 'Ops', '--person', walletDid, '--profile', 'owner']);
+  const person = await runBundled(['invite', 'Ops', '--for', walletDid, '--profile', 'owner']);
   assert.equal(person.code, 0, person.stderr);
   const personUrl = JSON.parse(person.stdout.trim()).url;
   // Both stay short; only this test's own node address (`h`) is added to the usual form.
-  for (const url of [anyoneUrl, personUrl]) assert.equal(url.split('&h=')[0].length, 193);
+  assert.deepEqual([anyoneUrl, personUrl].map((url) => url.split('&h=')[0].length), [206, 210]);
 
   // 3. Guests join while no Courier process of the owner runs (each CLI call has exited)
   const gj = await runBundled(['join', anyoneUrl, '--consent', '--profile', 'guest', '--name', 'Guest']);
@@ -466,7 +466,7 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
   await ok(['invite', 'off', iv.inviteId, '--profile', 'owner']);
   const late = await runBundled(['join', anyoneUrl, '--consent', '--profile', 'late']);
   assert.notEqual(late.code, 0);
-  assert.match(late.stderr, /^error\[inactive\]: This invitation (was turned off|is no longer available)\. Ask the person who invited you for a new link\.$/m);
+  assert.match(late.stderr, /^error\[(off|inactive)\]: This invitation (was turned off|is no longer available)\. Ask the person who invited you for a new link\.$/m);
   await ok(['send', room, '--text', 'still here', '--profile', 'guest']);
 
   await ownerNode.signOut().catch(() => {});

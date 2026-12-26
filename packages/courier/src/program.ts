@@ -22,3 +22,8 @@ export function tcCmd(rest: string): string {
   const cli = name.endsWith(' courier') ? name.slice(0, -' courier'.length) : 'tc';
   return `${cli} ${rest}`;
 }
+
+/** One argument of a printed command, quoted when a shell would read more into it than the text. */
+export function shellArg(text: string): string {
+  return /^[A-Za-z0-9@%+=:,./_-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+}

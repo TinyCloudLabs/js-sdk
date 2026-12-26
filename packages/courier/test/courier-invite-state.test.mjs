@@ -7,11 +7,13 @@ import {
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { parseInviteStub } from '../dist/mls/v2/bundle.js';
 import { authDigest, delegate, didKeyOf } from '../dist/mls/v2/capability.js';
-import { invitePolicyKey, ticketForGuest, walletProofMessage } from '../dist/mls/v2/invite.js';
+import { invitePolicyKey, ticketForGuest } from '../dist/mls/v2/invite.js';
 import { slotKey } from '../dist/mls/v2/log.js';
 import { AUTH_EXT, advance, checkFollows, verifyRecord } from '../dist/mls/v2/room-mls.js';
 import * as client from '../dist/mls/v2/room.js';
 import { wallet, memoryNode, newDevice, MANAGER, openLink, joinUrl } from './support-v2.mjs';
+import { ROOM_FORMAT } from '../dist/mls/v2/compat.js';
+import { walletProof } from './support/rooms.mjs';
 
 const HOST = 'https://node.example';
 const sorted = (xs) => [...xs].sort();
@@ -23,7 +25,7 @@ async function plainJoin(device, { from, proof, invite, over = {}, resync = fals
   const at = over.at ?? Date.now();
   const seed = new Uint8Array(Buffer.from(JSON.parse(device.secret).seed, 'base64url')), publicKey = ed25519.getPublicKey(seed);
   const context = { cipherSuite: await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'), authService: { validateCredentialBatch: async () => ({ kind: 'ok' }) } };
-  const auth = { v: 2, account: from.auth.account, room: from.room, epoch: from.epoch + 1, kind: 'external', by: device.id, at, proof, actions: {}, ...(invite ? { invite } : {}), spent: from.auth.spent, off: from.auth.off, ...over };
+  const auth = { v: ROOM_FORMAT, account: from.auth.account, room: from.room, epoch: from.epoch + 1, kind: 'external', by: device.id, at, proof, actions: {}, ...(invite ? { invite } : {}), spent: from.auth.spent, off: from.auth.off, ...over };
   const kp = await generateKeyPackageWithKey({ credential: { credentialType: defaultCredentialTypes.basic, identity: new TextEncoder().encode(device.id) }, signatureKeyPair: { signKey: seed, publicKey }, cipherSuite: context.cipherSuite });
   const { commit, newState } = await joinGroupExternal({ context, groupInfo: groupInfoOf(from), keyPackage: kp.publicPackage, privateKeys: kp.privatePackage, resync, authenticatedData: authDigest(auth) });
   const signed = [makeCustomExtension({ extensionType: AUTH_EXT, extensionData: authDigest(auth) })];
@@ -31,7 +33,7 @@ async function plainJoin(device, { from, proof, invite, over = {}, resync = fals
     : await createGroupInfoWithExternalPub(newState, [...signed, ...(tree ? [{ extensionType: defaultExtensionTypes.ratchet_tree, extensionData: tree }] : [])], context.cipherSuite);
   const wire = (prefix, m) => prefix + Buffer.from(encode(mlsMessageEncoder, { version: protocolVersions.mls10, ...m })).toString('base64url');
   return {
-    v: 2, room: from.room, epoch: auth.epoch, kind: 'external', auth, at,
+    v: ROOM_FORMAT, room: from.room, epoch: auth.epoch, kind: 'external', auth, at,
     commit: wire('ccm2.', { wireformat: wireformats.mls_public_message, publicMessage: commit.publicMessage }),
     groupInfo: wire('cgi2.', { wireformat: wireformats.mls_group_info, groupInfo: gi }),
   };
@@ -43,9 +45,9 @@ async function usedInvite() {
   const proof = await w.delegate(dev.id, [{ path: 'rooms/', abilities: MANAGER }]);
   const owner = await client.createRoom(node, dev, { account: w.account, room: 'team', name: 'Team', proof, postAs: proof });
   const guest = wallet();
-  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'person', recipient: { kind: 'wallet', value: guest.account } });
+  const inv = await client.invite(node, owner, dev, { spaceId: w.space, host: HOST, mode: 'for', recipient: { kind: 'wallet', value: guest.account } });
   const link = await openLink(node, inv.url), policy = JSON.parse(await node.get(invitePolicyKey(inv.inviteId)));
-  const recipient = async (d) => ({ kind: 'wallet', identifier: guest.account, sig: await guest.key.signMessage({ message: walletProofMessage({ inviteId: inv.inviteId, room: 'team', guest: d.id, wallet: guest.account }) }) });
+  const recipient = (d) => walletProof(guest, inv.inviteId, 'team', d.id);
   const device = await newDevice();
   const first = await joinUrl(node, device, inv.url, { recipient: await recipient(device) });
   await client.sync(node, owner);
@@ -98,6 +100,24 @@ test('a skipped record in a lower slot does not hide the epoch behind it, howeve
   await joinUrl(x.node, late, await x.open());
   await client.sync(x.node, x.owner);
   assert.ok(x.owner.state.members.includes(late.id));
+});
+
+test('the invites a room used are learned from its whole history, or not at all', async () => {
+  const x = await usedInvite(), { inviteId } = x.inv;
+  await client.joinByLink(x.node, x.device, x.link, { recipient: await x.recipient(x.device), resync: true });
+  await client.sync(x.node, x.owner);
+  const known = structuredClone(x.owner.tickets);
+  for (const k of ['tickets', 'joined', 'fresh']) delete x.owner[k];
+  const last = slotKey('team', x.owner.state.epoch, 0);
+  const cut = new Proxy(x.node, { get: (t, p) => p === 'get' ? async (k) => { if (k === last) throw new Error('cut'); return t.get(k); } : t[p] });
+  await assert.rejects(client.learnInvites(cut, x.owner, [inviteId]));
+  assert.deepEqual([x.owner.tickets, x.owner.joined, x.owner.fresh], [undefined, undefined, undefined]);
+  await assert.rejects(client.learnInvites(x.node, x.owner, [inviteId, 'inv_other']), /does not name every invite/);
+  assert.equal(x.owner.tickets, undefined);
+  assert.equal(await client.learnInvites(x.node, x.owner, [inviteId]), true);
+  // The guest came in twice, so it is told again what it may have lost.
+  assert.deepEqual([x.owner.tickets, x.owner.fresh], [known, [x.device.id]]);
+  assert.equal(await client.learnInvites(x.node, x.owner, [inviteId]), false);
 });
 
 test('the device that used a one-person invite comes back with it and is followed by everyone', async () => {
@@ -173,9 +193,9 @@ for (const [what, tree] of [['without a member tree', () => null], ['with the me
   });
 }
 
-test('an approval that names the invite key itself is not tracked as the ticket of the link', async () => {
+test('an approval that names the invite key itself does not join under the invite', async () => {
   const x = await usedInvite(), guest = await newDevice();
-  const inv = await client.invite(x.node, x.owner, x.dev, { spaceId: x.w.space, host: HOST, mode: 'person', recipient: { kind: 'did', value: guest.id } });
+  const inv = await client.invite(x.node, x.owner, x.dev, { spaceId: x.w.space, host: HOST, mode: 'for', recipient: { kind: 'did', value: guest.id } });
   const link = await openLink(x.node, inv.url), policy = JSON.parse(await x.node.get(invitePolicyKey(inv.inviteId)));
   const grants = [{ path: 'rooms/team', abilities: ['room.join'] }];
   const approval = await x.w.delegate(didKeyOf(ed25519.getPublicKey(link.inviteKey)), grants);
@@ -185,8 +205,9 @@ test('an approval that names the invite key itself is not tracked as the ticket 
   const record = await plainJoin(guest, { from, proof, invite: { policy }, over: { spent: [...from.auth.spent, inv.inviteId] } });
   x.node.raw(slotKey('team', record.epoch, 0), JSON.stringify(record));
   await client.sync(x.node, x.owner);
-  assert.ok(x.owner.state.members.includes(guest.id));
-  assert.equal(x.owner.tickets[inv.inviteId].cid, '');
+  await assert.rejects(verifyRecord(record, x.w.account, 'team'), /ticket does not come from this invite/);
+  assert.ok(!x.owner.state.members.includes(guest.id));
+  assert.equal(x.owner.tickets[inv.inviteId], undefined);
 });
 
 test('revoking finds a guest that joined in the slot after a skipped record', async () => {

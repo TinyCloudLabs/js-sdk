@@ -1,7 +1,7 @@
 {
   "name": "courier",
-  "courier": ">=0.16.0 <1.0.0",
-  "cli": ">=1.29.0 <2.0.0",
+  "courier": ">=0.18.0 <1.0.0",
+  "cli": ">=1.30.0 <2.0.0",
   "node": ">=20",
   "installer": {
     "package": "skills",

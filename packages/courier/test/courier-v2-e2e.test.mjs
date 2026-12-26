@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expandPermissionEntry } from '@tinycloud/sdk-core';
 import { roomManagerPermissions, webAppPermissions } from '../dist/mls/v2/preset.js';
-import { setEmailVerifier } from '../dist/mls/v2/invite.js';
 import * as client from '../dist/mls/v2/room.js';
-import { wallet, memoryNode, newDevice, emailIssuer, openLink } from './support-v2.mjs';
+import { wallet, memoryNode, newDevice, openLink, seedOf } from './support-v2.mjs';
+import { timedEmailIssuer } from './support/email-proof.mjs';
 
 const courierGrants = (perms) => perms.filter((p) => p.service === 'tinycloud.courier').map((p) => ({ path: p.path, abilities: p.actions }));
 
@@ -33,8 +33,7 @@ test('presets are valid manifest entries and need one approval each', () => {
 test('acceptance: one signature, invite, offline join with an email code, web post as the owner, agents notified', async () => {
   const node = memoryNode();
   const owner = wallet();
-  const issuer = emailIssuer();
-  setEmailVerifier(issuer.verifier); // the CLI registers the pinned issuer's verifier at start-up
+  const issuer = timedEmailIssuer(), { recipients } = issuer;
 
   // 1. A fresh agent asks for one signature (the Room Manager preset) and creates the room.
   const agentA = await newDevice();
@@ -45,8 +44,8 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   assert.equal(signatures, 1);
 
   // 2. It asks "a specific person or anyone?" and returns a link for one email address.
-  const inv = await client.invite(node, roomA, agentA, { spaceId: owner.space, host: 'https://node.example', mode: 'person', recipient: { kind: 'email', value: 'bea@example.com' } });
-  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=4&courier=0\.16\.0&cli=1\.29\.0#k=[\w-]{43}&t=[\w-]{43}&a=1\.[\w-]{27}&h=/);
+  const inv = await client.invite(node, roomA, agentA, { spaceId: owner.space, host: 'https://node.example', mode: 'for', recipient: { kind: 'email', value: 'bea@example.com' } });
+  assert.match(inv.url, /^https:\/\/courier\.tinycloud\.xyz\/join\?format=5&courier=0\.18\.0&cli=1\.30\.0#k=[\w-]{43}&t=[\w-]{43}&a=1\.[\w-]{27}&x=\d{10}&o=1&h=/);
 
   // 4. From here the first agent and the owner's browser are offline: only the guest writes.
   const writesBefore = node.writes.length;
@@ -56,8 +55,8 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   const link = await openLink(node, inv.url);
   assert.equal(link.room, 'launch');
   const code = '123456'; // the person reads the code from their inbox and gives it to their agent
-  const credential = code && issuer.issue('bea@example.com', agentB.id);
-  const roomB = await client.joinByLink(node, agentB, link, { recipient: { kind: 'email', identifier: 'bea@example.com', credential }, recipients: { email: issuer.verifier } });
+  const recipient = code && await issuer.proof('bea@example.com', { inviteId: inv.inviteId, room: 'launch', seed: seedOf(agentB) });
+  const roomB = await client.joinByLink(node, agentB, link, { recipient, recipients });
   const guestWrites = node.writes.slice(writesBefore);
   assert.ok(guestWrites.length >= 1 && guestWrites.every((k) => k.includes('/commits/')), 'the join is one External Commit by the guest');
 
@@ -66,7 +65,7 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   const errors = [];
   const pending = [];
   const listen = (name, room, dev) => node.subscribe('xyz.tinycloud.courier/streams/launch/msg/', () => {
-    pending.push(client.sync(node, room, { recipients: { email: issuer.verifier } }).then((got) => {
+    pending.push(client.sync(node, room, { recipients }).then((got) => {
       woke[name].push(...got.map((m) => ({ body: m.body, sender: m.sender, from: m.device === dev.id ? 'self' : 'other' })));
     }, (e) => errors.push(`${name}: ${e.message}`)));
   });
@@ -76,7 +75,7 @@ test('acceptance: one signature, invite, offline join with an email code, web po
   // 5. The owner posts from the web app; the message shows the owner as sender.
   const web = await newDevice();
   const webProof = await owner.delegate(web.id, courierGrants(webAppPermissions()));
-  const webRoom = await client.joinAsDevice(node, web, { account: owner.account, room: 'launch', metaKey: link.metaKey, proof: webProof, postAs: webProof });
+  const webRoom = await client.joinAsDevice(node, web, { account: owner.account, room: 'launch', metaKey: link.metaKey, proof: webProof, postAs: webProof, recipients });
   await client.send(node, webRoom, 'Welcome, Bea');
   await Promise.all(pending);
   stopA(); stopB();
