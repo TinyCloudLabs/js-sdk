@@ -10,7 +10,7 @@ import {
 } from "./chunk-LZPTOOHB.js";
 import {
   registerFeedCommand
-} from "./chunk-JP6YIAC3.js";
+} from "./chunk-7BYD7J3Z.js";
 import {
   resolveFeedSpace
 } from "./chunk-PXSNYIBQ.js";
@@ -1615,10 +1615,25 @@ async function runFeedWatch(options, command) {
     local = await openFeedHandoff(options.handoff ?? join2(directory, `feed-${options.agent}.sqlite`));
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
-    const baseDeliver = webhook !== void 0 ? (response) => deliverFeedWebhook(webhook, response, { signal: abort.signal }) : runner !== void 0 ? (response) => runFeedRunner(runner, response, abort.signal) : printFeedResponse;
+    const send = webhook !== void 0 ? (response) => deliverFeedWebhook(webhook, response, { signal: abort.signal }) : runner !== void 0 ? (response) => runFeedRunner(runner, response, abort.signal) : printFeedResponse;
+    let handedOver = 0;
+    const baseDeliver = async (response) => {
+      const state = await send(response);
+      if (state === "delivered") handedOver += 1;
+      return state;
+    };
+    let readFailed = false;
+    const reads = {
+      query: (async (...args) => {
+        readFailed = true;
+        const result = await responses.query(...args);
+        readFailed = !result.ok;
+        return result;
+      })
+    };
     const deliver = options.autoAck === true ? wrapDeliverWithAutoAck({ output: feedOutput, recipient: options.recipient, deliver: baseDeliver }) : baseDeliver;
     await listenFeedResponses({
-      responses,
+      responses: reads,
       handoff: local.handle,
       recipient: options.recipient,
       hooks: node.hooks,
@@ -1636,6 +1651,11 @@ async function runFeedWatch(options, command) {
 `);
       }
     });
+    if (options.once === true) {
+      const early = readFailed && !abort.signal.aborted ? " early because a request to the node failed" : "";
+      process.stderr.write(`feed watch --once handed over ${handedOver} ${handedOver === 1 ? "reply" : "replies"}. It has stopped${early} and is no longer watching. Start the watch again for further replies.
+`);
+    }
   } catch (error) {
     return handleError(error);
   } finally {
@@ -1664,4 +1684,4 @@ export {
   runFeedWatch,
   runFeedWithdraw
 };
-//# sourceMappingURL=feed-EUGK7AUS.js.map
+//# sourceMappingURL=feed-M4F4O4AX.js.map

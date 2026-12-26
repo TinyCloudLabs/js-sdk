@@ -1,8 +1,8 @@
 import {
   registerFeedCommand
-} from "./chunk-JP6YIAC3.js";
+} from "./chunk-7BYD7J3Z.js";
 import "./chunk-W7NC74ZX.js";
 export {
   registerFeedCommand
 };
-//# sourceMappingURL=feed-command-VTNBPXY5.js.map
+//# sourceMappingURL=feed-command-UWPSLJEI.js.map
