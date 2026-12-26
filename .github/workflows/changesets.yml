@@ -433,9 +433,11 @@ jobs:
       - name: Build
         if: steps.unfinished.outputs.sha != ''
         run: |
-          # As in the release job: inline the published web-sdk-wasm, unless this release still has to publish it.
-          WEB_SDK_WASM_PUBLISHED_DIST=$(node "$RUNNER_TEMP/release-scripts/shared-wasm.mjs" prepare "$RUNNER_TEMP/web-sdk-wasm")
-          export WEB_SDK_WASM_PUBLISHED_DIST
+          # Use shared WASM only for releases cut with the build hook.
+          if [ -f packages/sdk-rs/packages/web/use-published-dist.sh ]; then
+            WEB_SDK_WASM_PUBLISHED_DIST=$(node "$RUNNER_TEMP/release-scripts/shared-wasm.mjs" prepare "$RUNNER_TEMP/web-sdk-wasm")
+            export WEB_SDK_WASM_PUBLISHED_DIST
+          fi
           bun run build:release
         env:
           BUILD_SETUP_ENABLED: true
@@ -457,7 +459,9 @@ jobs:
         if: steps.unfinished.outputs.sha != ''
         run: |
           node scripts/check-internal-dep-pins.mjs
-          node "$RUNNER_TEMP/release-scripts/shared-wasm.mjs" check
+          if [ -f packages/sdk-rs/packages/web/use-published-dist.sh ]; then
+            node "$RUNNER_TEMP/release-scripts/shared-wasm.mjs" check
+          fi
 
       - name: Setup Node for npm publish
         if: steps.unfinished.outputs.sha != ''

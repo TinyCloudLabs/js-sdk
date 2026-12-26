@@ -35,14 +35,14 @@ function release(t, { versions, built, npm }) {
     write(`${dir}/package.json`, json({ name, version: versions[name] }));
     write(`${dir}/dist/index.js`, bundle(built[name]));
   }
+  const distOf = (name, version) => npm[`${name}@${version}`] ?? null;
   const unpack = async (name, version, into) => {
-    const text = npm[`${name}@${version}`];
-    if (text === undefined) return null;
+    const text = distOf(name, version);
     mkdirSync(join(into, "package/dist"), { recursive: true });
     writeFileSync(join(into, "package/dist/index.mjs"), bundle(text));
     return join(into, "package");
   };
-  return check(root, { unpack, log: () => {} });
+  return check(root, { distOf, unpack, log: () => {} });
 }
 
 const next = { [WEB_SDK]: "3.38.1", [REPLICA]: "0.6.6", [WASM]: "2.0.1" };
@@ -82,7 +82,7 @@ test("refuses a package with no inlined WASM, and leaves a release of other pack
     write(`${dir}/package.json`, json({ name, version: "1.0.0" }));
     write(`${dir}/dist/index.js`, name === REPLICA ? "nothing\n" : bundle("A"));
   }
-  assert.deepEqual(await check(root, { unpack: async () => null, log: () => {} }), ["@tinycloud/replica@1.0.0 inlines 0 different WASM modules, expected exactly 1"]);
+  assert.deepEqual(await check(root, { distOf: () => null, log: () => {} }), ["@tinycloud/replica@1.0.0 inlines 0 different WASM modules, expected exactly 1"]);
   // None of the three is released: the mismatch npm has today is not this release's doing.
   const today = { [WEB_SDK]: "3.38.0", [REPLICA]: "0.6.5", [WASM]: "2.0.1" };
   assert.deepEqual(await release(t, { versions: today, built: { [WEB_SDK]: "x", [REPLICA]: "y", [WASM]: "z" }, npm: onNpm }), []);
@@ -121,6 +121,27 @@ test("unpacks npm's tarball only when it matches npm's sha512 integrity", async 
   assert.equal(await unpackPublished(WASM, "2.0.2", into, { distOf: () => null }), null);
 });
 
+test("an unreachable tarball blocks only a release that ships the WASM", async (t) => {
+  const versions = { [WEB_SDK]: "3.38.0", [REPLICA]: "0.6.5", [WASM]: "2.0.1" };
+  const makeRelease = (versions) => {
+    const { root, write } = directory(t);
+    for (const [name, dir] of Object.entries(DIRS)) {
+      write(`${dir}/package.json`, json({ name, version: versions[name] }));
+      write(`${dir}/dist/index.js`, bundle("A"));
+    }
+    return root;
+  };
+  const distOf = (name, version) => `${name}@${version}` in onNpm
+    ? { tarball: "https://registry.example/unreachable.tgz", integrity: "sha512-AAAA" }
+    : null;
+  const unpack = (name, version, into) =>
+    unpackPublished(name, version, into, { distOf, fetchFn: answer(null, 503) });
+  const options = { distOf, unpack, log: () => {} };
+
+  assert.deepEqual(await check(makeRelease(versions), options), []);
+  await assert.rejects(check(makeRelease(next), options), /unreachable\.tgz answered 503/);
+});
+
 test("only npm's E404 means a version is not published", () => {
   assert.equal(npmDist(WASM, "9.9.9", () => ({ status: 1, stdout: '{"error":{"code":"E404"}}', stderr: "" })), null);
   assert.throws(() => npmDist(WASM, "2.0.1", () => ({ status: 1, stdout: "", stderr: "ENOTFOUND" })), /ENOTFOUND/);
@@ -140,9 +161,11 @@ function repository(t) {
   };
   git("init", "--quiet", "--initial-branch=master");
   git("config", "commit.gpgsign", "false");
-  const version = (value) => ({ [`${DIRS[WASM]}/package.json`]: json({ name: WASM, version: value }) });
+  const version = (value) => ({ [`${DIRS[WASM]}/package.json`]: webManifest("rollup -c && ./fixup-types.sh", value) });
   commit("start", {
     ...version("2.0.0"), "Cargo.lock": "one\n", "packages/sdk-rs/src/lib.rs": "one\n",
+    [`${DIRS[WEB_SDK]}/package.json`]: json({ version: "3.38.1" }),
+    [`${DIRS[REPLICA]}/package.json`]: json({ version: "0.6.6" }),
     "packages/sdk-rs/package.json": json({ scripts: { "build:wasm:web": "wasm-pack --features browser", clean: "x" } }),
     ".changeset/README.md": "# Changesets\n",
   });
@@ -150,27 +173,42 @@ function repository(t) {
   return { root, commit, released };
 }
 const changeset = (...names) => `---\n${names.map((name) => `"${name}": patch`).join("\n")}\n---\n\nChange.\n`;
+const webManifest = (build, version = "2.0.1") => json({ name: WASM, version, scripts: { build } });
 
 test("prepare uses the published dist while the WASM sources are those of its version", async (t) => {
   const repo = repository(t);
-  repo.commit("other", { "packages/web-sdk/src/index.ts": "changed\n", "packages/sdk-rs/package.json": json({ scripts: { "build:wasm:web": "wasm-pack --features browser", clean: "y" } }) });
+  repo.commit("other", {
+    "packages/web-sdk/src/index.ts": "changed\n",
+    "packages/sdk-rs/package.json": json({ scripts: { "build:wasm:web": "wasm-pack --features browser", clean: "y" } }),
+    [`${DIRS[WASM]}/package.json`]: webManifest("rollup -c && ./fixup-types.sh && ./use-published-dist.sh"),
+  });
   assert.deepEqual(changedSources(repo.root), { version: "2.0.1", commit: repo.released, files: [] });
   assert.equal(sourceProblem(repo.root), undefined);
   const bytes = tarball(t, "A");
-  const unpack = (name, version, into) => unpackPublished(name, version, into, { distOf: () => ({ tarball: "https://registry.example/a.tgz", integrity: integrity(bytes) }), fetchFn: answer(bytes) });
+  const metadata = { tarball: "https://registry.example/a.tgz", integrity: integrity(bytes) };
+  const distOf = (name) => name === WASM ? metadata : null;
+  const unpack = (name, version, into, options) => unpackPublished(name, version, into, { ...options, fetchFn: answer(bytes) });
   const { root: into } = directory(t);
-  const dist = await prepare(repo.root, join(into, "published"), { unpack, log: () => {} });
+  const dist = await prepare(repo.root, join(into, "published"), { distOf, unpack, log: () => {} });
   assert.deepEqual(inlinedWasm(dist), [sha256(wasm("A"))]);
-  assert.equal(await prepare(repo.root, into, { unpack: async () => null, log: () => {} }), undefined, "a version npm does not have is built");
+  assert.equal(await prepare(repo.root, into, { distOf: () => null, log: () => {} }), undefined, "a version npm does not have is built");
+  const unavailable = (name, version, into, options) => unpackPublished(name, version, into, { ...options, fetchFn: answer(null, 503) });
+  assert.equal(await prepare(repo.root, into, { distOf: () => metadata, unpack: unavailable }), undefined);
+  await assert.rejects(prepare(repo.root, into, { distOf, unpack: unavailable }), /answered 503/);
 });
 
 test("a WASM source change without a web-sdk-wasm version is refused, and names the changesets", async (t) => {
   const fix = /WASM sources changed since @tinycloud\/web-sdk-wasm@2\.0\.1 \([0-9a-f]{12}\): .*Fix: add a changeset with "@tinycloud\/web-sdk-wasm": patch, "@tinycloud\/replica": patch\.$/;
-  for (const [path, source] of [["packages/sdk-rs/src/lib.rs", "two\n"], ["Cargo.lock", "two\n"], ["packages/sdk-rs/package.json", json({ scripts: { "build:wasm:web": "wasm-pack --features other" } })]]) {
+  for (const [path, source] of [
+    ["packages/sdk-rs/src/lib.rs", "two\n"],
+    ["Cargo.lock", "two\n"],
+    ["packages/sdk-rs/package.json", json({ scripts: { "build:wasm:web": "wasm-pack --features other" } })],
+    [`${DIRS[WASM]}/package.json`, webManifest("rollup -c other.config.js && ./fixup-types.sh && ./use-published-dist.sh")],
+  ]) {
     const repo = repository(t);
     repo.commit("change", { [path]: source });
     assert.match(sourceProblem(repo.root), fix, path);
-    await assert.rejects(prepare(repo.root, "unused", { unpack: async () => "published", log: () => {} }), fix, path);
+    await assert.rejects(prepare(repo.root, "unused", { distOf: () => ({}), log: () => {} }), fix, path);
     repo.commit("changeset for another package", { ".changeset/other.md": changeset(REPLICA) });
     assert.match(sourceProblem(repo.root), fix, path);
     repo.commit("changeset", { ".changeset/wasm.md": changeset(WASM, REPLICA) });
@@ -198,6 +236,31 @@ test("the web-sdk-wasm build ends with the published dist when the release sets 
   run(join(root, "published"));
   assert.equal(readFileSync(join(root, "dist/index.js"), "utf8"), "published\n");
   assert.equal(existsSync(join(root, "dist/extra.js")), false);
+});
+
+test("a resumed release uses shared WASM only if its checkout has the build hook", (t) => {
+  const { root, write } = directory(t);
+  const resume = file(".github/workflows/changesets.yml").split("\n  release-resume:\n")[1];
+  const step = (name) => {
+    const body = resume.split(`      - name: ${name}\n`)[1].split("\n      - name:")[0];
+    return body.split("        run: |\n")[1].split("\n        env:")[0].split("\n").filter((line) => line.startsWith("          ")).map((line) => line.slice(10)).join("\n");
+  };
+  const run = () => execFileSync("bash", ["-e", "-c", `
+    node() {
+      case "$*" in
+        *shared-wasm.mjs*prepare*) echo published ;;
+        *shared-wasm.mjs*check) echo 'check WASM' ;;
+        *check-internal-dep-pins.mjs) echo 'check pins' ;;
+      esac
+    }
+    bun() { echo "build \${WEB_SDK_WASM_PUBLISHED_DIST:-local}"; }
+    unset WEB_SDK_WASM_PUBLISHED_DIST
+    ${step("Build")}
+    ${step("Check internal dependency pins")}
+  `], { cwd: root, encoding: "utf8" });
+  assert.equal(run(), "build local\ncheck pins\n");
+  write(`${DIRS[WASM]}/use-published-dist.sh`, "#!/bin/sh\n");
+  assert.equal(run(), "build published\ncheck pins\ncheck WASM\n");
 });
 
 test("both publish jobs prepare before the build and check before anything is pushed or published", () => {

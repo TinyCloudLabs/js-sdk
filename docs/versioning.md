@@ -43,10 +43,11 @@ If your change is TS-only, do not include the WASM packages in your changeset.
 
 `@tinycloud/web-sdk` and `@tinycloud/replica` both inline the WASM of `@tinycloud/web-sdk-wasm`, and apps that use both rely on the bytes being identical. Two builds of the same Rust source need not be byte-identical: proc macros in the dependency tree generate code from unordered hash collections, so functions change places. Releases therefore inline one artifact (`.github/scripts/shared-wasm.mjs`):
 
-- When the workspace's `web-sdk-wasm` version is on npm, the release build takes that published `dist`, checked against npm's sha512 integrity, instead of its own rebuild. A new `web-sdk-wasm` version is built once and inlined in both.
-- A WASM source change (`Cargo.toml`, `Cargo.lock`, the Rust sources, the web bindings) needs a changeset for `@tinycloud/web-sdk-wasm`. Pull request CI and the release both refuse the change without one.
+- A release of any of these three packages reuses the published `web-sdk-wasm` `dist` when its version is on npm, checking npm's sha512 integrity. A new `web-sdk-wasm` version is built once and inlined in both consumers.
+- A WASM source change (`Cargo.toml`, `Cargo.lock`, the Rust sources, the web bindings or their build commands) needs a changeset for `@tinycloud/web-sdk-wasm`. Pull request CI checks the merge commit, and the release refuses to reuse a version without the change.
 - A changeset for `@tinycloud/web-sdk-wasm` needs one for `@tinycloud/replica`, which pins it only in `devDependencies` and would not be released with it. `web-sdk` follows on its own.
-- Before the version commit is pushed, the release compares the WASM inlined in `web-sdk`, `replica` and `web-sdk-wasm` as npm will have them afterwards: this build for a new version, npm's tarball otherwise. It stops when they differ and names the package that needs a changeset.
+- Before pushing a version commit that releases any of the three, the release compares their WASM as npm will have it afterwards: this build for a new version, npm's tarball otherwise. It stops when they differ and names the package that needs a changeset. Other releases do not fetch these tarballs.
+- Resumes apply this rule to version commits cut with the published-dist build hook. Earlier version commits resume with their original build path.
 
 A Rust toolchain update alone reaches the packages with the next `web-sdk-wasm` version.
 

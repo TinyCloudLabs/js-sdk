@@ -10,8 +10,8 @@
 //
 // usage: shared-wasm.mjs <command>      (from the repository root)
 //   sources          fail when the WASM sources changed since web-sdk-wasm's version and no pending changeset bumps it
-//   prepare <dir>    before the build: put the published dist in <dir> and print its path for
-//                    WEB_SDK_WASM_PUBLISHED_DIST, or print nothing when the version is not on npm yet
+//   prepare <dir>    before the build: print the path to the published dist for WEB_SDK_WASM_PUBLISHED_DIST
+//                    when a package shipping the WASM is being released and its WASM version is already on npm
 //   check            after the build, before anything is pushed or published: the WASM of web-sdk, replica and
 //                    web-sdk-wasm as npm will have them after this release (this build for a new version, npm's tarball
 //                    otherwise) must be one and the same
@@ -33,7 +33,7 @@ const PACKAGES = [
   { name: WASM_PACKAGE, dir: "packages/sdk-rs/packages/web" },
 ];
 const WASM_DIR = PACKAGES[2].dir;
-// Everything in the repository that decides the published web-sdk-wasm dist, with the wasm-pack command below.
+// Files that decide the published web-sdk-wasm dist, in addition to the build commands below.
 export const WASM_SOURCES = [
   "Cargo.toml",
   "Cargo.lock",
@@ -57,9 +57,16 @@ export function changedSources(root) {
   const commit = versionCommit(repo, "HEAD", { dir: WASM_DIR, version });
   if (!commit) throw new Error(`no commit in the history sets ${WASM_PACKAGE} to ${version}: cannot tell whether its sources changed (full history needed)`);
   const files = execFileSync("git", ["diff", "--name-only", commit, "--", ...WASM_SOURCES], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
-  const command = (source) => JSON.parse(source ?? "{}").scripts?.["build:wasm:web"];
-  const manifest = "packages/sdk-rs/package.json";
-  if (command(repo.show(commit, manifest)) !== command(readFileSync(join(root, manifest), "utf8"))) files.push(`${manifest} (build:wasm:web)`);
+  for (const [manifest, script] of [["packages/sdk-rs/package.json", "build:wasm:web"], [`${WASM_DIR}/package.json`, "build"]]) {
+    const command = (source) => JSON.parse(source ?? "{}").scripts?.[script];
+    const before = command(repo.show(commit, manifest));
+    let after = command(readFileSync(join(root, manifest), "utf8"));
+    // The added release hook copies npm's dist; it does not change the build of a new WASM version.
+    if (script === "build" && !repo.show(commit, `${WASM_DIR}/use-published-dist.sh`)) {
+      after = after?.replace(/ && \.\/use-published-dist\.sh$/, "");
+    }
+    if (before !== after) files.push(`${manifest} (${script})`);
+  }
   return { version, commit, files };
 }
 
@@ -140,16 +147,26 @@ export function wasmProblems(found) {
   return [`the inlined WASM would differ on npm: ${list}. Fix: ${fix}.`];
 }
 
-export async function check(root, { unpack = unpackPublished, log = console.log } = {}) {
+function packageDists(root, distOf) {
+  return PACKAGES.map(({ name, dir }) => {
+    const version = versionAt(root, dir);
+    return { name, dir, version, dist: distOf(name, version) };
+  });
+}
+
+export async function check(root, { distOf = npmDist, unpack = unpackPublished, log = console.log } = {}) {
+  const packages = packageDists(root, distOf);
+  if (packages.every(({ dist }) => dist !== null)) return [];
+
   const temp = mkdtempSync(join(tmpdir(), "shared-wasm-"));
   try {
     const found = [];
-    for (const [index, { name, dir }] of PACKAGES.entries()) {
-      const version = versionAt(root, dir);
-      const published = await unpack(name, version, join(temp, String(index)));
-      const hashes = inlinedWasm(join(published ?? join(root, dir), "dist"));
-      found.push({ name, version, released: published === null, hashes });
-      log(`${name}@${version} (${published === null ? "this build" : "on npm"}): ${hashes.join(", ") || "no inlined WASM"}`);
+    for (const [index, { name, dir, version, dist }] of packages.entries()) {
+      const released = dist === null;
+      const location = released ? join(root, dir) : await unpack(name, version, join(temp, String(index)), { distOf: () => dist });
+      const hashes = inlinedWasm(join(location, "dist"));
+      found.push({ name, version, released, hashes });
+      log(`${name}@${version} (${released ? "this build" : "on npm"}): ${hashes.join(", ") || "no inlined WASM"}`);
     }
     return wasmProblems(found);
   } finally {
@@ -157,16 +174,19 @@ export async function check(root, { unpack = unpackPublished, log = console.log 
   }
 }
 
-/** The directory for WEB_SDK_WASM_PUBLISHED_DIST, or undefined when this release builds a new web-sdk-wasm version. */
-export async function prepare(root, into, { unpack = unpackPublished, log = console.error } = {}) {
-  const version = versionAt(root, WASM_DIR);
-  const published = await unpack(WASM_PACKAGE, version, into);
-  if (published === null) {
+/** The directory for WEB_SDK_WASM_PUBLISHED_DIST when the release needs the published dist. */
+export async function prepare(root, into, { distOf = npmDist, unpack = unpackPublished, log = console.error } = {}) {
+  const packages = packageDists(root, distOf);
+  const { version, dist: npm } = packages.find(({ name }) => name === WASM_PACKAGE);
+  if (npm === null) {
     log(`${WASM_PACKAGE}@${version} is not on npm: this release builds it.`);
     return undefined;
   }
   const changed = changedSources(root);
   if (changed.files.length) throw new Error(staleMessage(changed));
+  if (packages.every(({ dist }) => dist !== null)) return undefined;
+
+  const published = await unpack(WASM_PACKAGE, version, into, { distOf: () => npm });
   const dist = join(published, "dist");
   log(`The build inlines the published ${WASM_PACKAGE}@${version}: ${inlinedWasm(dist).join(", ")}`);
   return dist;
@@ -184,7 +204,7 @@ async function main([command, into]) {
     if (dist) console.log(dist);
   } else if (command === "check") {
     problems.push(...(await check(root)));
-    if (!problems.length) console.log("web-sdk and replica inline the same WASM, or this release publishes neither.");
+    if (!problems.length) console.log("The packages inline the same WASM, or this release publishes none of them.");
   } else {
     console.error("usage: shared-wasm.mjs sources | prepare <empty-dir> | check");
     process.exitCode = 2;
