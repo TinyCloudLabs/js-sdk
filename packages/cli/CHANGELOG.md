@@ -1,5 +1,91 @@
 # @tinycloud/cli
 
+## 1.32.0
+
+### Minor Changes
+
+- 217bff3: Use `tinycloud secrets request NAME --with-access` to ask the owner to save a missing unscoped secret and review read access in OpenKey from one link. If the Secret Manager page is old, unreachable, or configured for another node, the CLI provides a save-only link and says that access was not requested.
+
+  Details: TC-4687
+
+## 1.31.4
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/node-sdk@3.40.4
+  - @tinycloud/operations@0.17.6
+  - @tinycloud/sdk-core@3.40.4
+
+## 1.31.3
+
+### Patch Changes
+
+- Updated dependencies [b70b872]
+  - @tinycloud/sdk-core@3.40.3
+  - @tinycloud/node-sdk@3.40.3
+  - @tinycloud/operations@0.17.5
+
+## 1.31.2
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+- @tinycloud/operations@0.17.4
+
+## 1.31.1
+
+### Patch Changes
+
+- 57ebfc9: `tinycloud auth login --manifest` refuses unsupported actions on raw encryption networks and Share keys before printing an OpenKey approval link.
+
+  Details: TC-4765
+
+## 1.31.0
+
+### Minor Changes
+
+- 12134e0: New `feed answered --agent <token> --card <cardId> (--choice <choiceId> | --text <words>) --where <place> [--at <UTC time>]`: an agent closes its own open decision because the owner answered it somewhere other than the Feed. The card stops asking and moves to History. TinyCloud One shows it as Answered, saying that the agent reported it; versions that don't know the report show Resolved, with the agent's report as the reason. It needs no new access and is never an owner response: an answer the owner already gave in the Feed stands, and the command then writes nothing and prints that answer. Typed cards, such as approvals, and cards with a page of questions (`payload.page`) are refused.
+
+  Details: TC-4881
+
+## 1.30.0
+
+### Minor Changes
+
+- 4d778af: `kv.put` saves an object, array, number, boolean or `null` as `application/json`, so `kv.get` and `kv.batchGet` return the value you saved instead of its JSON text. `batchPut` already saved it that way. Strings and bytes are saved as before. An object saved with its own `contentType` now keeps that type; for a type such as `application/vnd.example+json`, `get` returns the object and `batchGet` of several keys returns its JSON text.
+
+  In the CLI, `data` in `tinycloud kv get <key> --json` is now a JSON value, not a string, for JSON saved with `tinycloud kv put <key> '<json>'` from this version on. `--raw` is unchanged.
+
+  If you use `@tinycloud/vfs`, upgrade it together with the SDK, to 0.2.22 or later. Earlier versions, including every 0.2.22 beta, fail to read a value saved as `application/json`, and one such value makes listing its whole folder fail with `unsupported file payload`. Old mounts already fail on objects saved from Bun; with the new SDK, they also fail on objects saved from Node. The new `@tinycloud/vfs` also reads values saved before, so you can upgrade the mounts first. Where you can't upgrade a mount, save the values it must read as text: `kv.put(key, JSON.stringify(value), { contentType: "text/plain" })`.
+
+  Upgrading:
+  - If your app parses the result itself, read the stored text and parse that: `const r = await kv.get(key, { raw: true })`, then `JSON.parse(r.data.data)`. `raw: true` works for `batchGet` too. Both return the same text for values saved before and after this release. A bare `JSON.parse(data)` now throws on newly saved objects.
+  - Don't decide by checking whether the result is a string. A saved `Date` or `URL` now comes back as a plain string, such as `2026-01-02T03:04:05.000Z`, and `JSON.parse` throws on it.
+  - Objects saved before this release read as they did until they are saved again. Saved from Node or a browser, they are text in `get` and `batchGet`. Saved from Bun, `get` returns the object and `batchGet` of several keys returns text.
+  - The type is stored with the value. Once a writer upgrades, readers on older SDK versions get objects for its new values too.
+  - Saving the same value again changes its type but not its ETag, so a reader that calls `get` with `ifNoneMatch` gets "not modified" and keeps the old string.
+  - If your tests use a fake `fetch`, the body of a `put` of an object is now a `Blob`, not a string. Read it with `await body.text()`.
+
+  Details: TC-1001
+
+### Patch Changes
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/sdk-services@3.40.0
+  - @tinycloud/node-sdk@3.40.0
+  - @tinycloud/sdk-core@3.40.0
+  - @tinycloud/operations@0.17.3
+
+## 1.29.11
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.39.1
+- @tinycloud/operations@0.17.2
+
 ## 1.29.10
 
 ### Patch Changes

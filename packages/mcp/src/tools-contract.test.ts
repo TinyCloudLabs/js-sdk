@@ -21,7 +21,8 @@ afterEach(async () => {
   }
 });
 
-async function startTestHosted(options: { preconnect?: boolean } = {}) {
+async function startTestHosted(options: { preconnect?: boolean; path?: string } = {}) {
+  const path = options.path ?? "/mcp";
   const dir = await mkdtemp(join(tmpdir(), "tinycloud-mcp-contract-"));
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const jwk = await exportJWK(publicKey);
@@ -68,7 +69,7 @@ async function startTestHosted(options: { preconnect?: boolean } = {}) {
     .setProtectedHeader({ alg: "ES256", kid: "contract-key" })
     .setIssuer("https://openkey.test/api/auth")
     .setSubject("contract-subject-1")
-    .setAudience("https://mcp.test/mcp")
+    .setAudience(`https://mcp.test${path}`)
     .setIssuedAt()
     .setExpirationTime("5m")
     .sign(privateKey);
@@ -80,7 +81,7 @@ async function startTestHosted(options: { preconnect?: boolean } = {}) {
     return new Request(req, { headers });
   };
 
-  const connect = async (pathAndQuery = "/mcp") => {
+  const connect = async (pathAndQuery = path) => {
     const url = new URL(pathAndQuery, "https://mcp.test");
     const transport = new StreamableHTTPClientTransport(url, {
       authProvider: { token: async () => token },
@@ -94,11 +95,12 @@ async function startTestHosted(options: { preconnect?: boolean } = {}) {
 
   if (options.preconnect) {
     // Initialize tenant directory, then write a stored session marker so the tenant looks connected.
-    const initClient = await connect("/mcp");
+    const initClient = await connect();
     await initClient.listTools();
     const { readdir } = await import("node:fs/promises");
-    const [tenantId] = await readdir(join(dir, "tenants"));
-    const profileDir = join(dir, "tenants", tenantId!, ".tinycloud", "profiles", "agent");
+    const tenantsDir = join(dir, path.slice(1, -"/mcp".length), "tenants");
+    const [tenantId] = await readdir(tenantsDir);
+    const profileDir = join(tenantsDir, tenantId!, ".tinycloud", "profiles", "agent");
     await mkdir(profileDir, { recursive: true });
     await writeFile(join(profileDir, "session.json"), JSON.stringify({
       delegationCid: "bafybeiconnectedtest",
@@ -173,6 +175,24 @@ test("connected tenant hides connect_account from tools/list and instructions, w
   const res = await client.callTool({ name: "connect_account", arguments: {} });
   expect(res.structuredContent).toBeDefined();
 });
+
+for (const path of ["/chatgpt/mcp", "/claude/mcp", "/grok/mcp", "/muse/mcp"]) {
+  test(`${path} lists the same tools, tinycloud_connect included, before and after the account is connected`, async () => {
+    const fresh = await (await startTestHosted({ path })).connect();
+    const { connect } = await startTestHosted({ path, preconnect: true });
+    const connected = await connect();
+    const { tools } = await connected.listTools();
+    expect(tools.map((t) => t.name)).toContain("tinycloud_connect");
+    expect(tools).toEqual((await fresh.listTools()).tools);
+    expect(connected.getInstructions()).toBe(fresh.getInstructions()!);
+
+    // Caller narrowing still leaves it out.
+    for (const query of ["?read_only=true", "?toolsets=apps"]) {
+      const narrowed = await connect(`${path}${query}`);
+      expect((await narrowed.listTools()).tools.map((t) => t.name)).not.toContain("tinycloud_connect");
+    }
+  });
+}
 
 test("HTTP query narrowing (?read_only=true and ?toolsets=...) filters tools, syncs instructions, and rejects invalid params", async () => {
   const { app, token, connect } = await startTestHosted();

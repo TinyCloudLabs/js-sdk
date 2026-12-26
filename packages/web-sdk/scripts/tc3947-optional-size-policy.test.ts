@@ -3,9 +3,9 @@ import root from "./replica-size-ledger.json";
 import optionalLedger from "./replica-optional-size-ledger.json";
 import { approvedTc3947Optional, evaluateOptionalBudget, optionalFormats, optionalSourcePins, validateOptionalEntryTransition, validateOptionalLedger, validateTc3947OptionalTransition, type OptionalLedger } from "./replica-optional-size-policy";
 
-// This admission is tested in its own context: the later #1161, #1180, #1190, #1319, #1367, #1332 and #1386 rows are removed.
+// Exercise the historical admission, independent of later ledger entries.
 const optional = structuredClone(optionalLedger) as OptionalLedger;
-optional.entries = optional.entries.filter((entry) => entry.pr !== "#1161" && entry.pr !== "#1180" && entry.pr !== "#1190" && entry.pr !== "#1319" && entry.pr !== "#1367" && entry.pr !== "#1332" && entry.pr !== "#1386");
+optional.entries = optional.entries.slice(0, optional.entries.findIndex((entry) => entry.pr === "#1138") + 1);
 
 const validate = (value: OptionalLedger) => validateOptionalLedger(value, true, true, true, true, true, true, true, true, true, true, true, true, true, root.tc2481OfflineReplicaTransport, root.tc2931BootstrapScope, root.tc3947ReplicaRevokeRoot);
 // The later TC-4650 admission is removed too: its paired root row and optional record restore the TC-3947 caps.

@@ -35,6 +35,7 @@ import {
   withSpinner,
 } from "../output/formatter.js";
 import { handleError, CLIError, cliErrorFromService } from "../output/errors.js";
+import { tryOpenBrowser, warnBrowserNotOpened } from "../lib/browser.js";
 import { recordRegistryFallbackWarning } from "../output/warnings.js";
 import { cliRegistryVerdictCache } from "../lib/registry-verdict-cache.js";
 import { safeInline } from "../output/safe-text.js";
@@ -962,7 +963,25 @@ export async function runAuthStatus(_options: Record<string, any>, cmd: Command)
       }
 }
 
-export async function runAuthRequest(options: Record<string, any>, cmd: Command): Promise<void> {
+export async function runAuthRequest(options: Record<string, any>, cmd: Command, secret?: {
+  context: CLIContext;
+  owner: string;
+  requested: PermissionEntry[];
+  presentUrl(approvalUrl: string, agent: string): string;
+  beforeCreate(host: string): Promise<void>;
+  saveOnly(): Promise<void>;
+  reportAccess(node: TinyCloudNode, grant: {
+    changed: boolean;
+    added: PermissionEntry[];
+    missing?: PermissionEntry[];
+    delegationCid?: string;
+    delegationCids?: string[];
+    expiry?: string;
+  }): Promise<void>;
+  open: boolean;
+}): Promise<void> {
+      let present: ((url: string) => string) | undefined;
+      let createdUrl: string | undefined;
       try {
         const renew = readRenewOption(options, cmd);
         noteUnneededYes(options.yes);
@@ -979,9 +998,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           throw new CLIError("INVALID_ARGUMENT", "--timeout requires --grant and cannot be combined with --paste or --device: only the approval request link can be left and resumed.", ExitCode.USAGE_ERROR);
         }
         const deadlineMs = options.timeout === undefined ? undefined : Date.now() + parseApprovalTimeout(options.timeout);
-        const globalOpts = cmd.optsWithGlobals();
         // Without --grant, the request records the host it is for and no session is restored.
-        const ctx = await ProfileManager.resolveContext(globalOpts, options.grant ? {} : { storedSession: "unused" });
+        const ctx = secret?.context ?? await ProfileManager.resolveContext(cmd.optsWithGlobals(), options.grant ? {} : { storedSession: "unused" });
         const initialSnapshot = options.grant ? await readProfileSnapshot(ctx.profile) : undefined;
         const profile = initialSnapshot?.profile ?? await ProfileManager.getProfile(ctx.profile);
         if (options.paste && (!options.grant || options.device || resolveProfilePosture(profile) !== "owner-openkey")) {
@@ -998,9 +1016,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         }
         const preset = resolveAppsAgentRequest(options);
         const resolutionOptions = { allowLogicalSpaces: true };
-        const requested = preset === undefined
+        const requested = secret?.requested ?? (preset === undefined
           ? await collectRequestedPermissions(options, ctx.profile, resolutionOptions)
-          : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions);
+          : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions));
         if (preset === undefined && options.manifest && !options.secretsOnly) {
           const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
           if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
@@ -1061,7 +1079,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
         // grants; no need to compute it ourselves.
         // --fresh skips it: the owner asked for a new approval although the current grants already cover the request.
         if (!options.fresh && node?.hasRuntimePermissions(requested)) {
-          outputJson({ changed: false, missing: [], added: [] });
+          const grant = { changed: false, missing: [], added: [] };
+          if (secret) return await secret.reportAccess(node, grant);
+          outputJson(grant);
           return;
         }
 
@@ -1076,10 +1096,15 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           // shorten the proposed lifetime but not extend it. Custom --cap/--permission/--manifest grants opt in. With
           // --renew, --paste is the signed approval request (collected by code), which keeps the --expiry ceiling.
           const grantLinkOptsIn = options.paste === true && preset === undefined && renewalLeaseSeconds === undefined;
+          const expectedOwner = secret?.owner ?? pinnedOwner(profile);
+          if (secret) {
+            const agent = keyToDID(key).split("#", 1)[0]!;
+            present = (url) => secret.presentUrl(url, agent);
+          }
           const proof: PortableGrantProof = {
             key,
             sessionDid: profile.sessionDid ?? profile.did,
-            expectedOwner: pinnedOwner(profile),
+            expectedOwner,
             ownerProfile: ownerProfileFor(ctx.profile, profile),
             expiry: expiryCap,
             // Only a plain paste link for a custom grant opts in; the device and approval-request paths, and the agent
@@ -1116,7 +1141,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
               } else {
                 delegationData = await startAuthFlow(profile.did, {
                   profileName: ctx.profile,
-                  expectedOwner: pinnedOwner(profile),
+                  expectedOwner,
+                  ...(present && { onApprovalRequest: ({ approvalUrl }) => { createdUrl = present!(approvalUrl); } }),
+                  ...(secret && { beforeNewApprovalRequest: () => secret.beforeCreate(ctx.host) }),
                   jwk: key,
                   host: ctx.host,
                   permissions: request,
@@ -1171,7 +1198,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
           reportDeclined(declined);
-          outputJson({
+          const grant = {
             changed: delegationCids.length > 0,
             added: grants.flatMap(({ effective }) => effective),
             delegationCid: delegationCids[0],
@@ -1179,7 +1206,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
             expiry,
             ...(options.device ? { declined } : {}),
             ...(options.fresh ? { fresh: true, existingDelegationCids: existing.map((grant) => grant.cid) } : {}),
-          });
+          };
+          if (secret) return await secret.reportAccess(node, grant);
+          outputJson(grant);
           return;
         }
 
@@ -1224,6 +1253,19 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command)
           expiry,
         });
       } catch (error) {
+        if (secret && present && error instanceof CLIError) {
+          if (error.code === "SECRET_REQUEST_SAVE_ONLY") return secret.saveOnly();
+          const { approvalPendingOf } = await import("../output/errors.js");
+          const pending = approvalPendingOf(error);
+          if (pending) {
+            const approvalUrl = createdUrl ?? present(pending.approvalUrl);
+            if (secret.open && createdUrl && !(await tryOpenBrowser(approvalUrl))) warnBrowserNotOpened();
+            return handleError(new CLIError(error.code, error.message, error.exitCode, {
+              ...error.metadata,
+              pending: { ...pending, approvalUrl },
+            }));
+          }
+        }
         return handleError(error);
       }
 }

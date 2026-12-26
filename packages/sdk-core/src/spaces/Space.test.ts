@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { authorizationVerdictOf, ErrorCodes } from "@tinycloud/sdk-services";
 import type {
   IDataVaultService,
@@ -8,6 +8,8 @@ import type {
   ServiceError,
 } from "@tinycloud/sdk-services";
 
+import { CapabilityKeyRegistry } from "../authorization/CapabilityKeyRegistry";
+import { SharingService, type SharingServiceConfig } from "../delegations/SharingService";
 import { SpaceService, type SpaceServiceConfig } from "./SpaceService";
 import { httpResponseError } from "../http-error";
 
@@ -106,6 +108,94 @@ describe("SpaceService space factories", () => {
     expect(calls.kv).toHaveLength(1);
     expect(calls.vault).toHaveLength(1);
     expect(calls.secrets).toHaveLength(1);
+  });
+});
+
+describe("SpaceService sharing", () => {
+  function setup({ authorized = true, withUserDid = true, activeSession = session } = {}) {
+    const config = {
+      ...makeConfig({ kv: [], vault: [], secrets: [] }),
+      hosts: ["http://127.0.0.1:1"],
+      session: activeSession,
+    };
+    if (!withUserDid) delete config.userDid;
+    const sign = mock<NonNullable<SharingServiceConfig["onRootDelegationNeeded"]>>(
+      async ({ shareKeyDID, spaceId, path, actions, requestedExpiry }) => authorized ? {
+        cid: "bafy-test",
+        delegateDID: shareKeyDID,
+        spaceId,
+        path,
+        actions,
+        expiry: requestedExpiry,
+        isRevoked: false,
+      } : undefined,
+    );
+    const createKey = mock(async (_name: string) => "share-key");
+    const sharingService = new SharingService({
+      hosts: config.hosts,
+      session: activeSession,
+      invoke: config.invoke,
+      registry: new CapabilityKeyRegistry(),
+      createKVService: () => { throw new Error("Cannot read during share generation"); },
+      keyProvider: {
+        createSessionKey: createKey,
+        getDID: async () => "did:key:z6MkTest",
+        getJWK: () => ({ kty: "OKP", crv: "Ed25519", x: "test", d: "test" }),
+      },
+      createDelegation: config.createDelegation,
+      onRootDelegationNeeded: sign,
+    });
+    return { spaces: new SpaceService({ ...config, sharingService }), createKey, sign };
+  }
+
+  it("refuses a second space before creating a key or signing", async () => {
+    const { spaces, createKey, sign } = setup();
+    const result = await spaces.get("photos").sharing.generate({ path: "same-name" });
+
+    expect(result).toMatchObject({ ok: false, error: { code: "SHARING_SPACE_MISMATCH" } });
+    expect(createKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("never treats a full requested space ID as the session space's short name", async () => {
+    const activeSession = { ...session, spaceId: session.spaceId.replace(/:default$/, `:${delegatedSpaceId}`) };
+    const { spaces, createKey, sign } = setup({ withUserDid: false, activeSession });
+    const result = await spaces.get(delegatedSpaceId).sharing.generate({ path: "same-name" });
+
+    expect(result).toMatchObject({ ok: false, error: { code: "SHARING_SPACE_MISMATCH" } });
+    expect(createKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("accepts the session space's short name without a configured userDid", async () => {
+    const { spaces } = setup({ withUserDid: false });
+
+    const result = await spaces.get("default").sharing.generate({ path: "same-name" });
+    expect(result).toMatchObject({ ok: true, data: { delegation: { spaceId: session.spaceId } } });
+  });
+
+  it("preserves the sharing service's permission refusal", async () => {
+    const { spaces } = setup({ authorized: false });
+    const result = await spaces.get("default").sharing.generate({ path: "denied" });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "PERMISSION_DENIED",
+        service: "delegation",
+        message: "The active session ReCap does not authorize this sharing delegation.",
+      },
+    });
+  });
+
+  it.each(["default", session.spaceId])("generates a link for session space %s", async (nameOrId) => {
+    const { spaces } = setup();
+    const result = await spaces.get(nameOrId).sharing.generate({ path: "same-name" });
+
+    expect(result).toMatchObject({
+      ok: true,
+      data: { delegation: { spaceId: session.spaceId, path: "same-name" } },
+    });
   });
 });
 
