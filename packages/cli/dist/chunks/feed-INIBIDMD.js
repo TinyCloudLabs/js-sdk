@@ -22,7 +22,7 @@ import {
 } from "./chunk-TYNZ6CLY.js";
 import {
   registerFeedCommand
-} from "./chunk-LGUNJX5G.js";
+} from "./chunk-LCP6EPWE.js";
 import {
   FEED_WATCH_SERVICE_NAMESPACE,
   assertAbsoluteCleanPath,
@@ -101,7 +101,7 @@ import {
   listenFeedResponses,
   newFeedMessageSchema as newFeedMessageSchema2,
   newFeedResponseSchema as newFeedResponseSchema2,
-  publishFeedCard as publishFeedCard2,
+  publishFeedCard as publishFeedCard3,
   readFeedCardMd,
   readFeedResponsePayload,
   recordFeedHandling,
@@ -1086,6 +1086,162 @@ async function withdrawFeedCard(output2, cardId, options = {}) {
   return { cardId, revision: withdrawn.revision, issuanceId: withdrawn.issuanceId, withdrawnAt: at, alreadyWithdrawn: false };
 }
 
+// src/feed/answered.ts
+import { isDeepStrictEqual as isDeepStrictEqual2 } from "util";
+import { publishFeedCard as publishFeedCard2 } from "@tinycloud/sdk-services/feed";
+var WHERE_MAX = 40;
+var PLACE = /^(?=.*[\p{L}\p{N}])(?:[\p{L}\p{M}\p{N} &+/@_#()-]|\.(?=[\p{L}\p{N}]))+$/u;
+var TEXT_MAX = 1e4;
+var CLOCK_SKEW_MS = 5 * 6e4;
+var UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
+var usage = (message) => new CLIError("INVALID_INPUT", message, ExitCode.USAGE_ERROR);
+var refused = (message) => new CLIError("INVALID_INPUT", `${message} Nothing was written.`);
+var object2 = (value4) => value4 !== null && typeof value4 === "object" && !Array.isArray(value4) ? value4 : void 0;
+var oneLine = (value4) => value4.replace(new RegExp("\\p{Default_Ignorable_Code_Point}", "gu"), "").replace(/[\s\p{Cc}\u2800]+/gu, " ").trim();
+var QUOTE_MARKS = /[\p{Quotation_Mark}`´ʹ-ʽ˝ˮ״′-‷⁗❛-❠〃🙶-🙸]+/gu;
+var quoted = (value4) => `\u201C${oneLine(value4).replace(QUOTE_MARKS, "'")}\u201D`;
+function parseReportedAnswer(options, now = /* @__PURE__ */ new Date()) {
+  if (options.choice === void 0 === (options.text === void 0)) throw usage("Give the owner's answer as either --choice <choiceId> or --text <words>.");
+  const text2 = options.text?.trim();
+  if (text2 !== void 0 && (!oneLine(text2) || text2.length > TEXT_MAX)) throw usage(`--text must be 1 to ${TEXT_MAX} characters.`);
+  const where = oneLine(options.where);
+  if (where.length > WHERE_MAX || !PLACE.test(where)) throw usage(`--where must be the name of the place the owner answered, such as "Day Planner": at most ${WHERE_MAX} letters, numbers and spaces.`);
+  const time = options.at === void 0 ? now.getTime() : UTC_TIME.test(options.at) ? Date.parse(options.at) : Number.NaN;
+  if (!Number.isFinite(time) || options.at !== void 0 && new Date(time).toISOString().slice(0, 10) !== options.at.slice(0, 10)) {
+    throw usage("--at must be a UTC time such as 2026-11-03T09:00:00Z.");
+  }
+  if (time > now.getTime() + CLOCK_SKEW_MS) throw usage("--at is in the future.");
+  return { answer: text2 === void 0 ? { choiceId: options.choice } : { text: text2 }, where, at: new Date(time).toISOString() };
+}
+function onlyAddsReplies(previous, next) {
+  const split = ({ revision: _revision, issuanceId: _issuance, createdAt: _created, payload = {}, ...card }) => {
+    const { replies = [], render, ...rest } = payload;
+    return { replies, render, rest: { ...card, payload: rest } };
+  };
+  const before = split(previous);
+  const after = split(next);
+  if (!Array.isArray(before.replies) || !Array.isArray(after.replies) || after.replies.length <= before.replies.length) return false;
+  const firstReply = before.replies.length === 0 && (before.render ?? "post") === "post" && after.render === "thread";
+  return (firstReply || before.render === after.render) && isDeepStrictEqual2(before.rest, after.rest) && isDeepStrictEqual2(before.replies, after.replies.slice(0, before.replies.length));
+}
+var issuanceKey = (revision, issuanceId) => JSON.stringify([Number(revision), issuanceId]);
+async function droppedQuestion(output2, latest, dropped) {
+  const result = await output2.query(
+    `SELECT card_json FROM feed_cards WHERE sequence IN (SELECT MAX(sequence) FROM feed_cards WHERE card_id = ? AND revision < ? GROUP BY revision)
+     ORDER BY revision DESC`,
+    [latest.cardId, latest.revision]
+  );
+  if (!result.ok) throw cliErrorFromService(result.error);
+  let card = latest;
+  for (const [json] of result.data.rows) {
+    if (dropped.has(issuanceKey(card.revision, card.issuanceId))) return true;
+    const previous = JSON.parse(String(json));
+    if (!onlyAddsReplies(previous, card)) return false;
+    card = previous;
+  }
+  return dropped.has(issuanceKey(card.revision, card.issuanceId));
+}
+async function ownerResponse(responses, cardId) {
+  const field = (name) => `json_extract(r.response_json, '$.${name}')`;
+  const result = await responses.query(
+    `SELECT ${field("kind")}, p.payload_type, r.response_id, r.revision, ${field("choiceId")}, ${field("text")}, ${field("createdAt")}, r.issuance_id
+     FROM feed_responses r LEFT JOIN feed_response_payloads p ON p.response_id = r.response_id
+     WHERE r.card_id = ? ORDER BY r.sequence DESC`,
+    [cardId],
+    { redactErrors: true }
+  );
+  if (!result.ok) throw cliErrorFromService(result.error);
+  const rows = result.data.rows;
+  const answer = rows.find(([kind]) => kind === "answer" || kind === "followup");
+  const dropped = new Set(rows.filter(([, payloadType]) => payloadType === "feed.drop").map((row) => issuanceKey(row[3], row[7])));
+  if (!answer) return { dropped };
+  const [, , responseId, revision, choiceId, text2, createdAt] = answer;
+  return {
+    dropped,
+    answer: {
+      responseId: String(responseId),
+      revision: Number(revision),
+      ...typeof choiceId === "string" ? { choiceId } : {},
+      ...typeof text2 === "string" ? { text: text2 } : {},
+      createdAt: String(createdAt)
+    }
+  };
+}
+function recorded(card) {
+  const resolution = object2(card.payload?.resolution);
+  const reported = object2(resolution?.reportedAnswer);
+  if (!reported || card.payload?.withdrawn !== void 0) return void 0;
+  const answer = typeof reported.choiceId === "string" ? { choiceId: reported.choiceId } : { text: String(reported.text) };
+  return { answer, where: String(reported.where), at: String(resolution.at) };
+}
+var label = (card, choiceId) => card.choices?.find((choice) => choice.id === choiceId)?.label ?? choiceId;
+function described(card, { answer, where }) {
+  return "choiceId" in answer ? `you chose ${quoted(label(card, answer.choiceId))} in ${quoted(where)}.` : `you answered in ${quoted(where)}: ${quoted(answer.text)}.`;
+}
+function already(card, answer) {
+  const earlier = recorded(card);
+  if (!earlier) return void 0;
+  if (JSON.stringify(earlier.answer) !== JSON.stringify(answer)) {
+    const said = "choiceId" in earlier.answer ? `choice ${JSON.stringify(earlier.answer.choiceId)}` : `text ${JSON.stringify(earlier.answer.text)}`;
+    throw refused(`A different answer is already recorded on this card: ${said}, in ${JSON.stringify(earlier.where)} at ${earlier.at}.`);
+  }
+  return {
+    cardId: card.cardId,
+    revision: card.revision,
+    issuanceId: card.issuanceId,
+    reportedAnswer: { ...earlier.answer, where: earlier.where },
+    answeredAt: earlier.at,
+    alreadyAnswered: true
+  };
+}
+function refusal(card, answer) {
+  if (card.payload?.withdrawn !== void 0) return "This card was withdrawn.";
+  if (card.payload?.resolution !== void 0) return "This card is already closed.";
+  if (card.kind !== "decision" || !card.needsResponse) return "This card doesn't ask for an answer: only an open decision can be closed as answered.";
+  if (card.payload?.page !== void 0) return "This card has a page of questions: only a plain decision can be closed as answered.";
+  if ("choiceId" in answer && !card.choices?.some((choice) => choice.id === answer.choiceId)) {
+    return `This card has no choice ${JSON.stringify(answer.choiceId)}. Its choices are: ${card.choices?.map((choice) => choice.id).join(", ") || "none"}.`;
+  }
+  return void 0;
+}
+async function answerFeedCardElsewhere(databases, cardId, report, now = /* @__PURE__ */ new Date()) {
+  const { output: output2, responses } = databases;
+  const { answer, where, at } = report;
+  const latest = await latestPublishedCard(output2, cardId);
+  if (!latest) throw new CLIError("NOT_FOUND", `No published card has the ID ${JSON.stringify(cardId)}`, ExitCode.NOT_FOUND);
+  if (latest.payload?.sitrep !== void 0 || latest.payload?.sitrepThread !== void 0) {
+    throw refused("This is a typed card, such as an approval: only a plain decision can be closed as answered.");
+  }
+  const owner = await ownerResponse(responses, cardId);
+  if (owner.answer) return { cardId, alreadyAnswered: true, answeredInFeed: owner.answer };
+  const done = already(latest, answer);
+  if (done) return done;
+  const reason = refusal(latest, answer);
+  if (reason) throw refused(reason);
+  if (owner.dropped.size > 0 && await droppedQuestion(output2, latest, owner.dropped)) throw refused("The owner dropped this card in the Feed.");
+  const closed = {
+    ...latest,
+    revision: latest.revision + 1,
+    // Fixed from the card it closes, so two runs at once, or a retry that lost its reply, leave one report.
+    issuanceId: `${latest.issuanceId}-answered-elsewhere`,
+    needsResponse: false,
+    createdAt: now.toISOString(),
+    payload: {
+      ...latest.payload,
+      // Apps that don't know reportedAnswer show "Resolved" and this reason, so it says who reported it.
+      resolution: { state: "resolved", reason: `This card's agent says ${described(latest, report)}`, at, reportedAnswer: { ...answer, where } }
+    }
+  };
+  const published = await publishFeedCard2(output2, closed);
+  if (!published.ok) {
+    const current = await latestPublishedCard(output2, cardId);
+    const first = current && already(current, answer);
+    if (first) return first;
+    throw cliErrorFromService(published.error);
+  }
+  return { cardId, revision: closed.revision, issuanceId: closed.issuanceId, reportedAnswer: { ...answer, where }, answeredAt: at, alreadyAnswered: false };
+}
+
 // src/commands/feed.ts
 function value3(result) {
   if (!result.ok) throw cliErrorFromService(result.error);
@@ -1196,7 +1352,7 @@ async function runFeedPublish(options, command) {
     if (options.supersedes !== void 0 && !await latestPublishedCard(output2, options.supersedes)) {
       throw new CLIError("NOT_FOUND", `--supersedes: no published card has the ID ${JSON.stringify(options.supersedes)}. Nothing was published.`, ExitCode.NOT_FOUND);
     }
-    const published = value3(await publishFeedCard2(output2, card));
+    const published = value3(await publishFeedCard3(output2, card));
     for (const { message } of warnings) process.stderr.write(`${message}
 `);
     let superseded;
@@ -1226,6 +1382,17 @@ async function runFeedWithdraw(options, command) {
   try {
     const { output: output2 } = await context(command);
     outputJson(await withdrawFeedCard(output2, options.card));
+  } catch (error) {
+    return handleError(error);
+  }
+}
+async function runFeedAnswered(options, command) {
+  try {
+    const report = parseReportedAnswer(options);
+    const { output: output2, responses } = await context(command);
+    const result = await answerFeedCardElsewhere({ output: output2, responses }, options.card, report);
+    if ("answeredInFeed" in result) process.stderr.write("The owner already answered this card in the Feed. That answer stands; nothing was written.\n");
+    outputJson(result);
   } catch (error) {
     return handleError(error);
   }
@@ -1480,6 +1647,7 @@ async function runFeedWatch(options, command) {
 }
 export {
   registerFeedCommand,
+  runFeedAnswered,
   runFeedCardMd,
   runFeedConnect,
   runFeedDisconnect,
@@ -1496,4 +1664,4 @@ export {
   runFeedWatch,
   runFeedWithdraw
 };
-//# sourceMappingURL=feed-HHFB2I4E.js.map
+//# sourceMappingURL=feed-INIBIDMD.js.map

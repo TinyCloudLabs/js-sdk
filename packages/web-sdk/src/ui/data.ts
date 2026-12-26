@@ -325,8 +325,8 @@ export interface PanelDataSource {
   account(): Promise<ViewResult<AccountInfo>>;
 
   localNode(): Promise<ViewResult<LocalNodeState>>;
-  /** Stub today. */
-  setLocalNodeEnabled(on: boolean): Promise<ActionResult>;
+  /** Only present when the data source can control local discovery. */
+  setLocalNodeEnabled?(on: boolean): Promise<ActionResult>;
 
   localCopy(): Promise<ViewResult<LocalCopyStatus>>;
 

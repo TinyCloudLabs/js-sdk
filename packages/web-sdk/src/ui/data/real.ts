@@ -1,6 +1,5 @@
 import type {
   AccountInfo,
-  ActionResult,
   DelegationPage,
   LocalCopyStatus,
   LocalNodeState,
@@ -297,11 +296,6 @@ export function createRealPanelData(
         connection: "unavailable",
         ...(identity ? { identity } : {}),
       });
-    },
-
-    async setLocalNodeEnabled(): Promise<ActionResult> {
-      // Stub today: the local node connection has no toggle in the SDK yet.
-      return { ok: false, code: "unavailable" };
     },
 
     async localCopy(): Promise<ViewResult<LocalCopyStatus>> {
