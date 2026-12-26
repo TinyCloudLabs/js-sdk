@@ -1166,13 +1166,12 @@ export interface DelegateToOptions {
    * By default the delegation stays without a start: on a node that does not list the feature or whose `/info` cannot be
    * read (with several nodes: when that is so for any of them); when the node refuses the default start as not yet valid
    * (this clock runs ahead of the node's), in which case the delegation is signed once more without one; with `onPrepared`;
-   * and on the `forceWalletSign` path. `null` signs no start, on every node, for a delegation whose reader limits the signed
-   * period.
+   * and on the `forceWalletSign` path.
    *
    * The node renews a session-key delegation only if it carries a start. A wallet-signed one (`forceWalletSign`) carries
    * `Issued At` instead, which the node accepts for a renewal lease.
    */
-  notBefore?: Date | null;
+  notBefore?: Date;
   /** Force the wallet-signed SIWE path even if the caps are derivable. Default false. */
   forceWalletSign?: boolean;
   /**
@@ -9207,7 +9206,7 @@ export class TinyCloudNode {
           "handed to onPrepared.",
       );
     }
-    if (options?.notBefore != null && options.forceWalletSign) {
+    if (options?.notBefore !== undefined && options.forceWalletSign) {
       throw new Error("delegateTo: notBefore cannot be combined with forceWalletSign=true; the wallet-signed path cannot carry it.");
     }
     if (options?.disableSubDelegation && did.startsWith("did:pkh:")) {
@@ -9342,7 +9341,7 @@ export class TinyCloudNode {
       plan = planAt(nowMs);
     }
     let notBeforeSecs: number | undefined;
-    if (options?.notBefore != null) {
+    if (options?.notBefore !== undefined) {
       notBeforeSecs = resolveNotBeforeSecs(options.notBefore, plan.effectiveExpiration, nowMs);
     } else if (defaultStart) {
       notBeforeSecs = defaultNotBeforeSecs(
