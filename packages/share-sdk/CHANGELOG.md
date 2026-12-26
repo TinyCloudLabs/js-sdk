@@ -1,5 +1,13 @@
 # @tinycloud/share-sdk
 
+## 1.9.1
+
+### Patch Changes
+
+- 1002fc8: Share requests now work in Cloudflare Workers as well as in browsers, Node and Bun.
+
+  Details: TC-4893
+
 ## 1.9.0
 
 ### Minor Changes

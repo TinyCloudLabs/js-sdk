@@ -9,9 +9,9 @@ import { rootCeilingFor, validateLedger, type Ledger } from "./replica-size-poli
 
 const ledger = structuredClone(rootLedger) as unknown as Ledger;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
-// This admission is tested in its own context: the later #1386 record and its row are removed, restoring the TC-503 caps.
+// Exercise the historical admission, independent of later ledger entries.
 delete optional.tc503Pr1386;
-optional.entries = optional.entries.filter((entry) => entry.pr !== "#1386");
+optional.entries = optional.entries.slice(0, optional.entries.findIndex((entry) => entry.pr === "#1332") + 1);
 optional.allowance = { ...tc503OptionalAllowance };
 const record = optional.tc503!;
 const head = "26314131a2a0973024ffb0abe16ab647a1642344";

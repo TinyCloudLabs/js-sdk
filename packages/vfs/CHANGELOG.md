@@ -1,5 +1,35 @@
 # @tinycloud/vfs
 
+## 0.2.25
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.4
+
+## 0.2.24
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.3
+
+## 0.2.23
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+
+## 0.2.22
+
+### Patch Changes
+
+- 4d778af: A value that an app saved as `application/json` opens as a file with its stored text. Before, reading it failed, and one such value made listing its whole folder fail with `unsupported file payload`. `kv.put` saves objects with that type since the SDK release that contains TC-1001; `kv.batchPut` always did.
+
+  Details: TC-1001
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/node-sdk@3.40.0
+
 ## 0.2.22-beta.19
 
 ### Patch Changes

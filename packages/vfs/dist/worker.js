@@ -258,7 +258,7 @@ function effectiveListPrefix(logicalPath = "", options) {
 }
 async function kvGet(key) {
   const kv = ensureKv();
-  const result = await kv.get(key);
+  const result = await kv.get(key, { raw: true });
   if (!result.ok) {
     if (result.error?.code === "KV_NOT_FOUND") {
       throw createENOENT("get", key);

@@ -283,7 +283,6 @@ describe("Overview section", () => {
     await flush();
     const rows = [...el.querySelectorAll(".glance-row")] as HTMLElement[];
     expect(rows.map((row) => row.querySelector("b")?.textContent)).toEqual([
-      text("nav.local-tinycloud"),
       text("nav.local-copy"),
       text("nav.delegations"),
       text("nav.nodes"),

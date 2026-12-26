@@ -68,6 +68,12 @@ export function dependencyLayers(packages) {
   return layers;
 }
 
+// replica inlines web-sdk-wasm's build without requiring it. Publish it after web-sdk-wasm all the same, so that a
+// resumed release always finds the WASM an already published replica carries on npm (TC-4776).
+export function withInlinedOrder(packages) {
+  return packages.map((pkg) => (pkg.name === "@tinycloud/replica" ? { ...pkg, requires: [...pkg.requires, ["@tinycloud/web-sdk-wasm", "inlined"]] } : pkg));
+}
+
 // The tarball npm serves for name@version.
 export function tarballUrl(name, version, registry = REGISTRY) {
   const base = name.split("/").pop();
@@ -272,7 +278,7 @@ async function main([logPath, announcePath]) {
   const repo = gitRepo();
   const inScope = releaseScope(repo);
   const everything = publicPackages(repo, "HEAD");
-  const layers = dependencyLayers(inScope ? everything.filter(inScope) : everything);
+  const layers = dependencyLayers(withInlinedOrder(inScope ? everything.filter(inScope) : everything));
   const outOfScope = inScope ? [everything.filter((pkg) => !inScope(pkg))] : [];
   // Appended as each layer finishes: record-accepted must see what npm took even if this process dies later.
   writeFileSync(logPath, "");

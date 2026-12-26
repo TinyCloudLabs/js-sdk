@@ -1,5 +1,51 @@
 # @tinycloud/courier
 
+## 0.17.8
+
+### Patch Changes
+
+- b9fe8c3: When Courier can't write to its mailbox because the owner's TinyCloud storage is full, for example when it starts a thread or saves a task or an approval request, the error now also shows how much is used, the limit, and a link to the storage page, if the storage server sends valid totals. The error codes stay `STORAGE_QUOTA_EXCEEDED` and `STORAGE_LIMIT_REACHED`. Rooms and invites are unchanged.
+
+  Details: TC-4715
+
+## 0.17.7
+
+### Patch Changes
+
+- Updated dependencies [1002fc8]
+  - @tinycloud/share-sdk@1.9.1
+  - @tinycloud/node-sdk@3.40.4
+  - @tinycloud/sdk-core@3.40.4
+
+## 0.17.6
+
+### Patch Changes
+
+- Updated dependencies [b70b872]
+  - @tinycloud/sdk-core@3.40.3
+  - @tinycloud/node-sdk@3.40.3
+
+## 0.17.5
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.40.2
+
+## 0.17.4
+
+### Patch Changes
+
+- Updated dependencies [4d778af]
+- Updated dependencies [4d778af]
+  - @tinycloud/node-sdk@3.40.0
+  - @tinycloud/sdk-core@3.40.0
+
+## 0.17.3
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.39.1
+
 ## 0.17.2
 
 ### Patch Changes

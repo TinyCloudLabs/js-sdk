@@ -7,7 +7,7 @@
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
   "scripts": {
-    "build": "rollup -c && ./fixup-types.sh",
+    "build": "rollup -c && ./fixup-types.sh && ./use-published-dist.sh",
     "clean": "rm -rf dist"
   },
   "devDependencies": {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { baselineProblems, changelogWithoutHeld, heldRuntimeDrift, npmVersions, pinsFollow, pendingCount, readScope, scopedVersion, splitChangeset, takenVersions, uninstallablePins, verifyInventory } from "./scoped-version.mjs";
+import { baselineProblems, changelogWithoutHeld, checkScope, heldRuntimeDrift, npmVersions, pinsFollow, pendingCount, readScope, scopedVersion, splitChangeset, takenVersions, uninstallablePins, verifyInventory } from "./scoped-version.mjs";
 
 const changeset = (bumps, body = "Change.\n\nDetails: TC-1\n") =>
   `---\n${Object.entries(bumps).map(([name, bump]) => `"${name}": ${bump}`).join("\n")}\n---\n\n${body}`;
@@ -216,4 +216,18 @@ test("refuses an in-scope pin on a held version npm does not have, on another ve
   assert.throws(() => scopedVersion(third.ws.root, { runChangesetVersion: third.runChangesetVersion, versionsOf: offline, log: () => {} }), /ENOTFOUND/);
   const manifests = [{ manifest: { name: "a", version: "2.0.1", dependencies: { s: "3.1.0" } } }, { manifest: { name: "s", version: "3.1.1" } }];
   assert.match(uninstallablePins(manifests, ["a", "s"], npm())[0], /a@2\.0\.1 requires s@3\.1\.0 \(dependencies\), but the workspace has s@3\.1\.1$/);
+});
+
+test("a changeset for web-sdk-wasm needs one for replica, which inlines its WASM", (t) => {
+  const wasm = "@tinycloud/web-sdk-wasm";
+  const replica = "@tinycloud/replica";
+  const baselines = { a: "2.0.0", [wasm]: "2.0.1", [replica]: "0.6.5" };
+  const { root, write } = workspace(t, { scope: { packages: Object.keys(baselines), baselines } });
+  write("packages/wasm/package.json", json({ name: wasm, version: "2.0.1" }));
+  write("packages/replica/package.json", json({ name: replica, version: "0.6.5", devDependencies: { [wasm]: "2.0.1" } }));
+  assert.deepEqual(checkScope(root, readScope(root)), []);
+  write(".changeset/wasm.md", changeset({ [wasm]: "patch" }));
+  assert.deepEqual(checkScope(root, readScope(root)), [`a changeset bumps ${wasm}, which ${replica} inlines, but none bumps ${replica}: add a changeset with "${replica}": patch`]);
+  write(".changeset/replica.md", changeset({ [replica]: "patch" }));
+  assert.deepEqual(checkScope(root, readScope(root)), []);
 });

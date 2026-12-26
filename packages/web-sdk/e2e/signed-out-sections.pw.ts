@@ -43,8 +43,8 @@ const SECTIONS: readonly SectionId[] = [
   "storage",
   "activity",
 ];
-// Needs a signed-in client, so a signed-out panel does not offer it and open() falls back to Overview.
-const NOT_OFFERED_SIGNED_OUT: ReadonlySet<SectionId> = new Set(["delegations", "storage"]);
+// Unavailable sections are omitted from navigation, and open() falls back to Overview.
+const NOT_OFFERED_SIGNED_OUT: ReadonlySet<SectionId> = new Set(["delegations", "storage", "local-tinycloud"]);
 
 const panel = (page: Page) => page.locator("#tinycloud-ui-panel");
 const body = (page: Page) => panel(page).locator("section.section");
