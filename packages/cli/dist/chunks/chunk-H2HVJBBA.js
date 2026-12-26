@@ -12959,6 +12959,15 @@ function parseShareUrl(url, options = {}) {
   }
   return { ciphertextCid, key32 };
 }
+var REDIRECT_STATUSES = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
+async function fetchWithoutRedirect(fetchFn, input, init = {}) {
+  const response = await fetchFn(input, { ...init, redirect: "manual" });
+  if (response.type === "opaqueredirect" || REDIRECT_STATUSES.has(response.status)) {
+    void response.body?.cancel().catch(() => void 0);
+    throw new TypeError("the request was answered with a redirect");
+  }
+  return response;
+}
 var ARTIFACT_ROOT2 = "artifacts";
 function parseArtifactVersionPath2(path) {
   const match = /^artifacts\/([a-z0-9][a-z0-9_-]{2,62})\/versions\/([1-9][0-9]{0,14})\/([^/]+)$/.exec(path);
@@ -13124,7 +13133,7 @@ async function resolvePolicyShare(link2, options) {
     resolved = await links.resolveLink(link2, {
       trustedOrigins: [options.expectedOrigin ?? url.origin],
       apiOrigin: options.apiOrigin ?? links.DEFAULT_LINKS_API_ORIGIN,
-      ...options.fetch === void 0 ? {} : { fetch: options.fetch },
+      fetch: ((input, init) => fetchWithoutRedirect(options.fetch ?? globalThis.fetch, input, init)),
       ...options.signal === void 0 ? {} : { signal: options.signal },
       now: options.now?.() ?? Date.now()
     });
@@ -13184,9 +13193,8 @@ async function resolveLegacyV2(link2, options) {
       }
     } else {
       if (options.registryBaseUrl === void 0) throw new ShareReceiveError("fetch-failed", "legacy registry is required");
-      const response = await (options.fetch ?? globalThis.fetch)(`${options.registryBaseUrl.replace(/\/+$/, "")}/ipfs/${parsed.ciphertextCid}?format=raw`, {
+      const response = await fetchWithoutRedirect(options.fetch ?? globalThis.fetch, `${options.registryBaseUrl.replace(/\/+$/, "")}/ipfs/${parsed.ciphertextCid}?format=raw`, {
         headers: { accept: "application/vnd.ipld.raw" },
-        redirect: "error",
         ...options.signal === void 0 ? {} : { signal: options.signal }
       });
       if (!response.ok) throw new ShareReceiveError("fetch-failed", "legacy registry unavailable");
@@ -15258,10 +15266,9 @@ async function deliverCredentialInvitation(input) {
   const fetchFn = input.fetchFn ?? globalThis.fetch;
   let response;
   try {
-    response = await fetchFn(`${credentialsOrigin}/v1/credential-invitations`, {
+    response = await fetchWithoutRedirect(fetchFn, `${credentialsOrigin}/v1/credential-invitations`, {
       method: "POST",
       credentials: "omit",
-      redirect: "error",
       referrerPolicy: "no-referrer",
       headers: {
         accept: "application/json",
@@ -16587,4 +16594,4 @@ export {
   quarantineUnreadableProfileHistory,
   createShareAuthorityAdapters
 };
-//# sourceMappingURL=chunk-YYD3VRHS.js.map
+//# sourceMappingURL=chunk-H2HVJBBA.js.map
