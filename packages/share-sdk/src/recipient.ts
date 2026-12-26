@@ -11,6 +11,7 @@ import {
   type ShareEnvelopeV3,
 } from "@tinycloud/share-envelope";
 import { encryptionNodeOrigin } from "./encryption-origin.js";
+import { fetchWithoutRedirect } from "./no-redirect.js";
 import { artifactBindingView, assertArtifactBinding } from "./artifact-pin.js";
 import type { ShareAuthorizationAdapter, ShareAuthorizedContent, ShareAuthorizationResult } from "./authorization.js";
 import { SHARE_V2_PROTOCOL } from "./protocol.js";
@@ -397,7 +398,7 @@ async function recipientHttpError(response: Response, context: string): Promise<
 }
 
 async function post(fetchFn: typeof fetch, origin: string, path: string, body: unknown): Promise<unknown> {
-  const response = await fetchFn(new URL(path, origin), { method: "POST", redirect: "error", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const response = await fetchWithoutRedirect(fetchFn, new URL(path, origin), { method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error("share authority rejected the request");
   return response.json();
 }
@@ -482,9 +483,8 @@ export class ShareRecipientClient {
     const attestedEnforcer = object(envelope.attestedEnforcerBinding, "v3 attested enforcer binding");
     if (attestedEnforcer.enforcerDid !== envelope.target.nodeAudience || typeof attestedEnforcer.nodeAudience !== "string") throw new Error("v3 attested enforcer binding mismatch");
     try { ed25519PublicKeyFromDidKey(attestedEnforcer.nodeAudience); } catch { throw new Error("v3 attested Node audience is invalid"); }
-    const challengeResponse = await this.fetchFn(new URL("/policy/v3/challenges", this.options.nodeOrigin), {
+    const challengeResponse = await fetchWithoutRedirect(this.fetchFn, new URL("/policy/v3/challenges", this.options.nodeOrigin), {
       method: "POST",
-      redirect: "error",
       headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({ policyCid: envelope.policyCid, recipientDid: this.options.holderDid, requestedCapabilities: envelope.policy.capabilityCeiling }),
       ...(this.options.signal === undefined ? {} : { signal: this.options.signal }),
@@ -516,9 +516,8 @@ export class ShareRecipientClient {
     const mintBody = accountless
       ? { policyCid: envelope.policyCid, challengeId: challenge.challengeId, nonce: challenge.nonce, requirement: material.requirement, credential: material.credentialEnvelope, presentation: material.presentation }
       : { policyCid: envelope.policyCid, challengeId: challenge.challengeId, nonce: challenge.nonce, claim: material.claim, presentation: material.presentation };
-    const mint = (body: Readonly<Record<string, unknown>>) => this.fetchFn(new URL("/policy/v3/delegations", this.options.nodeOrigin), {
+    const mint = (body: Readonly<Record<string, unknown>>) => fetchWithoutRedirect(this.fetchFn, new URL("/policy/v3/delegations", this.options.nodeOrigin), {
       method: "POST",
-      redirect: "error",
       headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify(body),
       ...(this.options.signal === undefined ? {} : { signal: this.options.signal }),
@@ -534,7 +533,7 @@ export class ShareRecipientClient {
     const compact = verifyV3PolicyAuthorization({ authorization: delegation.authorization, cid: delegation.sessionCid, envelope, holderDid: this.options.holderDid });
     const fact = compact.payload.fct[0];
     this.options.onStage?.("delegation-import");
-    const imported = await this.fetchFn(new URL("/delegate", this.options.nodeOrigin), { method: "POST", redirect: "error", headers: { Authorization: delegation.authorization }, ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
+    const imported = await fetchWithoutRedirect(this.fetchFn, new URL("/delegate", this.options.nodeOrigin), { method: "POST", headers: { Authorization: delegation.authorization }, ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
     if (!imported.ok) throw await recipientHttpError(imported, "ordinary delegation import rejected");
     this.signer = material.sign;
     this.v3Authorization = delegation.authorization;
@@ -583,7 +582,7 @@ export class ShareRecipientClient {
         sign: signer,
       });
       this.options.onStage?.("decryption");
-      const response = await this.fetchFn(new URL("/invoke", encryptionNodeOrigin(this.options.nodeOrigin)), { method: "POST", redirect: "error", headers: { accept: "application/json", "content-type": "application/json", Authorization: invocation.authorization }, body: JSON.stringify(body), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
+      const response = await fetchWithoutRedirect(this.fetchFn, new URL("/invoke", encryptionNodeOrigin(this.options.nodeOrigin)), { method: "POST", headers: { accept: "application/json", "content-type": "application/json", Authorization: invocation.authorization }, body: JSON.stringify(body), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
       if (!response.ok) throw await recipientHttpError(response, "v3 decrypt invocation rejected");
       const value = object(await response.json(), "v3 decrypt response");
       const allowed = ["type", "targetNode", "networkId", "invocationCid", "encryptedSymmetricKeyHash", "receiverPublicKeyHash", "receiverKemPublicKeyHash", "wrappedKey", "alg", "keyVersion", "requestHash", "nodeId", "nodeSignature"];
@@ -668,7 +667,7 @@ export class ShareRecipientClient {
       if (request.ifMatch !== undefined) headers.set("if-match", request.ifMatch);
     }
     this.options.onStage?.("invocation");
-    return this.fetchFn(new URL("/invoke", this.options.nodeOrigin), { method: "POST", redirect: "error", headers, ...(body === undefined ? {} : { body }), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
+    return fetchWithoutRedirect(this.fetchFn, new URL("/invoke", this.options.nodeOrigin), { method: "POST", headers, ...(body === undefined ? {} : { body }), ...(this.options.signal === undefined ? {} : { signal: this.options.signal }) });
   }
 }
 
