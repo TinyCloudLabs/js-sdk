@@ -164,7 +164,7 @@ test('webhook delivery retries server errors with the same id, never retries a r
   }
   calls.length = 0;
   deps.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 400 }); };
-  assert.equal(await webhookLib.deliverWebhook(target, { type: 'ready' }, deps), false);
+  assert.equal(await webhookLib.deliverWebhook(target, { type: 'ready' }, deps, 'msg_b'), false);
   assert.equal(calls.length, 1);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /https:\/\/hooks\.test/);
