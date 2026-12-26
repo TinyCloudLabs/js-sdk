@@ -2359,7 +2359,7 @@ export async function runSecretsRequest(
               }
               const legacy = status === "legacy_envelope";
               const message = legacy
-                ? `${granted}, but ${name} uses an older format. Ask the owner to replace it in Secret Manager, then retry.`
+                ? `${granted}, but ${name} uses the older format. Ask the owner to run \`${CLI_NAME} secrets migrate ${name} --dry-run\` in their own profile on their own machine. Remove \`--dry-run\` only if exactly one entry is selected; otherwise stop. Then retry with the same approval.`
                 : `${granted}, but ${name} couldn’t be read. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
               outputJson({ ...access, secretStatus: legacy ? "legacy_format" : "unreadable", message });
               if (!shouldOutputJson()) process.stderr.write(`${message}\n`);

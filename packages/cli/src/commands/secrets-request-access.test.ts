@@ -150,7 +150,11 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     storedLegacy = true;
     const legacy = await run(...args);
     expect(legacy.code).toBe(5);
-    expect(legacy.body).toMatchObject({ accessGranted: true, secretStatus: 'legacy_format', message: expect.stringContaining('replace it in Secret Manager') });
+    expect(legacy.body).toMatchObject({
+      accessGranted: true,
+      secretStatus: 'legacy_format',
+      message: expect.stringMatching(/secrets migrate API_KEY --dry-run`.*exactly one entry.*same approval/),
+    });
     expect(legacy.body.url).toBeUndefined();
     expect({ probes, starts }).toEqual({ probes: 3, starts: 1 });
 
