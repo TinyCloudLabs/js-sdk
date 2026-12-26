@@ -6,15 +6,10 @@ import { Command } from "commander";
 import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
 import { openKeyDelegate } from "../test-support/openkey-delegate.js";
 
-// A grant of only raw decrypt on the owner's encryption network names no
-// space. Every producer must store it so a fresh process installs it again:
-// `auth request --grant` and a secret read's escalation on a local-key owner
-// (a raw-only CACAO), and an OpenKey escalation (anchored in the secrets
-// space). Each profile's session already reads the secret's KV entry, so the
-// grant is the only source of decrypt. A read asks for the secret's own key
-// first; this fixture's secret is in the older format, sealed to the whole
-// network, so the read then asks for the network as well. Real profile files, the real CLI under
-// Bun and Node, and a loopback node that activates grants and serves the secret.
+// A fresh CLI process must replay an explicit network decrypt grant and a
+// named-key grant acquired by a secret read. Never acquire a network grant
+// automatically for a legacy secret. Exercise both envelope formats against
+// loopback nodes with real profile state under Bun and Node.
 
 const SECRET = "HERMETIC_DELEGATION_CANARY";
 const CANARY = "tc-raw-decrypt-grant-canary";
@@ -36,7 +31,11 @@ interface HermeticNode {
 // Loaded by URL: the node-sdk fixture lives outside this package's rootDir.
 const hermeticModule = await import(
   new URL("../../../node-sdk/src/test-support/hermetic-encrypted-node.ts", import.meta.url).href
-) as { createHermeticEncryptedNode(options: { secretPayloadValue: string }): Promise<HermeticNode> };
+) as { createHermeticEncryptedNode(options: {
+  secretPayloadValue: string;
+  secretSealedToKey?: boolean;
+  ownerPrivateKey?: string;
+}): Promise<HermeticNode> };
 // Profile state paths resolve at module load, after TC_HOME points at the test home.
 const { profileConfigPath, profilePath, readAdditionalDelegations, sessionPath, writeJsonAtomic } =
   await import("@tinycloud/operations/state");
@@ -44,6 +43,7 @@ const { registerSecretsCommand } = await import("./secrets.js");
 
 const wasm = new NodeWasmBindings();
 let hermetic: HermeticNode;
+let named: HermeticNode;
 let owner: PrivateKeySigner;
 let spaceId: string;
 let rawOnlyRequest: string;
@@ -59,6 +59,12 @@ const cliRuntimes: Array<[string, string[]]> = [
 beforeAll(async () => {
   hermetic = await hermeticModule.createHermeticEncryptedNode({ secretPayloadValue: CANARY });
   hermetic.provisionSecret();
+  named = await hermeticModule.createHermeticEncryptedNode({
+    secretPayloadValue: CANARY,
+    secretSealedToKey: true,
+    ownerPrivateKey: hermetic.ownerPrivateKey,
+  });
+  named.provisionSecret();
   owner = new PrivateKeySigner(hermetic.ownerPrivateKey);
   spaceId = wasm.makeSpaceId(await owner.getAddress(), 1, "secrets");
   rawOnlyRequest = join(home, "raw-only.json");
@@ -73,6 +79,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   hermetic?.stop();
+  named?.stop();
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
   if (originalTcHome === undefined) delete process.env.TC_HOME;
@@ -81,7 +88,11 @@ afterAll(async () => {
 });
 
 /** An owner profile whose signed session reads the secret's KV entry but cannot decrypt it. */
-async function ownerProfile(name: string, kind: "local" | "openkey"): Promise<{ sessionKey: object; sessionDid: string }> {
+async function ownerProfile(
+  name: string,
+  kind: "local" | "openkey",
+  fixture = hermetic,
+): Promise<{ sessionKey: object; sessionDid: string }> {
   const manager = wasm.createSessionManager();
   const sessionKey = JSON.parse(manager.jwk("default")!);
   const sessionDid = manager.getDID("default");
@@ -99,13 +110,13 @@ async function ownerProfile(name: string, kind: "local" | "openkey"): Promise<{ 
   const signature = await owner.signMessage(prepared.siwe);
   const session = wasm.completeSessionSetup({ ...prepared, signature });
   // Signing in activates the session on the node; its KV read proves through it.
-  const activated = await fetch(`${hermetic.host}/delegate`, {
+  const activated = await fetch(`${fixture.host}/delegate`, {
     method: "POST",
     headers: { Authorization: session.delegationHeader.Authorization },
   });
   expect(activated.status).toBe(200);
   await writeJsonAtomic(profileConfigPath(name), {
-    name, host: hermetic.host, tinycloudRegistryUrl: hermetic.host, chainId: 1, spaceName: "secrets", spaceId,
+    name, host: fixture.host, tinycloudRegistryUrl: fixture.host, chainId: 1, spaceName: "secrets", spaceId,
     did: hermetic.ownerDid, sessionDid, ownerDid: hermetic.ownerDid, operatorType: "human",
     createdAt: "2026-10-04T00:00:00.000Z",
     ...(kind === "local"
@@ -116,7 +127,7 @@ async function ownerProfile(name: string, kind: "local" | "openkey"): Promise<{ 
   await writeJsonAtomic(sessionPath(name), {
     ...session,
     jwk: sessionKey, address, chainId: 1, spaceId, verificationMethod: sessionDid,
-    siwe: prepared.siwe, signature, ownerDid: hermetic.ownerDid, expiresAt, tinycloudHosts: [hermetic.host],
+    siwe: prepared.siwe, signature, ownerDid: hermetic.ownerDid, expiresAt, tinycloudHosts: [fixture.host],
   });
   return { sessionKey, sessionDid };
 }
@@ -134,18 +145,20 @@ async function runCli(command: string[], args: string[]): Promise<{ exitCode: nu
   return { exitCode, stdout, stderr };
 }
 
-/** The stored grants (`count` of them), each with its proof and its `cli-grant` binding, by CID. */
-async function storedGrant(profile: string, count = 1): Promise<string> {
+/** The sole stored grant must replay with its SIWE proof and `cli-grant` binding. */
+async function storedGrant(profile: string, resource: string): Promise<string> {
   const stored = await readAdditionalDelegations<{
     delegation: { cid: string; siweProof?: unknown };
-    authorityRequest?: { requestId?: unknown; requested?: Array<{ service: string; space?: string }> };
+    authorityRequest?: { requestId?: unknown; requested?: Array<{ service: string }> };
   }>(profile);
-  expect(stored).toHaveLength(count);
-  for (const record of stored) {
-    expect(record.delegation.siweProof).toEqual({ siwe: expect.any(String), signature: expect.any(String) });
-    expect(record.authorityRequest?.requestId).toBe(`cli-grant:${record.delegation.cid}`);
-  }
-  return stored.map((record) => record.delegation.cid).join(",");
+  expect(stored).toHaveLength(1);
+  const record = stored[0]!;
+  expect(record.delegation.siweProof).toEqual({ siwe: expect.any(String), signature: expect.any(String) });
+  expect(record.authorityRequest?.requestId).toBe(`cli-grant:${record.delegation.cid}`);
+  expect(record.authorityRequest?.requested?.filter(({ service }) => service === "tinycloud.encryption")).toEqual([
+    expect.objectContaining({ path: resource, actions: ["tinycloud.encryption/decrypt"] }),
+  ]);
+  return record.delegation.cid;
 }
 
 /**
@@ -153,11 +166,12 @@ async function storedGrant(profile: string, count = 1): Promise<string> {
  * it, the read would fail or (on a local owner, which escalates without a
  * prompt) store a second grant.
  */
-async function expectFreshReadUsesStoredGrant(command: string[], profile: string, cid: string, count = 1): Promise<void> {
+async function expectFreshReadUsesStoredGrant(command: string[], profile: string, resource: string): Promise<void> {
+  const cid = await storedGrant(profile, resource);
   const read = await runCli(command, ["--json", "--profile", profile, "secrets", "get", SECRET]);
   expect({ exitCode: read.exitCode, stderr: read.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(JSON.parse(read.stdout)).toEqual({ name: SECRET, value: CANARY });
-  expect(await storedGrant(profile, count)).toBe(cid);
+  expect(await storedGrant(profile, resource)).toBe(cid);
 }
 
 test.each(cliRuntimes)("under %s, auth request --grant stores a local raw-decrypt-only grant a fresh process installs", async (runtime, command) => {
@@ -172,24 +186,45 @@ test.each(cliRuntimes)("under %s, auth request --grant stores a local raw-decryp
   expect({ exitCode: granted.exitCode, stderr: granted.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(JSON.parse(granted.stdout)).toMatchObject({ changed: true });
   expect(hermetic.nativeBearerStats().delegations).toBe(activations + 1);
-  await expectFreshReadUsesStoredGrant(command, profile, await storedGrant(profile));
+  await expectFreshReadUsesStoredGrant(command, profile, `urn:tinycloud:encryption:${hermetic.ownerDid}:default`);
 }, CLI_TIMEOUT_MS);
 
-test.each(cliRuntimes)("under %s, a local owner's secret read escalates to a stored raw-decrypt-only grant", async (runtime, command) => {
-  const profile = `local-escalation-${runtime}`;
+test.each(cliRuntimes)("under %s, a legacy read stops without acquiring network decrypt", async (runtime, command) => {
+  const profile = `local-legacy-${runtime}`;
   await ownerProfile(profile, "local");
+  const resource = `urn:tinycloud:encryption:${hermetic.ownerDid}:default/secrets/${SECRET.toLowerCase()}`;
+
+  const readLegacy = async () => {
+    const read = await runCli(command, ["--json", "--profile", profile, "secrets", "get", SECRET]);
+    expect({ exitCode: read.exitCode, stdout: read.stdout }).toEqual({ exitCode: 5, stdout: "" });
+    expect(JSON.parse(read.stderr)).toMatchObject({
+      error: { code: "SECRET_LEGACY_ENVELOPE", message: expect.stringContaining(`secrets migrate ${SECRET} --dry-run`) },
+    });
+  };
+
+  // The initial preflight can acquire the named key, but identifying the legacy envelope
+  // must not broaden that grant. With the key already held there is no new approval at all.
+  await readLegacy();
+  const cid = await storedGrant(profile, resource);
+  await readLegacy();
+  expect(await storedGrant(profile, resource)).toBe(cid);
+}, CLI_TIMEOUT_MS);
+
+test.each(cliRuntimes)("under %s, a local owner acquires only the named key and replays its grant", async (runtime, command) => {
+  const profile = `local-escalation-${runtime}`;
+  await ownerProfile(profile, "local", named);
 
   const first = await runCli(command, ["--json", "--profile", profile, "secrets", "get", SECRET]);
 
   expect({ exitCode: first.exitCode, stderr: first.stderr }).toEqual({ exitCode: 0, stderr: "" });
   expect(JSON.parse(first.stdout)).toEqual({ name: SECRET, value: CANARY });
-  // The key, then the network for this older-format secret.
-  await expectFreshReadUsesStoredGrant(command, profile, await storedGrant(profile, 2), 2);
+  await expectFreshReadUsesStoredGrant(command, profile,
+    `urn:tinycloud:encryption:${named.ownerDid}:default/secrets/${SECRET.toLowerCase()}`);
 }, CLI_TIMEOUT_MS);
 
-test("an OpenKey owner's decrypt-only escalation is stored and installed in a fresh process", async () => {
+test("an OpenKey owner's named-key grant is installed in a fresh process", async () => {
   const profile = "openkey-escalation";
-  const { sessionKey, sessionDid } = await ownerProfile(profile, "openkey");
+  const { sessionKey, sessionDid } = await ownerProfile(profile, "openkey", named);
   const openKey = openKeyDelegate({ wasm, signer: owner, sessionKey, sessionDid });
   let stdout = "";
   const output = process.stdout as unknown as { write: (chunk: unknown) => boolean };
@@ -217,8 +252,7 @@ test("an OpenKey owner's decrypt-only escalation is stored and installed in a fr
   }
 
   expect(JSON.parse(stdout)).toEqual({ name: SECRET, value: CANARY });
-  // Each request was decrypt only (the key, then the network for this older-format secret), so OpenKey signed each
-  // anchored in the secrets space.
-  expect(openKey.requests).toHaveLength(2);
-  await expectFreshReadUsesStoredGrant(cliRuntimes[0]![1], profile, await storedGrant(profile, 2), 2);
+  expect(openKey.requests).toHaveLength(1);
+  await expectFreshReadUsesStoredGrant(cliRuntimes[0]![1], profile,
+    `urn:tinycloud:encryption:${named.ownerDid}:default/secrets/${SECRET.toLowerCase()}`);
 }, CLI_TIMEOUT_MS);

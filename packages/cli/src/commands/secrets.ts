@@ -120,7 +120,7 @@ interface SecretDoctorResult {
     name: string;
     path: string;
     scope?: string;
-    exists: boolean;
+    exists: boolean | null;
     readable: boolean;
   };
   checks: SecretDoctorCheck[];
@@ -443,12 +443,7 @@ function assertOwnerApprovalPossible(
   );
 }
 
-/**
- * Hint when a profile lacks a secret grant (`PERMISSION_DENIED`). `auth login --manifest` leaves manifest `secrets`
- * out, so read/delete grants are requested with `auth request --grant --manifest <manifest.json> --secrets-only`,
- * while `list` (directory prefix) and `put` (`kv/put,get` plus per-secret `key.create,decrypt`) emit exact `--cap`
- * commands matching `secretPermissionEntries`.
- */
+/** CLI recovery uses explicit KV and named-key entries, not the broad `app_id` secrets shorthand. */
 export function scopedSecretGrantHint(
   profileName: string,
   options: {
@@ -468,67 +463,41 @@ export function scopedSecretGrantHint(
     return `Request a list grant with: ${CLI_NAME} --profile ${profileName} auth request --grant --cap tinycloud.kv:${space}:${listPrefix}:list`;
   }
 
-  if (action === "put") {
-    const hasName = options.name !== undefined && options.name.length > 0;
-    const resolved = hasName
-      ? resolveSecretPath(options.name!, options.scope ? { scope: options.scope } : {})
-      : undefined;
-    const canonicalScope = resolved !== undefined
-      ? resolved.scope
-      : options.scope
-        ? canonicalizeSecretScope(options.scope)
-        : undefined;
-    const vaultPath = resolved !== undefined
-      ? resolved.permissionPaths.vault
-      : canonicalScope === undefined
-        ? "vault/secrets/<NAME>"
-        : `vault/secrets/scoped/${canonicalScope}/<NAME>`;
-    const networkId = options.networkId ??
-      (options.ownerDid ? `urn:tinycloud:encryption:${options.ownerDid.split("#")[0]}:default` : undefined);
-    let keyResource: string | undefined;
-    if (networkId !== undefined) {
-      if (networkId.endsWith(":default")) {
-        if (resolved !== undefined) {
-          keyResource = secretKeyResourceForVaultPath(networkId, vaultPath);
-        } else {
-          const placeholderKeyPath = canonicalScope === undefined
-            ? "secrets/<name>"
-            : `secrets/scoped/${canonicalScope}/<name>`;
-          keyResource = `${networkId}/${placeholderKeyPath}`;
-        }
-      }
-    } else if (resolved !== undefined) {
-      const keyPath = secretKeyPathForVaultPath(vaultPath);
-      if (keyPath !== undefined) {
-        keyResource = `urn:tinycloud:encryption:<OWNER_DID>:default/${keyPath}`;
-      }
-    } else {
-      const placeholderKeyPath = canonicalScope === undefined
-        ? "secrets/<name>"
-        : `secrets/scoped/${canonicalScope}/<name>`;
-      keyResource = `urn:tinycloud:encryption:<OWNER_DID>:default/${placeholderKeyPath}`;
-    }
-    const caps = [
-      `--cap tinycloud.kv:${space}:${vaultPath}:put,get`,
-      ...(keyResource === undefined
-        ? []
-        : [`--cap tinycloud.encryption:encryption:${keyResource}:key.create,decrypt`]),
-    ];
-    return `Request a write grant with: ${CLI_NAME} --profile ${profileName} auth request --grant ${caps.join(" ")}`;
-  }
+  const resolved = options.name
+    ? resolveSecretPath(options.name, options.scope ? { scope: options.scope } : {})
+    : undefined;
+  const scope = resolved ? resolved.scope : options.scope ? canonicalizeSecretScope(options.scope) : undefined;
+  const folder = scope === undefined ? "secrets/" : `secrets/scoped/${scope}/`;
+  const vaultPath = resolved?.permissionPaths.vault ?? `vault/${folder}<NAME>`;
+  const request = `${CLI_NAME} --profile ${profileName} auth request --grant --cap tinycloud.kv:${space}:${vaultPath}`;
+  if (action === "del") return `Request a delete grant with: ${request}:del`;
 
-  const secretName = options.name && options.name.length > 0 ? options.name : "<NAME>";
-  const spec: Record<string, unknown> = {
-    ...(options.scope ? { scope: options.scope } : {}),
-    actions: [action],
-  };
-  const snippet = JSON.stringify({ app_id: "<your-app-id>", secrets: { [secretName]: spec } });
-  return `Name the secret in a manifest (${snippet}) and request it with: ${CLI_NAME} --profile ${profileName} auth request --grant --manifest <manifest.json> --secrets-only`;
+  const ownerDid = ownerOfSpace(space) ?? options.ownerDid;
+  const networkId = options.networkId ??
+    (ownerDid ? canonicalNetworkUrn(`urn:tinycloud:encryption:${ownerDid.split("#")[0]}:default`) : undefined);
+  const keyResource = secretGrantKeyResource(networkId, vaultPath, resolved ? undefined : `${folder}<name>`);
+  const decryptCap = keyResource ? ` --cap tinycloud.encryption:encryption:${keyResource}:` : "";
+  if (action === "put") {
+    return `Request a write grant with: ${request}:put,get${decryptCap ? `${decryptCap}key.create,decrypt` : ""}`;
+  }
+  const name = resolved?.name ?? "<NAME>";
+  const add = isSecretManagerSpace(space)
+    ? `If the secret may be missing, ask the owner to add it using: ${secretRequestExample(name, scope, profileName, ownerDid)}`
+    : otherSpaceSecretHint(name, scope, space);
+  if (!decryptCap) return `Use a secret with its own key; do not request network-wide decrypt.\n${add}`;
+  return `Request the named read and its own key with: ${request}:get${decryptCap}decrypt\n${add}`;
+}
+
+function secretGrantKeyResource(networkId: string | undefined, vaultPath: string, placeholder?: string): string | undefined {
+  if (networkId && !networkId.endsWith(":default")) return undefined;
+  if (networkId && placeholder === undefined) return secretKeyResourceForVaultPath(networkId, vaultPath);
+  const keyPath = placeholder ?? secretKeyPathForVaultPath(vaultPath);
+  return keyPath === undefined ? undefined : `${networkId ?? "urn:tinycloud:encryption:<OWNER_DID>:default"}/${keyPath}`;
 }
 
 /** Hint when an OpenKey profile has no valid session in headless mode (`AUTH_REQUIRED`). */
 function scopedSecretSessionHint(profileName: string): string {
-  return `Have the owner approve a sign-in (${CLI_NAME} --profile ${profileName} auth login --method openkey --paste --manifest <manifest.json>; pass the code on stdin, newline-terminated), then request secrets with: ${CLI_NAME} --profile ${profileName} auth request --grant --manifest <manifest.json> --secrets-only`;
+  return `Have the owner approve a sign-in (${CLI_NAME} --profile ${profileName} auth login --method openkey --paste --manifest <manifest.json>; pass the code on stdin, newline-terminated). For secrets, use explicit named KV reads and each secret's own decrypt key, not the manifest's secrets shorthand. ${CLI_NAME} secrets --help shows how to ask the owner to add a missing name.`;
 }
 
 /** What a network grant lets the recipient do, printed once the grant is made; `expiry` is the signed end, when the node-sdk reports one. */
@@ -655,15 +624,14 @@ async function canonicalSecretGet(
   // request. Keep this guard for the legacy no-key path only.
   if (auth?.privateKey !== undefined) return first;
 
-  // An owner approves what the read still lacks: first the plan (the secret's own key, TC-3284), then at most one
-  // more, the network decrypt for a secret still in the older format or the key for a network-only session. A read
-  // that still lacks what was just approved is not asked for again.
+  // Only an authority_required result can ask for approval. A legacy envelope is an error, not a request
+  // to broaden the read. A read that still lacks what was just approved is not asked for again.
   let result = first;
   let approved: string | undefined;
   for (let approvals = 0; approvals < 2; approvals++) {
-    const approval = ownerSecretApproval(result, params.name);
-    if (approval === undefined) return result;
-    const asked = JSON.stringify(approval.missing);
+    if (result.status !== "authority_required") return result;
+    const { missing } = result;
+    const asked = JSON.stringify(missing);
     if (asked === approved) return result;
     approved = asked;
     if (result.context.posture !== "owner-openkey" && result.context.posture !== "local-owner-key") {
@@ -672,7 +640,7 @@ async function canonicalSecretGet(
 
     const profile = await ProfileManager.getProfile(params.ctx.profile);
     if (!canRequestOwnerPermissions(profile)) return result;
-    assertOwnerApprovalPossible(params.ctx.profile, profile, "get", params.name, approval.missing, params.scope);
+    assertOwnerApprovalPossible(params.ctx.profile, profile, "get", params.name, missing, params.scope, params.space);
     const node = params.node ?? ownerNode ?? await ensureSecretsNode(
       params.ctx,
       params.options,
@@ -680,14 +648,18 @@ async function canonicalSecretGet(
     );
     ownerNode ??= node;
 
+    if (approvals === 0 && profile.authMethod === "openkey" && !shouldOutputJson() && isSecretManagerSpace(params.space)) {
+      const owner = ownerOfSpace(params.space) ?? result.context.ownerDid ?? profile.ownerDid;
+      process.stderr.write(`If the secret is missing: ${secretRequestExample(params.name.trim(), canonicalizeSecretScope(params.scope), params.ctx.profile, owner)}\n`);
+    }
     await withSpinner("Requesting secret permissions...", () =>
       ensureDelegationAuthority({
         ctx: params.ctx,
         profile,
         node,
-        requested: approval.missing as PermissionEntry[],
+        requested: missing as unknown as PermissionEntry[],
         expiryOption: undefined,
-        reason: approval.reason,
+        reason: secretCommandReason("get", params.name),
         force: true,
         anchorSpace: params.space ?? SECRETS_SPACE,
         openKeyAcquisition: params.openKeyAcquisition,
@@ -698,27 +670,17 @@ async function canonicalSecretGet(
   return result;
 }
 
-/**
- * What an owner would approve so a read can go on: the operation's own authority request, or the one decrypt a
- * per-secret-key outcome names (TC-3284).
- */
-function ownerSecretApproval(
-  result: CanonicalSecretGetResult,
-  name: string,
-): { missing: readonly Readonly<Record<string, unknown>>[]; reason: string } | undefined {
-  if (result.status === "authority_required") {
-    return { missing: result.missing, reason: secretCommandReason("get", name) };
-  }
-  if (result.status !== "error") return undefined;
-  const { code, details } = result.error;
-  if (code !== "SECRET_LEGACY_ENVELOPE" || typeof details?.decrypt !== "string") {
-    return undefined;
-  }
-  return {
-    // The operation may name the network with a lowercase owner; ask in the EIP-55 spelling every other entry uses.
-    missing: [{ service: "tinycloud.encryption", path: canonicalNetworkUrn(details.decrypt), actions: [SECRET_DECRYPT_CAPABILITY] }],
-    reason: `Read the secret ${name}. It's stored in the older format, so reading it needs access to all your encrypted data. Running \`${CLI_NAME} secrets migrate\` gives it its own key, and then this wider access isn't needed.`,
-  };
+function legacySecretReadError(name: string, scope?: string, space?: string): CLIError {
+  const resolved = resolveSecretPath(name, scope ? { scope } : {});
+  const scopeFlag = formatSecretScopeFlag(resolved);
+  const spaceFlag = space === undefined ? "" : ` --space ${JSON.stringify(space)}`;
+  const dryRun = resolved.scope === undefined ? " --dry-run" : "";
+  const followup = dryRun ? " Remove `--dry-run` only if it selects the intended entry alone; otherwise stop." : "";
+  return new CLIError(
+    "SECRET_LEGACY_ENVELOPE",
+    `Secret "${resolved.name}" uses the older format. Ask the owner to run \`${CLI_NAME} secrets migrate ${resolved.name}${scopeFlag}${spaceFlag}${dryRun}\` in their own profile on their own machine.${followup}`,
+    ExitCode.PERMISSION_DENIED,
+  );
 }
 
 /** Return the canonical envelope produced by the Commander projection before rendering. */
@@ -749,6 +711,7 @@ function throwCanonicalSecretGetError(
   result: CanonicalSecretGetResult,
   name: string,
   scope?: string,
+  space?: string,
 ): never {
   switch (result.status) {
     case "authority_required":
@@ -760,32 +723,40 @@ function throwCanonicalSecretGetError(
           hint: scopedSecretGrantHint(result.context.profile, {
             name,
             ...(scope === undefined ? {} : { scope }),
+            ...(space === undefined ? {} : { space }),
+            ...(result.context.ownerDid === undefined ? {} : { ownerDid: result.context.ownerDid }),
             action: "get",
           }),
         },
       );
     case "setup_required": {
       // handleError re-validates the projected setup against the builder.
-      const { url, names, scope, owner, action } = result.setup;
+      if (space !== undefined && !isSecretManagerSpace(space)) {
+        throw new CLIError("NOT_FOUND", `Secret "${name}" not found.`, ExitCode.NOT_FOUND, {
+          hint: otherSpaceSecretHint(name, scope, space),
+        });
+      }
+      const { url, names, scope: setupScope, owner, action } = result.setup;
       const message = typeof result.setup.message === "string" ? result.setup.message : `Secret "${name}" is not set.`;
       throw new CLIError(
         "NOT_FOUND",
         message,
         ExitCode.NOT_FOUND,
         {
-          hint: `${String(url)}\n${message}`,
-          setup: { url, names, ...(scope === undefined ? {} : { scope }), owner, action },
+          hint: `Send the owner this add link: ${url}\nTo make the link: ${secretRequestExample(name, typeof setupScope === "string" ? setupScope : undefined, result.context.profile, owner)}`,
+          setup: { url, names, ...(setupScope === undefined ? {} : { scope: setupScope }), owner, action },
         },
       );
     }
     case "error":
+      if (result.error.code === "SECRET_LEGACY_ENVELOPE") throw legacySecretReadError(name, scope, space);
       if (result.error.code === "SESSION_NOT_FOUND" ||
         (result.error.code === "PROFILE_POSTURE_NOT_ALLOWED" && result.context.posture === "unauthenticated")) {
         throw new CLIError(
           "AUTH_REQUIRED",
           "Not signed in to TinyCloud.",
           ExitCode.AUTH_REQUIRED,
-          { hint: `Sign in with: ${CLI_NAME} --profile ${result.context.profile} auth login` },
+          { hint: scopedSecretSessionHint(result.context.profile) },
         );
       }
       if (result.error.code === "NODE_NOT_RESPONDING" || result.error.code === "DECRYPTION_DEPENDENCY_UNAVAILABLE") {
@@ -797,7 +768,9 @@ function throwCanonicalSecretGetError(
       if (result.error.code === "KV_NOT_FOUND") {
         // A local identity, or a secret no link can express: the operation's
         // message is the value-free put/not-requestable hint.
-        throw new CLIError("NOT_FOUND", `Secret "${name}" not found.`, ExitCode.NOT_FOUND, { hint: result.error.message });
+        throw new CLIError("NOT_FOUND", `Secret "${name}" not found.`, ExitCode.NOT_FOUND, {
+          hint: space !== undefined && !isSecretManagerSpace(space) ? otherSpaceSecretHint(name, scope, space) : result.error.message,
+        });
       }
       if (result.error.code === "PERMISSION_HINT_INVALID") {
         throw new CLIError(result.error.code, result.error.message, ExitCode.PERMISSION_DENIED);
@@ -1152,6 +1125,7 @@ async function readDelegatedSecretValue(params: {
   scope?: string;
   /** D4: computed before the node exists, from the profile and the explicit key. */
   local: boolean;
+  profile: string;
 }): Promise<string> {
   if (!delegationCoversPath(params.permissions, params.secretPath, params.space ?? SECRETS_SPACE)) {
     throw new CLIError(
@@ -1181,6 +1155,11 @@ async function readDelegatedSecretValue(params: {
       envelopeResult.error.code === "KEY_NOT_FOUND" ||
       envelopeResult.error.code === "KV_NOT_FOUND"
     ) {
+      if (params.space !== undefined && !isSecretManagerSpace(params.space)) {
+        throw new CLIError("NOT_FOUND", `Secret "${params.name}" not found`, ExitCode.NOT_FOUND, {
+          hint: otherSpaceSecretHint(params.name, params.scope, params.space),
+        });
+      }
       const recovery = missingSecretRecovery({
         owner: ownerOfSpace(params.space?.startsWith("tinycloud:") ? params.space : params.delegation.spaceId),
         local: params.local,
@@ -1192,7 +1171,7 @@ async function readDelegatedSecretValue(params: {
         `Secret "${params.name}" not found`,
         ExitCode.NOT_FOUND,
         recovery.kind === "add_secret"
-          ? { hint: `Ask the owner to add it: ${recovery.setup.url}`, setup: recovery.setup }
+          ? { hint: `Send the owner this add link: ${recovery.setup.url}\nTo make the link: ${secretRequestExample(params.name, params.scope, params.profile, recovery.setup.owner)}`, setup: recovery.setup }
           : { hint: recovery.hint },
       );
     }
@@ -1474,6 +1453,24 @@ function formatSecretScopeFlag(options: SecretScopeOptions | undefined): string 
   return options?.scope ? ` --scope ${JSON.stringify(options.scope)}` : "";
 }
 
+function isSecretManagerSpace(space?: string): boolean {
+  return space === undefined || space === SECRETS_SPACE || nodeSdk.parseSpaceUri(space)?.name === SECRETS_SPACE;
+}
+
+function otherSpaceSecretHint(name: string, scope: string | undefined, space: string): string {
+  const scopeHint = scope === undefined ? "" : ` with scope ${JSON.stringify(scope)}`;
+  return `Secret Manager's add link only targets the owner's default secrets space. Ask the owner to store ${name} in ${space}${scopeHint}.`;
+}
+
+function secretRequestExample(name: string, scope?: string, profile?: string, ownerDid?: string): string {
+  const profileFlag = profile && profile !== "default" ? ` --profile '${profile.replaceAll("'", "'\\''")}'` : "";
+  const owner = ownerDid?.split("#")[0];
+  const ownerFlag = owner && /^did:pkh:eip155:[1-9]\d*:0x[0-9a-fA-F]{40}$/.test(owner)
+    ? ` --owner '${owner}'`
+    : ` --owner "$OWNER"\nSet OWNER to the owner's did:pkh:…`;
+  return `${CLI_NAME}${profileFlag} secrets request ${name}${formatSecretScopeFlag({ scope })}${ownerFlag}`;
+}
+
 function outputSecretDoctor(result: SecretDoctorResult): void {
   if (shouldOutputJson()) {
     outputJson(result);
@@ -1561,6 +1558,7 @@ async function readSecret(params: {
         name,
         ...(target.scope === undefined ? {} : { scope: target.scope }),
         local,
+        profile: ctx.profile,
       }),
     );
     return { value };
@@ -1588,7 +1586,7 @@ async function readSecret(params: {
 
   if (result.status !== "ok") {
     try {
-      throwCanonicalSecretGetError(result, name, target.scopeOptions?.scope);
+      throwCanonicalSecretGetError(result, name, target.scope, spaceUri);
     } catch (error) {
       throw withOperationWarnings(error, result.warnings);
     }
@@ -1842,25 +1840,34 @@ export async function runSecretsDoctor(
               detail: `${resolved.permissionPaths.vault} readable`,
             });
           } else {
-            const notFound = result.error.code === "NOT_FOUND" || result.error.code === "KEY_NOT_FOUND";
-            const local = notFound &&
-              effectiveLocal(await ProfileManager.getProfile(ctx.profile).catch(() => null), options);
+            const notFound = result.error.code === "NOT_FOUND" || result.error.code === "KEY_NOT_FOUND" || result.error.code === "KV_NOT_FOUND";
+            const profile = notFound ? await ProfileManager.getProfile(ctx.profile).catch(() => null) : null;
+            const local = notFound && effectiveLocal(profile, options);
             secret = {
               name: resolved.name,
               path: resolved.permissionPaths.vault,
               ...(resolved.scope ? { scope: resolved.scope } : {}),
-              exists: !notFound,
+              exists: notFound ? false : null,
               readable: false,
             };
             checks.push({
               name: "Secret access",
               ok: false,
-              detail: notFound ? `${resolved.permissionPaths.vault} not found` : result.error.message,
+              detail: notFound ? `${resolved.permissionPaths.vault} not found` : `${result.error.message} (existence unknown)`,
               hint: notFound
-                ? local
-                  ? `${CLI_NAME} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin`
-                  : `${CLI_NAME} secrets request ${resolved.name}${formatSecretScopeFlag(scopeOptions)}`
-                : `Ask the owner profile to grant ${secretCapabilityAction("get")} and ${SECRET_DECRYPT_CAPABILITY}.`,
+                ? spaceUri !== undefined && !isSecretManagerSpace(spaceUri)
+                  ? otherSpaceSecretHint(resolved.name, resolved.scope, spaceUri)
+                  : local
+                    ? `${CLI_NAME} secrets put ${resolved.name}${formatSecretScopeFlag(scopeOptions)} --stdin`
+                    : secretRequestExample(resolved.name, resolved.scope, ctx.profile, ownerOfSpace(spaceUri) ?? profile?.ownerDid)
+                : shouldRequestSecretPermissions(result.error)
+                  ? scopedSecretGrantHint(ctx.profile, {
+                      name: resolved.name,
+                      ...(resolved.scope === undefined ? {} : { scope: resolved.scope }),
+                      ...(spaceUri === undefined ? {} : { space: spaceUri }),
+                      networkId: secretEncryptionNetworkId(node, spaceUri),
+                    })
+                  : undefined,
             });
           }
         } else {
@@ -2370,6 +2377,7 @@ export async function runSecretsWaitCommand(
             consentHint: scopedSecretGrantHint(ctx.profile, {
               ...(validNames.length === 1 ? { name: validNames[0] } : {}),
               ...(scope === undefined ? {} : { scope }),
+              ...(owner === undefined ? {} : { ownerDid: owner }),
               action: "get",
             }),
           },

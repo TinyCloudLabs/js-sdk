@@ -683,13 +683,12 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
         const ctx = await ProfileManager.resolveContext(globalOpts, { storedSession: "unused" });
         await recoverPendingLogout(ctx.profile);
         const owner = options.owner === undefined ? undefined : canonicalOwnerDid(options.owner);
-        // A manifest's `secrets` block is requested on its own (`auth request --grant --manifest <m> --secrets-only`), so one
-        // secret never makes the whole sign-in short and unrenewed (TC-4600).
+        // Leave the `secrets` block out so a short secret grant never shortens the whole sign-in (TC-4600).
         const permissions = options.manifest
           ? await loadManifestPermissions(options.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options.device === true, secrets: "exclude" })
           : undefined;
         if (options.manifest && await manifestDeclaresSecrets(options.manifest)) {
-          process.stderr.write(`This manifest's secrets are not part of the sign-in. Request them separately (1h by default, --renew up to 30d): ${CLI_NAME} auth request --grant --manifest ${options.manifest} --secrets-only\n`);
+          process.stderr.write("Sign-in skips the secrets field. For agent access, request explicit vault reads and decrypt on each secret's own key. The CLI app_id secrets shorthand adds network-wide decrypt.\n");
         }
         if (options.manifest) {
           const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);

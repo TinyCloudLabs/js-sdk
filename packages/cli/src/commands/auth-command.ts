@@ -21,14 +21,14 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--paste", "Print a non-expiring approval link and read back the delegation code from stdin (five-minute single-use code or full delegation). Add --renew to use a signed approval link (24h for a named owner, 1h otherwise) with an 8-character code and renewal; a run with no code ends pending (exit 8) and a re-run picks up the approval")
     .option("--no-popup", "Print the OpenKey URL without opening a browser")
     .option("--method <method>", "Authentication method: local or openkey")
-    .option("--manifest <fileOrBase64>", `Request only this manifest's permissions (one space, plus raw encryption network entries); its \`secrets\` are left out and requested with \`${CLI_NAME} auth request --grant --manifest <m> --secrets-only\`; ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
+    .option("--manifest <fileOrBase64>", `Request this manifest's permissions (one space, plus raw encryption entries). Sign-in skips the \`secrets\` field. For agent reads, request explicit vault reads and decrypt on each secret's own key, not the app_id shorthand (network-wide decrypt). ${SHARE_PUBLISHING_MANIFEST_REF} covers \`${CLI_NAME} share publish\``)
     .option("--expiry <duration>", `OpenKey session lifetime, e.g. 1h or 7d (with --manifest: default 7d, renewed by the default lease; 1h when the manifest asks for encryption permissions other than ${SHARE_PUBLISHING_MANIFEST_REF}'s; device login: at most 30d, default 30d)`);
   addRenewOptions(login, {
     renew: "Ask the owner to let this sign-in renew itself for up to this long after approval (default 90d, or 30d beside secrets, encryption or other sensitive permissions; at most 365d, or 30d beside sensitive permissions). Must be longer than --expiry. On non-paste sign-in, 90d is the default for non-sensitive permissions; with --paste, --renew opts into renewal with a signed approval link and an 8-character code",
     noRenew: "Ask for a sign-in that ends at its --expiry, with no renewal (cannot be combined with --renew)",
   });
   login
-    .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused. With --manifest, also names the secrets owner for a manifest's `secrets` on a profile with no recorded owner")
+    .option("--owner <did>", "Sign in as this owner (did:pkh:eip155:CHAIN:ADDRESS): OpenKey preselects that key, e.g. one that is not the account's primary key, and an approval by any other identity is refused")
     .option("--replace-session", "Scoped or device login: replace this profile's live session even though the new scope would narrow, change or shorten it (prefer a new profile)")
     .option("--force", "Replica-enabled OpenKey login: replace the stored session key even when recorded shares could not be checked or hold unexpired shares that need the current key")
     .option("--keys <folder>", "Also let this sign-in create and use encryption keys in this folder (for example `qa`). The node must support named keys. With OpenKey, the first time on a profile also needs `--owner`.")
@@ -97,7 +97,7 @@ export function registerAuthCommand(program: Command, options?: { openKeyAcquisi
     .option("--paste", "With --grant on an OpenKey profile: print a non-expiring approval link and read back the delegation code from stdin (five-minute single-use code or full delegation). Add --renew to use a signed approval link (24h for a named owner, 1h otherwise) with an 8-character code and renewal; a run with no code ends pending (exit 8) and a re-run picks up the approval")
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
     .option("--fresh", "With --grant on an OpenKey owner profile: ask the owner for a new approval even if the current grants already cover the request. The old grant is kept (not removed, not revoked); the output lists the new CIDs and, from local storage, the stored grants that already covered the request. Revoke is by CID: revoke each to end access")
-    .option("--secrets-only", "With --manifest: request only the manifest's secrets (its vault reads and their decrypt), which `auth login --manifest` leaves out. Lasts 1h unless --expiry names longer, at most 7d");
+    .option("--secrets-only", "With --manifest, request only its secrets. With an app_id manifest this includes network-wide decrypt. Do not use it for named agent reads. Lasts 1h by default, at most 7d");
   addRenewOptions(request, {
     renew: "With --grant through an OpenKey approval link: ask the owner to let this grant renew itself for up to this long after approval (default 90d, or 30d beside encryption or secrets; at most 365d, or 30d beside encryption or secrets). Must be longer than --expiry. Off by default",
   });

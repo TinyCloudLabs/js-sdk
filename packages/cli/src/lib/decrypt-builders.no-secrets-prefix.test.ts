@@ -103,7 +103,7 @@ const DECRYPT_BUILDERS: Record<string, string> = {
   "cli/src/auth/renewal-lease.ts": "predicate only (isShareDecryptOnly): checks existing permission entries for Share share/ decrypt vs secrets",
   "cli/src/auth/scoped-login.ts": "checks signed grants: network, share/, one share key or one exact secret key (rawEncryptionOwnerMatches)",
   "cli/src/commands/replica.ts": "warning text only",
-  "cli/src/commands/secrets.ts": "secretPermissionEntries (exact key, network root for an older-format secret or a non-default network), ownerSecretApproval (details.decrypt: exact key or network root), secretMigratePermissions (network root), secretMigrateKeyPermissions (exact keys), `secrets network grant` (network root)",
+  "cli/src/commands/secrets.ts": "secretPermissionEntries (exact key, network root for a non-default network), secretMigratePermissions (network root), secretMigrateKeyPermissions (exact keys), `secrets network grant` (network root)",
   "cli/src/lib/permissions.ts": "secretPermissionsFromAppManifest (exact keys + network root), appManifestEntry and resolvePermissionSpaces (refuse secrets/ prefixes), share/ prefix (Share, not secrets), device default network root",
   "cli/src/lib/raw-encryption.ts": "matchers for the share/ prefix, the device default network root and one exact secret key (decrypt, key.create)",
   "cli/src/output/errors.ts": "static allowlist copy of grantable capability names for error-hint parsing (parity tested in errors.test.ts)",
