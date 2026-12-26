@@ -1,0 +1,14 @@
+{
+  "name": "tinycloud-local-preview",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@esbuild/linux-x64": "0.25.12",
+    "@openkey/sdk": "0.12.2",
+    "@tinycloud/node-sdk": "3.37.1",
+    "@tinycloud/sdk-core": "3.37.1",
+    "@tinycloud/web-sdk": "3.38.0",
+    "playwright-core": "1.57.0",
+    "viem": "2.58.15"
+  }
+}

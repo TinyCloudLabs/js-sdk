@@ -31,6 +31,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  local-preview:
+    name: Sign in and save in local Notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tools/local-preview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: /bin/sh prepare.sh
+      - run: node preview.mjs
+      - name: Refuse screenshot paths inside the publish folder
+        run: |
+          ln -s "$PWD/.runtime/current/published" "$RUNNER_TEMP/tc-preview-publish"
+          if output=$(node preview.mjs --screenshots "$RUNNER_TEMP/tc-preview-publish/captures" 2>&1); then exit 1; fi
+          grep -Fx 'Screenshot path leads into the publish folder' <<< "$output"
+
   workspace:
     name: Build and lint the whole workspace
     runs-on: ubuntu-latest
