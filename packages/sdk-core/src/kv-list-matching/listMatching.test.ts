@@ -272,6 +272,9 @@ describe("listMatching (partial-segment listing, client-side)", () => {
     expect(keysOf(await listMatching(notes, "qa/b", { removePrefix: true }))).toEqual(["b/x", "b00", "b01"]);
     // Only ever `notes/qa/`: never the view's siblings.
     expect([...new Set(listedPrefixes)]).toEqual(["notes/qa/"]);
+    // A subfolder with the folder's own name is not mistaken for the folder.
+    const repeated = serviceOver(nodeListing(["notes/qa/qa/x", "notes/qa/y"])).withPrefix("notes");
+    expect(keysOf(await listMatching(repeated, "qa/"))).toEqual(["qa/qa/x", "qa/y"]);
     // A root-level partial lists the view's own root.
     expect(keysOf(await listMatching(notes, "qa"))).toEqual(["qa/b/x", "qa/b00", "qa/b01", "qa/c00"]);
   });

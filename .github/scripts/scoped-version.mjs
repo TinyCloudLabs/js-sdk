@@ -167,6 +167,11 @@ export function pendingCount(root, scope) {
   return changesetFiles(root).filter(({ path }) => splitChangeset(readFileSync(path, "utf8"), scope.packages).inScope).length;
 }
 
+// Packages that inline another package's build and pin it only in devDependencies, so `changeset version` does not
+// release them with it: replica carries web-sdk-wasm's WASM, and must release whenever that changes, or web-sdk and
+// replica have different WASM on npm (TC-4776). web-sdk has both as runtime dependencies and follows on its own.
+const INLINES = [["@tinycloud/replica", "@tinycloud/web-sdk-wasm"]];
+
 // ---- checks ------------------------------------------------------------------------------------------------------
 
 export function checkScope(root, scope) {
@@ -182,6 +187,7 @@ export function checkScope(root, scope) {
       problems.push(`${name} is at ${manifest.version} but the scope file's baseline is ${scope.baselines[name]}; re-baseline both together`);
     }
   }
+  const bumped = new Set();
   for (const { name, path } of changesetFiles(root)) {
     let parsed;
     try {
@@ -191,6 +197,12 @@ export function checkScope(root, scope) {
       problems.push(`.changeset/${name}: ${error.message}`);
     }
     for (const [pkg] of parsed?.bumps ?? []) if (!byName.has(pkg)) problems.push(`.changeset/${name} names ${pkg}, which is not a workspace package`);
+    for (const [pkg] of parsed?.bumps ?? []) bumped.add(pkg);
+  }
+  for (const [pkg, inlined] of INLINES) {
+    if (scope.packages.includes(inlined) && bumped.has(inlined) && !bumped.has(pkg)) {
+      problems.push(`a changeset bumps ${inlined}, which ${pkg} inlines, but none bumps ${pkg}: add a changeset with "${pkg}": patch`);
+    }
   }
   return problems;
 }
