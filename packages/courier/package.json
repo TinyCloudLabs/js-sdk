@@ -26,6 +26,10 @@
       "types": "./dist/mls/index.d.ts",
       "import": "./dist/mls/index.js"
     },
+    "./stdin": {
+      "types": "./dist/stdin.d.ts",
+      "import": "./dist/stdin.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
