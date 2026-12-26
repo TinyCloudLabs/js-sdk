@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { existsSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readStdin } from '../../stdin.js';
 import { emailProofRequirement, verifyStoredEmailProof } from '@tinycloud/node-sdk/credentials';
 import { credentialRequirementDigest } from '@tinycloud/sdk-core';
 import type { Post, Snapshot } from '../contract.js';
@@ -1013,7 +1014,7 @@ function defaultDeps(): Partial<AgentDeps> {
     env: process.env,
     stdout: (line) => { process.stdout.write(line.endsWith('\n') ? line : `${line}\n`); },
     stderr: (line) => { console.error(line); },
-    readStdin: async () => { const chunks: Buffer[] = []; for await (const c of process.stdin) chunks.push(c as Buffer); return Buffer.concat(chunks).toString('utf8'); },
+    readStdin: async () => (await readStdin()).toString('utf8'),
     fetch: globalThis.fetch,
     nodeFactory: defaultNodeFactory,
     now: () => Date.now(),

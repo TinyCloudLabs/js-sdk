@@ -6,6 +6,7 @@ import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import { spawn } from "node:child_process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { readStdin } from "@tinycloud/courier/stdin";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { IncomingMessage } from "node:http";
@@ -1738,7 +1739,7 @@ export async function readAuthArtifactSource(
   options: { stdin: boolean },
 ): Promise<string> {
   if (options.stdin || source === "-" || (!source && !isInteractive())) {
-    return readStdin();
+    return (await readStdin()).toString("utf8");
   }
 
   if (!source) {
@@ -1754,14 +1755,6 @@ export async function readAuthArtifactSource(
   }
 
   return readFile(source, "utf8");
-}
-
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 function readUrl(source: string): Promise<string> {
