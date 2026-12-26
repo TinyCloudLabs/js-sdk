@@ -138,6 +138,7 @@ const recorded = {
     }>;
   }>,
   sessionRefreshes: [] as Array<{ profile: string; host: string }>,
+  signInReasons: [] as Array<string | undefined>,
   approvalReasons: [] as Array<string | undefined>,
   delegatedKvGets: [] as Array<{ path: string; options: { raw: boolean; prefix: string } }>,
   decryptEnvelopeCalls: [] as Array<{ envelope: unknown; options: { proofs: string[] } }>,
@@ -189,6 +190,7 @@ function resetRecorded(): void {
   recorded.permissionRequests.length = 0;
   recorded.approvalReasons.length = 0;
   recorded.sessionRefreshes.length = 0;
+  recorded.signInReasons.length = 0;
   recorded.delegatedKvGets.length = 0;
   recorded.decryptEnvelopeCalls.length = 0;
   recorded.networkReadCalls.length = 0;
@@ -448,11 +450,12 @@ mock.module("../config/profiles.js", () => ({
   ProfileManager: {
     // Login state is normally in memory here; expiry coverage reads the real persisted session.
     withLock: async <T>(_name: string, action: () => Promise<T>) => action(),
-    resolveContext: async (globalOpts: unknown) => {
+    resolveContext: async (globalOpts: { quiet?: boolean }) => {
       recorded.resolveContexts.push(globalOpts);
       return {
         profile: currentProfile.name,
         host: "https://tinycloud.test",
+        ...(globalOpts.quiet ? { quiet: true } : {}),
       };
     },
     getProfile: async () => currentProfile,
@@ -535,8 +538,9 @@ mock.module("@tinycloud/operations", () => ({
 
 mock.module("./auth.js", () => ({
   runAuthRequest: async () => { throw new Error("Unexpected auth request in secrets unit test"); },
-  refreshOpenKeySession: async (profile: string, host: string) => {
+  refreshOpenKeySession: async (profile: string, host: string, options?: { reason?: string }) => {
     recorded.sessionRefreshes.push({ profile, host });
+    recorded.signInReasons.push(options?.reason);
     currentSession = { expiresAt: "2099-01-01T00:00:00.000Z", siwe: "siwe-message", signature: "0xsignature" };
   },
   ensureDelegationAuthority: async (params: {
@@ -617,6 +621,7 @@ const { registerSecretsCommand } = await import("./secrets.js");
 async function runSecretsCommand(args: string[]): Promise<void> {
   const program = new Command();
   program.option("--json", "Force JSON output");
+  program.option("-q, --quiet", "Suppress non-essential output");
   registerSecretsCommand(program);
   outputJsonRequested = args.includes("--json");
   await program.parseAsync(["node", "tc", ...args], { from: "node" });
@@ -1276,7 +1281,7 @@ describe("CLI secrets commands", () => {
     ]);
   });
 
-  test("refreshes an expired owner OpenKey session before listing secrets", async () => {
+  test("explains the general sign-in when refreshing before listing secrets", async () => {
     currentSession = {
       siwe: [
         "tinycloud.test wants you to sign in",
@@ -1289,6 +1294,7 @@ describe("CLI secrets commands", () => {
     expect(recorded.sessionRefreshes).toEqual([
       { profile: "default", host: "https://tinycloud.test" },
     ]);
+    expect(recorded.signInReasons).toEqual(["Sign in so your agent can use your TinyCloud."]);
     expect(recorded.ensureAuthenticated).toHaveLength(1);
     expect(recorded.listCalls).toEqual([undefined]);
     expect(recorded.outputs).toEqual([
@@ -1298,6 +1304,34 @@ describe("CLI secrets commands", () => {
       "Refreshing TinyCloud session...",
       "Listing secrets...",
     ]);
+  });
+
+  const defaultSpace = SECRETS_OWNER_SPACE.replace(/:secrets$/, ":default");
+  test.each(["default", defaultSpace])("does not exclude secrets on a sign-in for --space %s", async (space) => {
+    currentProfile = { ...currentProfile, ownerDid: SECRETS_OWNER };
+    currentSession = { expirationTime: 1 };
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await runSecretsCommand(["secrets", "put", "DEMO_TOKEN", "test-value", "--space", space]);
+      expect(write.mock.calls).toEqual([["Sign in so your agent can use your TinyCloud.\n"]]);
+    } finally {
+      write.mockRestore();
+    }
+    expect(recorded.signInReasons).toEqual(["Sign in so your agent can use your TinyCloud."]);
+    expect(recorded.secretsForSpaceCalls).toEqual([defaultSpace]);
+    expect(recorded.outputs).toEqual([{ name: "DEMO_TOKEN", written: true }]);
+  });
+
+  test("quiet secrets sign-in still sends a reason without printing the explanatory line", async () => {
+    currentSession = { expirationTime: 1 };
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await runSecretsCommand(["--quiet", "secrets", "list"]);
+      expect(write.mock.calls).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+    expect(recorded.signInReasons).toEqual(["Sign in so your agent can use your TinyCloud."]);
   });
 
   test("refreshes an expired owner OpenKey session with numeric seconds expiry", async () => {
