@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.32.4
+
+### Patch Changes
+
+- 80dee4c: The CLI sharing guides show how to publish bearer links and exact-email shares, and explain the refusal for DID and domain recipients.
+
+  Details: TC-2567
+
 ## 1.32.3
 
 ### Patch Changes
