@@ -4,6 +4,7 @@ import { isLocalOwnerProfile } from "@tinycloud/operations/profile";
 import { sessionExpiresAt, sessionStateIsUsable, storedSessionState, type StoredSessionState } from "./session-state.js";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { CLIError } from "../output/errors.js";
+import { safeClipped } from "../output/safe-text.js";
 import { CLI_DEFAULT_SESSION_EXPIRY_DAYS, CLI_DEFAULT_SESSION_EXPIRY_MS, ExitCode } from "../config/constants.js";
 import type { ProfileConfig } from "../config/types.js";
 import { parseDuration } from "../lib/duration.js";
@@ -359,6 +360,19 @@ export function validateLoginPermissions(permissions: PermissionEntry[]): void {
     p.actions.some((action) => !action.startsWith(`${p.service}/`)),
   )) {
     throw new CLIError("INVALID_LOGIN_SCOPE", "Sign-in needs permissions in at least one named TinyCloud space (encryption network entries can be included too).", ExitCode.USAGE_ERROR);
+  }
+  for (const entry of permissions) {
+    // OpenKey's approval scope is narrower than the node's network administration API.
+    // Named keys have their own rules; don't apply the network/Share action list to them.
+    if (!isRawEncryptionPermission(entry) || !/^[^/]+(?:\/share\/[^/]*)?$/.test(entry.path)) continue;
+    const unsupported = entry.actions.find((action) => action !== "tinycloud.encryption/decrypt");
+    if (unsupported !== undefined) {
+      throw new CLIError(
+        "INVALID_LOGIN_SCOPE",
+        `Remove "${safeClipped(unsupported)}" from the encryption actions. Add tinycloud.encryption/decrypt only if you need to read encrypted data.`,
+        ExitCode.USAGE_ERROR,
+      );
+    }
   }
 }
 
