@@ -1138,9 +1138,12 @@ function resolveNotBeforeSecs(notBefore: Date, expiration: Date, nowMs: number):
  * `PortableDelegation` object that `delegateTo` returns as
  * `result.delegation`, so callers can durably record the grant before it
  * goes live. If the hook rejects, the delegation is not activated and
- * `delegateTo` rejects with the same error. It runs once per call. It cannot
- * be combined with `forceWalletSign`, whose wallet path activates as part of
- * signing.
+ * `delegateTo` rejects with the same error. It runs once in a single
+ * `TinyCloudNode.delegateTo`. `TinyCloudWeb.delegateTo` runs the whole
+ * delegation again after registering a missing space through OpenKey, and then
+ * `onPrepared` runs for each of the two delegations; the returned one is the
+ * last. It cannot be combined with `forceWalletSign`, whose wallet path
+ * activates as part of signing.
  */
 export interface DelegateToOptions {
   /**
@@ -1159,14 +1162,17 @@ export interface DelegateToOptions {
    *
    * Default, on a node whose `/info` lists `delegation-inherited-start-v1`: 60 seconds before now, but never before the
    * signed start of the grant it is delegated from. The delegation's signed period is its expiry minus this start, so by
-   * default it is up to 60 seconds longer than the requested `expiry`; the start does not change the expiry. If the node is
-   * later taken back to a version without the feature (below 1.26.61), it refuses a wallet recipient who opens such a
-   * delegation; delegate again to give access.
+   * default it is up to 60 seconds longer than the requested `expiry`; the start does not change the expiry. If a node is
+   * taken back below 1.26.61, it refuses wallet recipients who open delegations made with a default start, and recipients
+   * who pass such a delegation on without a start. Sign in again, then delegate again.
    *
    * By default the delegation stays without a start: on a node that does not list the feature or whose `/info` cannot be
    * read (with several nodes: when that is so for any of them); when the node refuses the default start as not yet valid
    * (this clock runs ahead of the node's), in which case the delegation is signed once more without one; with `onPrepared`;
    * and on the `forceWalletSign` path.
+   *
+   * When the delegation is signed once more, revoking the returned one does not cover the one the node refused. That one
+   * ends at the same expiry, with the session or grant it was signed under, or when it is revoked by its own CID.
    *
    * The node renews a session-key delegation only if it carries a start. A wallet-signed one (`forceWalletSign`) carries
    * `Issued At` instead, which the node accepts for a renewal lease.
