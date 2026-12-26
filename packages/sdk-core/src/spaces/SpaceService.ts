@@ -32,6 +32,7 @@ import type {
 } from "../delegations/types";
 import type { ICapabilityKeyRegistry } from "../authorization/CapabilityKeyRegistry";
 import type { ISharingService } from "../delegations/SharingService";
+import { spaceIdsEqual } from "../delegations/portable";
 import {
   Space,
   type ISpace,
@@ -88,6 +89,8 @@ export const SpaceErrorCodes = {
   NETWORK_ERROR: "NETWORK_ERROR",
   /** Not initialized */
   NOT_INITIALIZED: "NOT_INITIALIZED",
+  /** Sharing is restricted to the active session's space */
+  SHARING_SPACE_MISMATCH: "SHARING_SPACE_MISMATCH",
 } as const;
 
 export type SpaceErrorCode = (typeof SpaceErrorCodes)[keyof typeof SpaceErrorCodes];
@@ -1209,20 +1212,18 @@ export class SpaceService implements ISpaceService {
       ): Promise<Result<ShareLink, ServiceError>> {
         // Use v2 SharingService when available (client-side sharing links)
         if (self.sharingService) {
-          // Note: SharingService uses session.spaceId for the space.
-          // For space-scoped sharing on delegated spaces, ensure the session
-          // is configured for the correct space before calling generate().
-          const result = await self.sharingService.generate(params);
-          if (!result.ok) {
+          const sessionSpaceId = self.session.spaceId;
+          if (!spaceIdsEqual(spaceId, sessionSpaceId) &&
+              !(parseSpaceUri(spaceId)?.owner === "" && spaceId === parseSpaceUri(sessionSpaceId)?.name)) {
             return err(
               serviceError(
-                SpaceErrorCodes.NETWORK_ERROR,
-                result.error.message || "Failed to generate share link",
+                SpaceErrorCodes.SHARING_SPACE_MISMATCH,
+                "Sharing links can only be generated for the active session's space.",
                 SERVICE_NAME
               )
             );
           }
-          return ok(result.data);
+          return self.sharingService.generate(params);
         }
 
         // Fallback: return error since server endpoint doesn't exist

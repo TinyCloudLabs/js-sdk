@@ -801,7 +801,8 @@ function createHostedSurface(
             ...auth.extra,
             mcpReadOnly: readOnly,
             ...(toolsets === undefined ? {} : { mcpToolsets: toolsets }),
-            mcpIncludeConnect: connectAllowedByFilter && (!connected || callingConnect),
+            // The assistants' addresses always list it: a directory drops a reviewed tool that goes missing.
+            mcpIncludeConnect: connectAllowedByFilter && (surface === "public" || !connected || callingConnect),
           },
         };
         response = await withTenantLease(
