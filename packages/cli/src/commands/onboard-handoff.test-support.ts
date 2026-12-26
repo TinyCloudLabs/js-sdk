@@ -55,6 +55,8 @@ async function verifyHandoffRoundTrip({ host, registryOrigin, ownerSigner, done,
     catch { throw new Error("handoff proof verification failed"); }
   })();
   console.log(`signed handoff nbf: ${proof.notBefore ?? "absent"}`);
+  // tinycloud.one reads a start only if the signed period is at most 24 hours.
+  expect(proof.notBefore === undefined || proof.expiresAt - proof.notBefore <= 86_400, "tinycloud.one accepts the signed period").toBe(true);
   const seed = packed.subarray(0, 32);
   const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
   const jwk = key.export({ format: "jwk" });

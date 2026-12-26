@@ -106,6 +106,8 @@ async function createHandoff(node: TinyCloudNode, permissions: PermissionEntry[]
   if (expiry <= 0) return { message: NO_HANDOFF };
   const result = await node.delegateTo(audience, [{ service: "tinycloud.kv", space, path: key, actions: [KV_GET] }], {
     expiry,
+    // tinycloud.one refuses a link whose signed period is over 24 hours; the SDK's default start would add 60 seconds.
+    notBefore: null,
     requireActivation: true,
     disableSubDelegation: true,
     onPrepared: async (prepared) => {

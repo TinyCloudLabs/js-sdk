@@ -420,6 +420,14 @@ describe("delegateTo default start", () => {
     for (const [config] of prepareSession.mock.calls) expect(config).not.toHaveProperty("notBefore");
   });
 
+  test("null signs no start and leaves the expiry as requested", async () => {
+    await atWholeSecond(0, async (base) => {
+      const node = makeNode(farFuture(), sessionRecap);
+      await withActivation(() => node.delegateTo(BACKEND, [sessionPermission], { expiry: "24h", notBefore: null }));
+      expect(signerCalls(node).map((call) => [call[5], call[4]])).toEqual([[undefined, base / 1000 + 86_400]]);
+    });
+  });
+
   test("createDelegation carries it when the session key signs", async () => {
     await atWholeSecond(0, async (base) => {
       const node = makeNode(farFuture(), sessionRecap);
