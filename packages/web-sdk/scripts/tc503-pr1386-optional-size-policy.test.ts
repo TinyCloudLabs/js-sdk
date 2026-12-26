@@ -9,6 +9,8 @@ import { rootCeilingFor, validateLedger, type Ledger } from "./replica-size-poli
 
 const ledger = structuredClone(rootLedger) as unknown as Ledger;
 const optional = structuredClone(optionalLedger) as OptionalLedger;
+// Exercise the historical admission, independent of later ledger entries.
+optional.entries = optional.entries.slice(0, optional.entries.findIndex((entry) => entry.pr === "#1386") + 1);
 const record = optional.tc503Pr1386!;
 const head = "0f1012c33c78c8cc9f676aefbd4cffffc2016c1b";
 const jobs = [
