@@ -3,6 +3,7 @@ import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { registerSecretsCommand } from "./secrets-command.js";
 export { registerSecretsCommand };
 import { readFile } from "node:fs/promises";
+import { readStdin } from "@tinycloud/courier/stdin";
 import { join } from "node:path";
 import { constants as osConstants, homedir, hostname, userInfo } from "node:os";
 import {
@@ -124,17 +125,6 @@ interface SecretDoctorResult {
     readable: boolean;
   };
   checks: SecretDoctorCheck[];
-}
-
-/**
- * Read all data from stdin.
- */
-async function readStdin(): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 /** Monica S2j (TC-3284): `secrets network grant` from an OpenKey profile, which has no wallet key to sign with. */
