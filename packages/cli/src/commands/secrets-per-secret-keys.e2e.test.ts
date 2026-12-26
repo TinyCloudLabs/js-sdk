@@ -28,9 +28,10 @@ process.env.HOME = home;
 process.env.TC_HOME = home;
 delete process.env.TC_HOST;
 // Profile state paths resolve at module load, after TC_HOME points at the test home.
-const { profileConfigPath, profilePath, readAdditionalDelegations, sessionPath, writeJsonAtomic } =
+const { profileConfigPath, profilePath, readAdditionalDelegations, readProfileStore, sessionPath, writeJsonAtomic } =
   await import("@tinycloud/operations/state");
 const { registerSecretsCommand } = await import("./secrets.js");
+const { createSDKInstance } = await import("../lib/sdk.js");
 
 /** Every file under `dir` (relative path → sha256 and text), to see what a command wrote. */
 async function snapshotTree(dir: string): Promise<Map<string, { sha: string; text: string }>> {
@@ -353,6 +354,73 @@ describe.skipIf(!NODE_BIN)("per-secret keys against a real node", () => {
     expect({ exitCode: read.exitCode, stderr: read.stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(JSON.parse(read.stdout).value).toBe(value);
     expect(await requests()).toEqual(stored);
+  });
+
+  test("a shorthand request reads a named-key record and leaves a legacy record for the owner to move", async () => {
+    const value = randomBytes(12).toString("hex");
+    await ok(["--profile", "owner", "secrets", "put", "SHORTHAND_NEW", "--stdin"], value);
+    const ownerNode = await createSDKInstance({
+      profile: "owner", host, tinycloudRegistryUrl: registry.url.origin,
+      verbose: false, noCache: false, quiet: true, replication: false, replicationDebug: false,
+    });
+    expect((await ownerNode.secrets.put("SHORTHAND_OLD", value, { namedKey: false })).ok).toBe(true);
+
+    const profile = "manifest-reader";
+    await ok(["profile", "create", profile, "--posture", "delegate-session", "--host", host, "--registry-url", registry.url.origin]);
+    const requestFile = join(root, "shorthand-request.json");
+    const grantFile = join(root, "shorthand-grant.json");
+    const manifestFile = join(root, "shorthand-manifest.json");
+    const approve = async () => {
+      const granted = await tc(["--profile", "owner", "auth", "grant", requestFile]);
+      expect(granted.exitCode).toBe(0);
+      await Bun.write(grantFile, granted.stdout);
+      await ok(["--profile", profile, "auth", "import", grantFile]);
+    };
+    const network = `urn:tinycloud:encryption:${ownerDid}:default`;
+    const base = { app_id: "manifest.reader", space: "secrets" };
+    const rootDecrypt = { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] };
+    // First establish the owner binding without decrypt. The next request is made by the recipient, not the signing wallet.
+    await ok(["--profile", profile, "auth", "request", "--cap", `tinycloud.kv:${spaceId}:notes/bootstrap:get`, "--emit", requestFile]);
+    await approve();
+
+    await Bun.write(manifestFile, JSON.stringify({
+      ...base, secrets: { SHORTHAND_NEW: true, SHORTHAND_OLD: true }, permissions: [rootDecrypt],
+    }));
+    const emit = ["--profile", profile, "auth", "request", "--manifest", manifestFile, "--secrets-only", "--emit", requestFile];
+    await ok(emit);
+    const { requested } = await Bun.file(requestFile).json();
+    expect(requested).toEqual([
+      { ...rootDecrypt, path: `${network}/secrets/shorthand_new` },
+      { ...rootDecrypt, path: `${network}/secrets/shorthand_old` },
+      ...["SHORTHAND_NEW", "SHORTHAND_OLD"].map(name => ({
+        service: "tinycloud.kv", space: "secrets", path: `vault/secrets/${name}`, actions: ["tinycloud.kv/get"],
+      })),
+    ]);
+    await approve();
+
+    const named = await tc(["--profile", profile, "secrets", "get", "SHORTHAND_NEW"]);
+    expect(named.exitCode).toBe(0);
+    expect(JSON.parse(named.stdout).value === value).toBe(true);
+
+    const before = (await readProfileStore(profile, "auth-requests")).records.length;
+    const legacy = await tc(["--profile", profile, "secrets", "get", "SHORTHAND_OLD"]);
+    expect({ exitCode: legacy.exitCode, empty: legacy.stdout === "", approvalLink: /https?:\/\//.test(legacy.stderr) })
+      .toEqual({ exitCode: 5, empty: true, approvalLink: false });
+    expect(JSON.parse(legacy.stderr).error).toMatchObject({
+      code: "SECRET_LEGACY_ENVELOPE", message: expect.stringContaining("secrets migrate SHORTHAND_OLD --dry-run"),
+    });
+    expect((await readProfileStore(profile, "auth-requests")).records).toHaveLength(before);
+
+    // Explicit raw network authority still resolves as written. Once installed it keeps working after a new narrow request.
+    await Bun.write(manifestFile, JSON.stringify({ ...base, permissions: [rootDecrypt] }));
+    await ok(["--profile", profile, "auth", "request", "--manifest", manifestFile, "--emit", requestFile]);
+    expect((await Bun.file(requestFile).json()).requested).toEqual([rootDecrypt]);
+    await approve();
+    await Bun.write(manifestFile, JSON.stringify({ ...base, secrets: { SHORTHAND_OLD: true } }));
+    await ok(emit);
+    const existing = await tc(["--profile", profile, "secrets", "get", "SHORTHAND_OLD"]);
+    expect(existing.exitCode).toBe(0);
+    expect(JSON.parse(existing.stdout).value === value).toBe(true);
   });
 
   test("an OpenKey owner's put then get takes one approval, on the secret's exact key", async () => {

@@ -32,7 +32,14 @@ const requested: PermissionEntry[] = [{ service: "tinycloud.kv", space: "applica
 const capabilityRead: PermissionEntry = { service: "tinycloud.capabilities", space: "applications", path: "", actions: ["tinycloud.capabilities/read"] };
 const secretsSpaceId = wasm.makeSpaceId(address, 1, "secrets");
 const network = `urn:tinycloud:encryption:${ownerDid}:default`;
-const secretsManifest = `base64:${Buffer.from(JSON.stringify({ app_id: "xyz.tinycloud.agent", space: "secrets", secrets: { OPENAI_API_KEY: true } })).toString("base64")}`;
+const secretReadManifest = { app_id: "xyz.tinycloud.agent", space: "secrets", secrets: { OPENAI_API_KEY: true } };
+const secretsManifest = `base64:${Buffer.from(JSON.stringify(secretReadManifest)).toString("base64")}`;
+const networkDecrypt: PermissionEntry = {
+  service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"],
+};
+const explicitNetworkManifest = `base64:${Buffer.from(JSON.stringify({
+  ...secretReadManifest, permissions: [networkDecrypt],
+})).toString("base64")}`;
 
 /** A real owner-signed session for kv `example/`; `caveat` is signed onto every action. */
 async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?: number; caveat?: Record<string, unknown>; spaces?: string[]; jwk?: unknown; did?: string } = {}) {
@@ -66,8 +73,8 @@ async function proof(options: { write?: boolean; expired?: boolean; lifetimeMs?:
 }
 
 /**
- * A real owner-signed session over the Secret Manager scope: the network decrypt plus OPENAI_API_KEY's own key, as a
- * `secrets:` block requests until the per-secret flip. `decrypt: false` is the owner unticking both.
+ * A real owner-signed session for a secret read with both an explicitly requested network decrypt and that secret's
+ * own key. `decrypt: false` is the owner unticking both.
  */
 async function secretsProof(options: { decrypt?: boolean; nestedDecrypt?: boolean; networkId?: string } = {}) {
   const now = Date.now();
@@ -527,11 +534,10 @@ describe("scoped first login", () => {
     ]);
   });
 
-  test("the Secret Manager `secrets:` shorthand passes first-login validation as one space plus a raw decrypt entry", async () => {
+  test("the secrets shorthand resolves to one vault read and one exact decrypt entry", async () => {
     const permissions = await loadManifestPermissions(secretsManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
     expect(permissions).toEqual([
       { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/OPENAI_API_KEY", actions: ["tinycloud.kv/get"] },
-      { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] },
       { service: "tinycloud.encryption", space: "encryption", path: `${network}/secrets/openai_api_key`, actions: ["tinycloud.encryption/decrypt"] },
     ]);
     expect(() => validateLoginPermissions(permissions)).not.toThrow();
@@ -539,23 +545,22 @@ describe("scoped first login", () => {
     expect(() => validateLoginPermissions(permissions.slice(1))).toThrow(expect.objectContaining({ code: "INVALID_LOGIN_SCOPE" }));
   });
 
-  test("verifies an approved raw decrypt entry and reports it declined when the owner unticks it", async () => {
-    const permissions = await loadManifestPermissions(secretsManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
+  test("verifies an explicitly requested network decrypt and reports it declined when the owner unticks it", async () => {
+    const permissions = await loadManifestPermissions(explicitNetworkManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
     const sent: unknown[] = [];
     const approved = await refreshOpenKeySession("scoped", host, { permissions, openKeyAcquisition: async (_did, options) => { sent.push(options?.permissions); return secretsProof(); } });
     expect(sent[0]).toEqual([{ ...capabilityRead, space: "secrets" }, ...permissions]);
     expect(approved.declined).toEqual([]);
-    const rawEntry = { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] };
-    const keyEntry = { ...rawEntry, path: `${network}/secrets/openai_api_key` };
-    expect((await ProfileManager.getSession("scoped") as Record<string, unknown>).permissions).toContainEqual(rawEntry);
-    expect([...permissionTuples([rawEntry], ownerDid)].map((tuple) => JSON.parse(tuple)[1])).toEqual(["encryption"]);
+    const keyEntry = { ...networkDecrypt, path: `${network}/secrets/openai_api_key` };
+    expect((await ProfileManager.getSession("scoped") as Record<string, unknown>).permissions).toContainEqual(networkDecrypt);
+    expect([...permissionTuples([networkDecrypt], ownerDid)].map((tuple) => JSON.parse(tuple)[1])).toEqual(["encryption"]);
 
     const unticked = await refreshOpenKeySession("scoped", host, { permissions, replaceSession: true, openKeyAcquisition: async () => secretsProof({ decrypt: false }) });
-    expect(unticked.declined).toEqual([rawEntry, keyEntry]);
+    expect(unticked.declined).toEqual([networkDecrypt, keyEntry]);
   });
 
   test("a real nested signed decrypt remains declined, not a raw grant", async () => {
-    const permissions = await loadManifestPermissions(secretsManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
+    const permissions = await loadManifestPermissions(explicitNetworkManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
     const result = await refreshOpenKeySession("scoped", host, {
       permissions,
       openKeyAcquisition: async () => secretsProof({ nestedDecrypt: true }),
@@ -578,7 +583,7 @@ describe("scoped first login", () => {
   });
 
   test("a previous CLI's real signed nested session does not block a corrected raw renewal", async () => {
-    const permissions = await loadManifestPermissions(secretsManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
+    const permissions = await loadManifestPermissions(explicitNetworkManifest, "scoped", { allowLogicalSpaces: true, ownerDid });
     const nestedProof = await secretsProof({ nestedDecrypt: true });
     await refreshOpenKeySession("scoped", host, { permissions, openKeyAcquisition: async () => nestedProof });
     const saved = await ProfileManager.getSession("scoped") as Record<string, unknown>;
@@ -592,7 +597,7 @@ describe("scoped first login", () => {
 
   test("refuses a signed raw decrypt grant naming another owner", async () => {
     const otherNetwork = "urn:tinycloud:encryption:did:pkh:eip155:1:0x1111111111111111111111111111111111111111:default";
-    const permissions = (await loadManifestPermissions(secretsManifest, "scoped", { allowLogicalSpaces: true, ownerDid }))
+    const permissions = (await loadManifestPermissions(explicitNetworkManifest, "scoped", { allowLogicalSpaces: true, ownerDid }))
       .map((entry) => entry.service === "tinycloud.encryption" ? { ...entry, path: otherNetwork } : entry);
     const response = await secretsProof({ networkId: otherNetwork });
     await expect(refreshOpenKeySession("scoped", host, { permissions, openKeyAcquisition: async () => response }))

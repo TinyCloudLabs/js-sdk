@@ -24,13 +24,12 @@ const encryption = <T extends { service: string }>(permissions: T[]) =>
   permissions.filter((permission) => permission.service === "tinycloud.encryption");
 
 describe("per-secret keys in CLI manifests", () => {
-  test("a secrets block reads each secret with its own key, plus the network decrypt until the flip", async () => {
+  test("a secrets block requests decrypt on each readable secret's own key only", async () => {
     const permissions = await loadManifestPermissions(
       manifestSource({ app_id: "xyz.tinycloud.agent", secrets: { OPENAI_API_KEY: true, ELEVENLABS_API_KEY: ["get"] } }),
       "agent", { allowLogicalSpaces: true },
     );
     expect(encryption(permissions).map((permission) => permission.path).sort()).toEqual([
-      `urn:tinycloud:encryption:${OWNER_DID}:default`,
       `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/elevenlabs_api_key`,
       `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`,
     ]);
