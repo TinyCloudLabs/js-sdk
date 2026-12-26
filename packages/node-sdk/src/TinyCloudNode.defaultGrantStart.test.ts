@@ -206,31 +206,83 @@ describe("default grant start, by what the node lists", () => {
     const asked = new Promise<void>((resolveAsked) => {
       info = () => new Promise((resolve) => { answer = resolve; resolveAsked(); });
     });
-    let prepared = 0;
     sent = [];
-    const pending = restored.delegateTo(RECIPIENT, [ENTRY], { expiry: "1h", onPrepared: async () => { prepared += 1; } }).catch((error: Error) => error);
+    const pending = restored.delegateTo(RECIPIENT, [ENTRY], { expiry: "1h" }).catch((error: Error) => error);
     await asked;
     await restored.signOut();
     answer(lists(FEATURE)());
     expect(await pending).toBeInstanceOf(Error);
-    expect(prepared).toBe(0);
     expect(sent).toEqual([]);
   });
 });
 
-describe("a default start the node refuses as not yet valid", () => {
-  /** Both signing paths: the session's own access, and a received grant. */
-  const paths = async (): Promise<[string, TinyCloudNode, PermissionEntry, string | undefined][]> => {
-    const { holder, received } = await holderOf(new Date(Date.now() - 5_000));
-    return [["session", await signedIn("1"), ENTRY, undefined], ["runtime", holder, { ...ENTRY, space: received.spaceId }, received.cid]];
+/** Both signing paths: the session's own access, and a received grant. */
+async function paths(): Promise<[string, TinyCloudNode, PermissionEntry, string | undefined][]> {
+  const { holder, received } = await holderOf(new Date(Date.now() - 5_000));
+  return [["session", await signedIn("1"), ENTRY, undefined], ["runtime", holder, { ...ENTRY, space: received.spaceId }, received.cid]];
+}
+
+describe("a grant prepared through onPrepared", () => {
+  /** The node answers by its own clock, 120 seconds behind this one: a start it has not reached is not yet valid. */
+  const nodeBehind = () => {
+    const answer = () => (payload(sent.at(-1)!).nbf ?? 0) > Date.now() / 1000 - 120
+      ? NOT_YET_VALID() : Response.json({ activated: ["space"], skipped: [] });
+    answers = [answer, answer, answer];
   };
 
-  test("the grant is signed once more without a start, and that one is returned, on both paths", async () => {
-    for (const [, node, entry, parent] of await paths()) {
+  test("with a clock 120 seconds ahead of the node's, it runs once, for the one grant that is signed and returned", async () => {
+    for (const [name, node, entry, parent] of await paths()) {
       const prepared: PortableDelegation[] = [];
       sent = [];
+      nodeBehind();
+      const { delegation } = await node.delegateTo(RECIPIENT, [entry], { expiry: "10m", onPrepared: async (made) => { prepared.push(made); } });
+      expect({ name, prepared: prepared.length, signed: sent.length }).toEqual({ name, prepared: 1, signed: 1 });
+      expect(prepared[0]).toBe(delegation);
+      expect(sent).toEqual([delegation.delegationHeader.Authorization]);
+      expect(signed(delegation)).not.toHaveProperty("nbf");
+      if (parent !== undefined) expect(signed(delegation).prf).toEqual([parent]);
+    }
+  });
+
+  test("the same clock without onPrepared: the grant is signed once more without a start", async () => {
+    for (const [name, node, entry] of await paths()) {
+      sent = [];
+      nodeBehind();
+      const { delegation } = await node.delegateTo(RECIPIENT, [entry], { expiry: "10m" });
+      expect({ name, starts: sent.map((authorization) => "nbf" in payload(authorization)) }).toEqual({ name, starts: [true, false] });
+      expect(delegation.delegationHeader.Authorization).toBe(sent[1]!);
+    }
+  });
+
+  test("an explicit start is signed for it: one call, then the node's answer", async () => {
+    for (const [name, node, entry] of await paths()) {
+      const prepared: PortableDelegation[] = [];
+      const onPrepared = async (made: PortableDelegation) => { prepared.push(made); };
+      const notBefore = new Date();
+      sent = [];
+      nodeBehind();
+      await expect(node.delegateTo(RECIPIENT, [entry], { expiry: "10m", notBefore, onPrepared })).rejects.toThrow(
+        "Failed to activate delegation with host: 401 - Delegation expired or not yet valid");
+      expect({ name, prepared: prepared.length, signed: sent.length }).toEqual({ name, prepared: 1, signed: 1 });
+      expect(signed(prepared[0]!).nbf).toBe(Math.floor(notBefore.getTime() / 1000));
+    }
+  });
+
+  test("a restored session does not ask its node for it", async () => {
+    const restored = await restoredFrom(await signedIn("1"));
+    infoReads = 0;
+    const { delegation } = await grant(restored, RECIPIENT, ENTRY, { onPrepared: async () => {} });
+    expect(infoReads).toBe(0);
+    expect(signed(delegation)).not.toHaveProperty("nbf");
+  });
+});
+
+describe("a default start the node refuses as not yet valid", () => {
+  test("the grant is signed once more without a start, and that one is returned, on both paths", async () => {
+    for (const [, node, entry, parent] of await paths()) {
+      sent = [];
       answers = [NOT_YET_VALID];
-      const { delegation, prompted } = await node.delegateTo(RECIPIENT, [entry], { expiry: "10m", onPrepared: async (made) => { prepared.push(made); } });
+      const { delegation, prompted } = await node.delegateTo(RECIPIENT, [entry], { expiry: "10m" });
       expect(prompted).toBe(false);
       expect(sent).toHaveLength(2);
       const [refused, accepted] = sent.map(payload);
@@ -238,10 +290,29 @@ describe("a default start the node refuses as not yet valid", () => {
       expect(accepted).not.toHaveProperty("nbf");
       expect(accepted!.exp).toBe(refused!.exp);
       if (parent !== undefined) expect(accepted!.prf).toEqual([parent]);
-      expect(prepared).toHaveLength(2);
-      expect(prepared[1]).toBe(delegation);
-      expect(delegation.cid).not.toBe(prepared[0]!.cid);
       expect(delegation.delegationHeader.Authorization).toBe(sent[1]!);
+    }
+  });
+
+  test("the refused grant goes to the node only: not into the result, the error or the console", async () => {
+    const written: unknown[] = [];
+    const methods = ["debug", "error", "info", "log", "warn"] as const;
+    const originals = methods.map((method) => console[method]);
+    methods.forEach((method) => { console[method] = (...args: unknown[]) => { written.push(...args); }; });
+    try {
+      for (const [, node, entry] of await paths()) {
+        for (const later of [[], [NOT_YET_VALID], [() => { throw new Error("offline"); }]]) {
+          sent = [];
+          answers = [NOT_YET_VALID, ...later];
+          const outcome: unknown = await node.delegateTo(RECIPIENT, [entry], { expiry: "10m" }).catch((error: unknown) => error);
+          expect(sent).toHaveLength(2);
+          const seen = Bun.inspect([outcome, written], { depth: 20 });
+          const [header, body, signature] = sent[0]!.split(".");
+          for (const part of [`${header}.${body}`, signature!]) expect(seen).not.toContain(part);
+        }
+      }
+    } finally {
+      methods.forEach((method, index) => { console[method] = originals[index]!; });
     }
   });
 
@@ -294,8 +365,6 @@ describe("a default start the node refuses as not yet valid", () => {
       () => new Response("Delegation expired or not yet valid: parent", { status: 401 }),
       () => new Response("", { status: 401 }),
     ]) await refusedOnce(answer);
-    await expect(owner.delegateTo(RECIPIENT, [ENTRY], { expiry: "10m", onPrepared: async () => { throw new Error("Delegation expired or not yet valid"); } }))
-      .rejects.toThrow("Delegation expired or not yet valid");
 
     info = lists();
     const old = await signedIn("3");
@@ -487,10 +556,9 @@ describe("the clock of a grant whose node is asked first", () => {
     setSystemTime(new Date(end - 62_000));
     info = slowly(lists(FEATURE));
     sent = [];
-    let prepared = 0;
-    const refused = await restored.delegateTo(RECIPIENT, [ENTRY], { expiry: 3_000, onPrepared: async () => { prepared += 1; } }).catch((error: Error) => error);
+    const refused = await restored.delegateTo(RECIPIENT, [ENTRY], { expiry: 3_000 }).catch((error: Error) => error);
     expect(refused).toBeInstanceOf(SessionExpiredError);
-    expect({ prepared, sent }).toEqual({ prepared: 0, sent: [] });
+    expect(sent).toEqual([]);
   });
 
   test("the grant signed once more without a start keeps the expiry of the first", async () => {

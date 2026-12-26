@@ -1138,9 +1138,9 @@ function resolveNotBeforeSecs(notBefore: Date, expiration: Date, nowMs: number):
  * `PortableDelegation` object that `delegateTo` returns as
  * `result.delegation`, so callers can durably record the grant before it
  * goes live. If the hook rejects, the delegation is not activated and
- * `delegateTo` rejects with the same error. If it runs twice (see the option
- * itself), the last object is the one returned. It cannot be combined with
- * `forceWalletSign`, whose wallet path activates as part of signing.
+ * `delegateTo` rejects with the same error. It runs once per call. It cannot
+ * be combined with `forceWalletSign`, whose wallet path activates as part of
+ * signing.
  */
 export interface DelegateToOptions {
   /**
@@ -1159,23 +1159,26 @@ export interface DelegateToOptions {
    *
    * Default, on a node whose `/info` lists `delegation-inherited-start-v1`: 60 seconds before now, but never before the
    * signed start of the grant it is delegated from. The delegation's signed period is its expiry minus this start, so by
-   * default it is up to 60 seconds longer than the requested `expiry`; the start does not change the expiry.
+   * default it is up to 60 seconds longer than the requested `expiry`; the start does not change the expiry. If the node is
+   * later taken back to a version without the feature (below 1.26.61), it refuses a wallet recipient who opens such a
+   * delegation; delegate again to give access.
    *
-   * By default the delegation stays without a start, and so cannot be renewed: on a node that does not list the feature or
-   * whose `/info` cannot be read (with several nodes: when that is so for any of them); when the node refuses the default
-   * start as not yet valid (this clock runs ahead of the node's), in which case the delegation is signed once more without
-   * one; and on the `forceWalletSign` path.
+   * By default the delegation stays without a start: on a node that does not list the feature or whose `/info` cannot be
+   * read (with several nodes: when that is so for any of them); when the node refuses the default start as not yet valid
+   * (this clock runs ahead of the node's), in which case the delegation is signed once more without one; with `onPrepared`;
+   * and on the `forceWalletSign` path. `null` signs no start, on every node, for a delegation whose reader limits the signed
+   * period.
    *
-   * `null` signs no start, on every node, for a delegation whose reader limits the signed period. It cannot be renewed.
+   * The node renews a session-key delegation only if it carries a start. A wallet-signed one (`forceWalletSign`) carries
+   * `Issued At` instead, which the node accepts for a renewal lease.
    */
   notBefore?: Date | null;
   /** Force the wallet-signed SIWE path even if the caps are derivable. Default false. */
   forceWalletSign?: boolean;
   /**
    * Called with the prepared delegation before host activation. A rejection
-   * aborts activation and propagates from `delegateTo`. It is called a second
-   * time when the node refuses the default start as not yet valid (see
-   * `notBefore`): that delegation replaces the first, which is not live.
+   * aborts activation and propagates from `delegateTo`. A delegation prepared
+   * through it carries no default start; pass `notBefore` to sign one.
    */
   onPrepared?: (prepared: PortableDelegation) => Promise<void>;
   /**
@@ -9324,10 +9327,12 @@ export class TinyCloudNode {
     //    without a start under one that has a start. This may ask the node,
     //    so it comes after everything that is refused here, and the time is
     //    read again afterwards: the session margin, the expiry, the plan and
-    //    the start all count from that one moment.
+    //    the start all count from that one moment. A delegation handed to
+    //    `onPrepared` gets no default start, so exactly one is signed and the
+    //    caller can store or send it.
     const graph = this._serviceGraph;
     let defaultStart = false;
-    if (options?.notBefore === undefined) {
+    if (options?.notBefore === undefined && !onPrepared) {
       const contents = plan.path === "runtime"
         ? { spaceId: plan.grant.session.spaceId, abilities: this.permissionsToAbilities(expandedEntries) }
         : this.sessionGrantContents(expandedEntries, session);
