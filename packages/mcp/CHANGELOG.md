@@ -1,5 +1,12 @@
 # @tinycloud/mcp
 
+## 0.21.1
+
+### Patch Changes
+
+- Updated dependencies [55e4bd4]
+  - @tinycloud/operations@0.17.1
+
 ## 0.21.0
 
 ### Minor Changes
