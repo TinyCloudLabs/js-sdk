@@ -490,16 +490,18 @@ async function writeOne(kv: AppsKv, op: WriteOp, timezone: string | null, listRe
     const appCatalogKey = catalogKey(parts.app, undefined, parts.layout);
     const needsDiscovery = parts.layout === "new" && op.op === "put" && op.etag === undefined && listReadable;
     const needsKindCatalog = op.op !== "delete";
-    const keysToRead = [
-      appCatalogKey,
-      ...(needsDiscovery ? [discoveryKey(parts.app)] : []),
-      ...(needsKindCatalog ? [catalogKey(parts.app, recordParts(key).kind, parts.layout)] : []),
-    ];
-    const prefetched = await readAppsRecords(kv, keysToRead);
-    let cursor = 0;
-    prefetchedAppCatalog = prefetched[cursor++]!;
-    const prefetchedDiscovery = needsDiscovery ? prefetched[cursor++]! : undefined;
-    prefetchedKindCatalog = needsKindCatalog ? prefetched[cursor++]! : undefined;
+    // Discovery and app records can be covered by separate approvals. A batch
+    // needs one grant covering all its keys, so keep discovery in its own read.
+    const [prefetched, discovery] = await Promise.all([
+      readAppsRecords(kv, [
+        appCatalogKey,
+        ...(needsKindCatalog ? [catalogKey(parts.app, recordParts(key).kind, parts.layout)] : []),
+      ]),
+      needsDiscovery ? readAppsRecords(kv, [discoveryKey(parts.app)]) : undefined,
+    ]);
+    prefetchedAppCatalog = prefetched[0]!;
+    prefetchedKindCatalog = needsKindCatalog ? prefetched[1]! : undefined;
+    const prefetchedDiscovery = discovery?.[0];
     // Every change to a record (create, replace, move, delete) needs the app's own catalog record, so a folder that holds
     // another app's files can never be edited as a generic app.
     if (!("value" in prefetchedAppCatalog)) {
