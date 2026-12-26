@@ -190,15 +190,17 @@ test("separate access is scoped to the agent's Feed, space and owner", async () 
     const lower = `tinycloud:pkh:eip155:1:${address.toLowerCase()}:applications`;
     const expiry = new Date("2099-01-02T03:04:05.000Z");
     const grant = (cid: string, resource: string, action: string) => ({
-      cid, direction: "issued" as const, delegateDid: source.agentDid, delegatorDid: "did:key:issuer",
+      cid, direction: "granted" as const, delegateDid: source.agentDid, delegatorDid: "did:key:issuer",
       parents: [], issuedAt: null, notBefore: null, expiresAt: expiry, status: "active" as const,
       resources: [{ resource, actions: [action], caveats: [] }],
     });
     const output = source.output.database;
     const items = [
-      grant("space-wide", `${lower}/sql/`, "tinycloud.sql/read"),
+      grant("space-wide", `${lower}/sql`, "tinycloud.sql/read"),
       grant("wildcard", `${space}/sql/${output}`, "tinycloud.sql/*"),
       grant("hook", `${space}/hooks/sql`, "tinycloud.hooks/list"),
+      ...["subscribe", "list", "register", "unregister"].map(action =>
+        grant(`output-hook-${action}`, `${space}/hooks/sql/${output}`, `tinycloud.hooks/${action}`)),
       grant("neighbour", `${space}/sql/${output}2`, "tinycloud.sql/*"),
       grant("neighbour-with-underscore", `${space}/sql/${output}_1`, "tinycloud.sql/*"),
       grant("partial-name", `${space}/sql/${output.slice(0, -1)}`, "tinycloud.sql/*"),
@@ -212,7 +214,8 @@ test("separate access is scoped to the agent's Feed, space and owner", async () 
     expect(failure).toMatchObject({ code: "FEED_SEPARATE_ACCESS" });
     expect(result).toMatchObject({ complete: false, removed: false, grants: [
       { cid: "latest", status: "revoked" },
-      ...["space-wide", "wildcard", "hook"].map(cid => ({ cid, status: "separate", expiresAt: expiry.toISOString() })),
+      ...["space-wide", "wildcard", "hook", "output-hook-subscribe", "output-hook-list", "output-hook-register", "output-hook-unregister"]
+        .map(cid => ({ cid, status: "separate", expiresAt: expiry.toISOString() })),
     ] });
   } finally { close(); }
 });
@@ -258,10 +261,26 @@ test.each([
 
 test("human disconnect output leads with checked access and escapes display values", () => {
   const text = formatFeedDisconnect({
-    agentId: "demo\u001b[0m", complete: true, removed: true, revoked: true, notes: ["Separate permissions are not changed."],
+    agentId: "demo\u001b[0m", complete: true, removed: true, revoked: true, notes: ["Separate grants are not changed."],
     grants: [{ cid: "fixture-grant", expiresAt: null, status: "revoked" }],
   });
   expect(text.startsWith("Known Feed access ended for demo\\u{1b}[0m.")).toBe(true);
   expect(text).not.toContain("\u001b");
-  expect(text.indexOf("Separate permissions")).toBeLessThan(text.indexOf("fixture-grant"));
+  expect(text.indexOf("Separate grants")).toBeLessThan(text.indexOf("fixture-grant"));
+});
+
+test("human disconnect output gives each applicable next step", () => {
+  const text = formatFeedDisconnect({
+    agentId: "demo", complete: false, removed: false, revoked: true,
+    notes: ["A new connection for this agent is being made right now. Stop whatever is running feed connect for it, then run feed disconnect again."],
+    grants: [
+      { cid: "refused", expiresAt: null, status: "not_revoked", code: "REVOKE_UNAUTHORIZED", reason: "This sign-in key couldn't cancel the grant." },
+      { cid: "separate", expiresAt: null, status: "separate" },
+      { cid: "pending", expiresAt: null, status: "not_revoked", code: "FEED_CONNECTION_CHANGED" },
+    ],
+  });
+  expect(text).toStartWith("Disconnect is incomplete for demo.");
+  expect(text).toContain("Stop whatever is running feed connect for it, then run feed disconnect again.");
+  expect(text).toContain("Run feed disconnect with the profile that ran feed connect.");
+  expect(text).toContain("Review the separate grant before cancelling it.");
 });

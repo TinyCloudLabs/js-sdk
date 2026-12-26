@@ -76,11 +76,11 @@ slash prefix and output are explicit; source get/sync grants are separate from f
     .option("--expiry <duration>", "Delegation expiry duration", "24h")
     .action(async (options, command) => (await import("./feed.js")).runFeedConnect(options, command));
 
-  agentOptions(feed.command("disconnect").description("Owner: cancel an agent's known Feed grants and remove its registry entry"))
+  agentOptions(feed.command("disconnect").description("Owner: cancel an agent's known Feed connection grants, and remove its registry entry if no known access remains"))
     .addHelpText("after", `
 Checks the Feed registry and the node's delegation records using this profile's sign-in key, without requesting approval.
 Reports remaining access and known expiry dates. Access given with a replaced key may be invisible and can work until it expires.
-The registry entry is removed only when the checks finish and no known Feed grants remain. The token stays reserved for the same agent DID.
+The registry entry is removed only when the checks finish and no known Feed access remains. The token stays reserved for the same agent DID.
 `)
     .action(async (options, command) => (await import("./feed.js")).runFeedDisconnect(options, command));
 

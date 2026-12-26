@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { activateSessionWithHost, ownerFullAccess } from "@tinycloud/sdk-core";
+import { activateSessionWithHost, ownerFullAccess, parseSignedCompactUcanAttenuation } from "@tinycloud/sdk-core";
 import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode, type PortableDelegation } from "@tinycloud/node-sdk";
 import { feedResourceNames } from "@tinycloud/sdk-services/feed";
 import { startLocalNode, type LocalNode } from "../../../node-sdk/src/test-support/local-node";
@@ -69,7 +69,7 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     ]);
   }
 
-  async function owner(device: string, withList = false) {
+  async function owner(device: string, withList = false, withServiceRoots = false) {
     const node = sdk();
     const manager = wasm.createSessionManager();
     const key = JSON.parse(manager.jwk("default")!);
@@ -79,6 +79,10 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
       ((abilities[wasm.makeSpaceId(address, 1, p.space!)] ??= {})[p.service.slice(10)] ??= {})[p.path] = p.actions;
     }
     if (withList) abilities[space]!.delegation = { "": ["tinycloud.delegation/list"] };
+    if (withServiceRoots) {
+      abilities[space]!.sql![""] = ["tinycloud.sql/*"];
+      abilities[space]!.hooks![""] = ["tinycloud.hooks/subscribe", "tinycloud.hooks/*"];
+    }
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
     const prepared = wasm.prepareSession({ address, chainId: 1, domain: "feed.test", spaceId: space, jwk: key,
       spaceAbilities: abilities, abilities: abilities[space], issuedAt: new Date().toISOString(), expirationTime: expiresAt });
@@ -369,6 +373,117 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     expect((await retained.write()).ok).toBe(true);
   }, 90_000);
 
+  async function hookAccess(agent: TinyCloudNode, grant: PortableDelegation, database: string) {
+    const { restorable } = await agent.useDelegation(grant);
+    const headers = new Headers(wasm.invoke(restorable, "hooks", `sql/${database}`, "tinycloud.hooks/subscribe"));
+    headers.set("Content-Type", "application/json");
+    const result = await fetch(`${local.host}/hooks/tickets`, {
+      method: "POST", headers, body: JSON.stringify({ subscriptions: [{ space, service: "sql", pathPrefix: database }], ttlSeconds: 30 }),
+    });
+    await result.arrayBuffer();
+    expect([200, 401]).toContain(result.status);
+    return result.ok;
+  }
+
+  test("separate service roots and actions match the node's Feed access", async () => {
+    const issuer = await owner("service-roots", false, true);
+    const agent = sdk();
+    const token = "service-scope";
+    await connect("service-roots", token, agent.did, "30m");
+    const { responseResource } = unwrap(feedResourceNames(FEED_PREFIX, token));
+    const recipient = agent.did.split("#", 1)[0]!;
+    const fixtures = [
+      { service: "sql", path: "", action: "read", allowed: true },
+      { service: "sql", path: "/", action: "read", allowed: false },
+      { service: "sql", path: "/", action: "read", allowed: false, singleSlash: true },
+      { service: "hooks", path: "", action: "subscribe", allowed: true },
+      { service: "hooks", path: "/", action: "subscribe", allowed: false },
+      { service: "hooks", path: "/", action: "subscribe", allowed: false, singleSlash: true },
+      { service: "hooks", path: `sql/${responseResource}`, action: "*", allowed: false },
+    ];
+    const expected = [];
+    const templates = new Map<string, PortableDelegation>();
+    for (const { service, path, action, allowed, singleSlash } of fixtures) {
+      const urn = `tinycloud.${service}/${action}`;
+      const delegation = singleSlash ? templates.get(service)! : (await issuer.delegateTo(recipient, [
+        { service: `tinycloud.${service}`, space, path, actions: [urn] },
+      ], { expiry: "30m", requireActivation: true })).delegation;
+      if (path === "/" && !singleSlash) templates.set(service, delegation);
+      // Keep exactly one slash in the explicit empty-path fixture.
+      const resource = `${space}/${service}${singleSlash ? "/" : path ? `/${path}` : ""}`;
+      let grant = delegation;
+      if (singleSlash) {
+        const [header, claims] = delegation.delegationHeader.Authorization.split(".");
+        const payload = JSON.parse(Buffer.from(claims!, "base64url").toString("utf8"));
+        payload.att = { [resource]: { [urn]: [{}] } };
+        const message = `${header}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+        const key = createPrivateKey({ key: issuer.restorableSession!.jwk, format: "jwk" });
+        const authorization = `${message}.${sign(null, Buffer.from(message), key).toString("base64url")}`;
+        const { cid } = parseSignedCompactUcanAttenuation(authorization);
+        const delegationHeader = { Authorization: authorization };
+        expect((await activateSessionWithHost(local.host, delegationHeader)).success).toBe(true);
+        grant = { ...delegation, cid, delegationHeader };
+      }
+      const reported = unwrap(await issuer.delegationManager.queryAllIssued({ space })).find(item => item.cid === grant.cid);
+      expect(reported?.resources[0]?.resource).toBe(resource);
+      const works = service === "sql" ? (await (await access(agent, grant, token)).read()).ok
+        : await hookAccess(agent, grant, responseResource);
+      expect({ resource, action, works }).toEqual({ resource, action, works: allowed });
+      expected.push({ cid: grant.cid, allowed: works });
+    }
+    const result = await cli("service-roots", "feed", "disconnect", "--agent", token);
+    expect(result.exitCode).toBe(1);
+    expect(result.json().grants.filter((grant: { status: string }) => grant.status === "separate").map(({ cid }: { cid: string }) => cid).sort())
+      .toEqual(expected.filter(grant => grant.allowed).map(({ cid }) => cid).sort());
+  }, 90_000);
+
+  test("separate Feed output subscriptions are reported and stay usable", async () => {
+    const agent = sdk();
+    const token = "output-hook";
+    await connect("owner", token, agent.did, "30m");
+    const { outputResource } = unwrap(feedResourceNames(FEED_PREFIX, token));
+    const { delegation } = await issuing.delegateTo(agent.did.split("#", 1)[0]!, [
+      { service: "tinycloud.hooks", space, path: `sql/${outputResource}`, actions: ["tinycloud.hooks/subscribe"] },
+    ], { expiry: "30m", requireActivation: true });
+    const result = await cli("owner", "feed", "disconnect", "--agent", token);
+    expect(result.exitCode).toBe(1);
+    expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining([
+      expect.objectContaining({ cid: delegation.cid, status: "separate", expiresAt: delegation.expiry.toISOString() }),
+    ]) });
+    expect(await hookAccess(agent, delegation, outputResource)).toBe(true);
+  }, 90_000);
+
+  test("separate access is retained in the receipt when listing statuses disagree", async () => {
+    const agent = sdk();
+    const token = "separate-status";
+    await connect("owner", token, agent.did, "30m");
+    const { outputResource } = unwrap(feedResourceNames(FEED_PREFIX, token));
+    const separate = [];
+    for (const expiry of ["20m", "25m", "30m", 4000]) {
+      separate.push((await issuing.delegateTo(agent.did.split("#", 1)[0]!, [
+        { service: "tinycloud.sql", space, path: outputResource, actions: ["tinycloud.sql/write"] },
+      ], { expiry, requireActivation: true })).delegation);
+    }
+    const expired = separate.pop()!;
+    await Bun.sleep(Math.max(0, expired.expiry.getTime() - Date.now() + 100));
+    expect((await (await access(agent, expired, token)).write()).ok).toBe(false);
+    editListing = items => {
+      const [future, activeFirst, activeLast] = separate.map(({ cid }) => items.find(grant => grant.cid === cid)!);
+      future!.status = "expired";
+      items.push({ ...activeFirst!, status: "revoked" });
+      items.unshift({ ...activeLast!, status: "revoked" });
+    };
+    try {
+      const result = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(result.exitCode).toBe(1);
+      expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining(
+        separate.map(({ cid, expiry }) => expect.objectContaining({ cid, status: "separate", expiresAt: expiry.toISOString() })),
+      ) });
+      expect(result.json().grants).not.toContainEqual(expect.objectContaining({ cid: expired.cid }));
+    } finally { editListing = undefined; }
+    for (const grant of separate) expect((await (await access(agent, grant, token)).write()).ok).toBe(true);
+  }, 90_000);
+
   test("cancellation is confirmed for older grants as well as the recorded grant", async () => {
     const agent = sdk();
     const token = "confirmed-feed";
@@ -433,7 +548,7 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
       const busy = await cli("owner", "feed", "disconnect", "--agent", token);
       expect(busy.exitCode).toBe(1);
       expect(busy.json()).toMatchObject({ complete: false, removed: false });
-      expect(JSON.parse(busy.stderr).error.message).toMatch(/reconnecting right now/);
+      expect(JSON.parse(busy.stderr).error.message).toBe("A new connection for this agent is being made right now. Stop whatever is running feed connect for it, then run feed disconnect again.");
       expect(count).toBe(4);
       const current = unwrap(await issuing.sqlForSpace(space).db(FEED_REGISTRY)
         .query<string>("SELECT agent_id FROM feed_agents WHERE agent_id = ?", [token]));
@@ -486,6 +601,23 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     ]) });
     expect((await live.read()).ok).toBe(false);
     expect((await live.write()).ok).toBe(false);
+  }, 90_000);
+
+  test("a registry grant from another key ends at its signed expiry", async () => {
+    const agent = sdk();
+    const token = "prior-key-expired";
+    await owner("replacement-key");
+    const prior = await connect("owner", token, agent.did, "30m");
+    unwrap(await issuing.delegationManager.revokeIssued(prior.cid));
+    const grant = await renew(token, agent.did, 4000);
+    // Wait for the real node's clock to cross the signed expiry.
+    await Bun.sleep(Math.max(0, grant.expiry.getTime() - Date.now() + 100));
+    expect((await (await access(agent, grant, token)).read()).ok).toBe(false);
+    const result = await cli("replacement-key", "feed", "disconnect", "--agent", token);
+    expect(result.exitCode).toBe(0);
+    expect(result.json()).toMatchObject({ cid: grant.cid, complete: true, removed: true, revoked: false, grants: [
+      { cid: grant.cid, status: "expired", expiresAt: grant.expiry.toISOString() },
+    ] });
   }, 90_000);
 
   test("registry provenance identifies the issuer even without an account listing", async () => {

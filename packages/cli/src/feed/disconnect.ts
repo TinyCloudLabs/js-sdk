@@ -8,6 +8,8 @@ import { feedAgentPermissions } from "./connection.js";
 
 const MAX_PAGES = 16;
 const MAX_CANCELLATION_ROUNDS = 3;
+const RECONNECTING = "A new connection for this agent is being made right now. Stop whatever is running feed connect for it, then run feed disconnect again.";
+const USE_CONNECT_PROFILE = "Run feed disconnect with the profile that ran feed connect.";
 const REPLACED_KEY_NOTE = "Access given with a replaced sign-in key may not appear in these checks. This key can't cancel it. It can still work until its grant expires; there is no fixed lifetime limit in days.";
 
 interface GrantOutcome {
@@ -101,7 +103,7 @@ export async function disconnectFeedAgent(
   const signer = readableDid(signerDid);
   const resources = feedAgentPermissions(space, { outputResource: binding[1], responseResource: binding[2] });
   const expected = new Map(resources.map(({ service, path, actions }) => [`${service.slice("tinycloud.".length)}/${path}`, new Set(actions)]));
-  const feedOperations = resources.flatMap(({ service, path }) =>
+  const feedOperations = [...resources, { service: "tinycloud.hooks", path: `sql/${binding[1]}` }].flatMap(({ service, path }) =>
     CAPABILITY_REGISTRY.filter(entry => entry.service === service && !entry.urn.endsWith("/*"))
       .map(({ urn }) => ({ service, path, actions: [urn] })));
   const relativeResource = (resource: string) => {
@@ -113,7 +115,7 @@ export async function disconnectFeedAgent(
   const candidates = new Map<string, GrantRecord>();
   const recorded = new Map<string, GrantRecord>();
   const separate = new Map<string, GrantOutcome>();
-  const notes = new Set([REPLACED_KEY_NOTE, "Separate permissions are not changed."]);
+  const notes = new Set([REPLACED_KEY_NOTE, "Separate grants are not changed."]);
   const matchesBundle = (permissions: readonly { resource: string; actions: readonly string[] }[]) => {
     if (permissions.length !== expected.size) return false;
     const seen = new Set<string>();
@@ -133,8 +135,11 @@ export async function disconnectFeedAgent(
     const slash = relative.indexOf("/");
     const service = `tinycloud.${slash < 0 ? relative : relative.slice(0, slash)}`;
     const path = slash < 0 ? "" : relative.slice(slash + 1);
+    // The node distinguishes a pathless service from an explicit empty or "/" path.
+    if (slash >= 0 && (path === "" || path === "/")) return false;
+    const grantActions = service === "tinycloud.hooks" ? actions.filter(action => action !== "tinycloud.hooks/*") : actions;
     return feedOperations.some(operation => operation.service === service && isCapabilitySubset([operation], [{
-      service, actions,
+      service, actions: grantActions,
       // Hook capability paths can name a whole segment (for example `hooks/sql`).
       path: service === "tinycloud.hooks" && path && path !== operation.path && !path.endsWith("/") ? `${path}/` : path,
     }]).subset);
@@ -226,11 +231,11 @@ export async function disconnectFeedAgent(
         }
         if (feedBundle) {
           candidates.set(cid, { cid, issuer, status, expiresAt: registryGrant?.issuer ? registryGrant.expiresAt : expiresAt });
-        } else if (audience === did && status !== "expired" && status !== "revoked" && status !== "ancestor_revoked" && coversFeed(grant)) {
+        } else if (audience === did && status !== "revoked" && status !== "ancestor_revoked" &&
+          !(status === "expired" && grant.expiresAt !== null && grant.expiresAt.getTime() <= Date.now()) && coversFeed(grant)) {
+          // Keep this observation even if another listing entry says the grant ended.
           const reason = "This grant also gives Feed access but is not a Feed connection grant. It wasn't changed.";
           separate.set(cid, { cid, expiresAt, status: "separate", reason });
-        } else {
-          separate.delete(cid);
         }
       }
     }
@@ -238,9 +243,8 @@ export async function disconnectFeedAgent(
       !outcomes.has(cid) && (recorded.has(cid) || !unreadableListings.has(cid)));
     if (round > 0 && pending.length === 0 && (!row || failure || separate.size > 0)) break;
     if (round === MAX_CANCELLATION_ROUNDS) {
-      const message = "This agent is reconnecting right now. Stop the reconnects, then run feed disconnect again.";
-      failure ??= new CLIError("FEED_CONNECTION_CHANGED", message);
-      notes.add(message);
+      failure ??= new CLIError("FEED_CONNECTION_CHANGED", RECONNECTING);
+      notes.add(RECONNECTING);
       for (const { cid, expiresAt } of pending) {
         outcomes.set(cid, { cid, expiresAt, status: "not_revoked", code: "FEED_CONNECTION_CHANGED", reason: "The connection changed during disconnect." });
       }
@@ -254,7 +258,9 @@ export async function disconnectFeedAgent(
       const registryGrant = recorded.get(cid);
       const { issuer, expiresAt } = registryGrant?.issuer ? registryGrant : candidate;
       const status = unreadableListings.has(cid) ? undefined : candidate.status;
-      const elapsed = status === "expired" && expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+      const pastExpiry = expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+      const replacedKeyExpired = pastExpiry && registryGrant?.issuer !== undefined && signer !== undefined && registryGrant.issuer !== signer;
+      const elapsed = replacedKeyExpired || (status === "expired" && pastExpiry);
       const ended = elapsed ? "expired" : status === "revoked" || status === "ancestor_revoked" ? "already_revoked" : undefined;
       const outcome = { cid, expiresAt };
       if (!registryGrant && ended && issuer !== undefined && issuer !== signer) {
@@ -270,16 +276,16 @@ export async function disconnectFeedAgent(
           outcomes.set(cid, { ...outcome, status: ended });
           continue;
         }
-        if (cause.code === "TARGET_NOT_FOUND" && candidate.status === undefined && !unreadableListings.has(cid)) {
-          outcomes.set(cid, { ...outcome, status: "not_found" });
+        if (cause.code === "TARGET_NOT_FOUND" && (replacedKeyExpired || (candidate.status === undefined && !unreadableListings.has(cid)))) {
+          outcomes.set(cid, { ...outcome, status: replacedKeyExpired ? "expired" : "not_found" });
           continue;
         }
         const reason = cause.code === "REVOKE_UNAUTHORIZED"
           ? issuer && issuer !== signer ? "Issued with a different sign-in key." : "This sign-in key couldn't cancel the grant."
           : `The node didn't confirm cancellation (${cause.code}).`;
         outcomes.set(cid, { ...outcome, status: "not_revoked", code: cause.code, reason });
-        failure ??= new CLIError(cause.code, reason, cause.exitCode, { hint: cause.code === "REVOKE_UNAUTHORIZED" && issuer && issuer !== signer
-          ? "Use the issuing profile if it still has that key. Otherwise the grant ends at its expiry."
+        failure ??= new CLIError(cause.code, reason, cause.exitCode, { hint: cause.code === "REVOKE_UNAUTHORIZED"
+          ? issuer && issuer !== signer ? "Use the issuing profile if it still has that key. Otherwise the grant ends at its expiry." : USE_CONNECT_PROFILE
           : "Run feed disconnect again with the same profile." });
       }
     }
@@ -310,17 +316,23 @@ export async function disconnectFeedAgent(
 export function formatFeedDisconnect({ agentId, complete, removed, grants, notes }: FeedDisconnectResult): string {
   const labels = { revoked: "Cancelled", already_revoked: "Cancellation confirmed", expired: "Expired", not_found: "Not on this node" };
   const remaining = grants.filter(grant => grant.status === "not_revoked" || grant.status === "unreadable" || grant.status === "separate");
-  const reconnecting = notes.some(note => note.startsWith("This agent is reconnecting right now."));
+  const reconnecting = notes.includes(RECONNECTING);
   const differentKey = remaining.some(grant => grant.reason === "Issued with a different sign-in key.");
+  const useConnectProfile = remaining.some(grant => grant.reason === "This sign-in key couldn't cancel the grant.");
+  const reviewSeparate = remaining.some(grant => grant.status === "separate");
+  const retry = notes.some(note => note.startsWith("Couldn't ") || note.endsWith("couldn't be read.")) ||
+    remaining.some(grant => grant.status === "not_revoked" && grant.code !== "FEED_CONNECTION_CHANGED" && grant.code !== "REVOKE_UNAUTHORIZED");
   return [
-    complete ? `Known Feed access ended for ${safeInline(agentId)}.` : `Feed access was not fully disconnected for ${safeInline(agentId)}.`,
+    complete ? `Known Feed access ended for ${safeInline(agentId)}.` : `Disconnect is incomplete for ${safeInline(agentId)}.`,
     complete ? "No grant found by these checks still gives access." : "Some Feed access may still work.",
     ...new Set(remaining.map(({ expiresAt, reason }) => `${expiresAt ? `Access may continue until ${expiresAt}.` : "An expiry date couldn't be confirmed."}${reason ? ` ${reason}` : ""}`)),
     ...notes,
-    reconnecting ? null : complete ? "No action is needed for the grants checked." : differentKey
-      ? "Use the issuing profile if it still has that key. Otherwise wait for the grant to expire."
-      : remaining.some(grant => grant.status === "separate") ? "Review the separate grant before cancelling it."
-      : "Run feed disconnect again with the same profile.",
+    complete ? "No action is needed for the grants checked." : null,
+    differentKey ? "Use the issuing profile if it still has that key. Otherwise wait for the grant to expire." : null,
+    useConnectProfile ? USE_CONNECT_PROFILE : null,
+    reviewSeparate ? "Review the separate grant before cancelling it." : null,
+    !complete && (retry || !(reconnecting || differentKey || useConnectProfile || reviewSeparate))
+      ? "Run feed disconnect again with the same profile." : null,
     removed === null ? "The registry entry couldn't be checked." : removed ? "The registry entry is absent." : "The registry entry is still present.",
     ...(grants.length === 0 ? [] : ["Grants:", ...grants.map(({ cid, status, expiresAt }) =>
       `  ${safeInline(cid)}: ${status === "unreadable" ? "Couldn't be read" : status === "not_revoked" ? "Cancellation not confirmed" : status === "separate" ? "Separate grant, not changed" : labels[status]}` +

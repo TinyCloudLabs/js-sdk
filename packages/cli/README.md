@@ -241,7 +241,8 @@ the signed grants determine access.
 To take an agent off the Feed, run `tinycloud --profile owner feed disconnect --agent writer`
 with the profile that ran `connect`. It checks the registry and the node, cancels the Feed connection
 grants it finds with that profile's key, and reports what access remains and when it expires, if known.
-Separate grants stay in place. The command needs no new approval and can be retried with the same profile.
+Separate grants stay in place. They can still give Feed access. Access given with a sign-in key that has since been replaced may not appear, and can work until it expires.
+The command needs no new approval and can be retried with the same profile.
 The registry entry is removed only when the checks finish and no known Feed access remains; the token
 stays reserved for the same agent DID.
 
