@@ -1,5 +1,17 @@
 # @tinycloudlabs/web-sdk
 
+## 3.39.1
+
+### Patch Changes
+
+- eb3ef2b: Inline the same WebAssembly module in `@tinycloud/web-sdk` and `@tinycloud/replica`: both now carry the bytes of the published `@tinycloud/web-sdk-wasm`, so an app that bundles both can ship one copy.
+
+  Details: TC-4776
+
+- Updated dependencies [eb3ef2b]
+  - @tinycloud/replica@0.6.6
+  - @tinycloud/node-sdk@3.39.1
+
 ## 3.39.0
 
 ### Minor Changes
