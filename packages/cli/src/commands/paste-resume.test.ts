@@ -137,8 +137,13 @@ const run = async (register: (program: Command) => void, input: string, ...args:
   const program = new Command();
   program.option("-p, --profile <name>");
   register(program);
-  const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+  let printed = "";
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+    printed += String(chunk);
+    return true;
+  });
   try { await program.parseAsync(["node", "tc", "--profile", profileName, ...args], { from: "node" }); } finally { stderr.mockRestore(); }
+  return printed;
 };
 const init = (input: string, ...extra: string[]) => run(registerInitCommand, input, "init", "--name", profileName, "--host", HOST, "--paste", "--renew", "--no-popup", ...extra);
 const rotate = (input: string, ...extra: string[]) => run(registerAuthCommand, input, "auth", "rotate", "--paste", "--renew", "--no-popup", "--force", ...extra);
@@ -436,6 +441,24 @@ describe("plain --paste stays non-expiring by default and --renew conflicts are 
     expect(requestStderr).not.toContain("callback=");
     expect(existsSync(pendingFile())).toBe(false);
     expect(links).toBe(0);
+  });
+
+  test("manifest sign-in steers named reads away from the network-wide shorthand", async () => {
+    await init("");
+    await approve("abcd-2345");
+    await init("abcd-2345\n");
+    const manifestPath = join(home, `secret-login-${profileNumber}.json`);
+    await writeFile(manifestPath, JSON.stringify({ app_id: "demo.agent", name: "Demo", secrets: { OPENAI_API_KEY: true } }));
+
+    const stderr = await run(
+      registerAuthCommand, "", "auth", "login", "--method", "openkey", "--paste", "--renew", "--no-popup",
+      "--manifest", manifestPath, "--owner", ownerDid,
+    );
+
+    expect(stderr).toContain("explicit vault reads");
+    expect(stderr).toContain("each secret's own key");
+    expect(stderr).toContain("network-wide decrypt");
+    expect(stderr).not.toContain("--secrets-only");
   });
 
   test("auth request --grant --paste --renew uses the signed link with 90d default, named 60d, and 30d for secrets-only", async () => {

@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import {
   ENCRYPTION_PERMISSION_SERVICE,
   expandActionShortNames,
@@ -7,6 +6,7 @@ import {
 import { ExitCode } from "../config/constants.js";
 import { fileExists } from "../config/storage.js";
 import { CLIError } from "../output/errors.js";
+import { secretKeyPathForVaultPath } from "./secret-keys.js";
 import { SHARE_PUBLISHING_MANIFEST, SHARE_PUBLISHING_MANIFEST_REF } from "../share/publishing-manifest.js";
 
 const DEFAULT_NETWORK_ROOT_RE = /^urn:tinycloud:encryption:did:pkh:eip155:\d+:0x[0-9a-fA-F]{40}:default$/;
@@ -37,38 +37,19 @@ export function parseVaultSecretPath(rawPath: string): { isVaultSecrets: boolean
   return { isVaultSecrets: true };
 }
 
-function shortSecretActions(actions: readonly string[] | undefined): string[] {
-  if (!actions || actions.length === 0) return ["get"];
-  const mapped: string[] = [];
-  for (const action of actions) {
-    const normalized = action.startsWith("tinycloud.kv/") ? action.slice("tinycloud.kv/".length) : action;
-    const short = normalized === "read" ? "get" : normalized === "write" ? "put" : normalized === "delete" ? "del" : normalized;
-    if ((short === "get" || short === "put" || short === "del" || short === "list" || short === "metadata") && !mapped.includes(short)) {
-      mapped.push(short);
-    }
-  }
-  return mapped.length > 0 ? mapped : ["get"];
-}
-
-export function secretsShorthandSnippet(parsed: { name?: string; scope?: string }, actions?: readonly string[]): string {
-  const secretName = parsed.name ?? "<NAME>";
-  const spec: Record<string, unknown> = {
-    ...(parsed.scope ? { scope: parsed.scope } : {}),
-    actions: shortSecretActions(actions),
-  };
-  return JSON.stringify({ secrets: { [secretName]: spec } });
+function namedKeyAdvice(path: string): string {
+  const key = secretKeyPathForVaultPath(path.replace(/^\/+/, ""));
+  return key === undefined
+    ? "For a named read, use decrypt on the secret's own key, not the whole network."
+    : `For this read, use decrypt on the secret's own key (\`urn:tinycloud:encryption:<owner DID>:default/${key}\`), not the whole network.`;
 }
 
 export function prefixedVaultSecretsError(path: string, effectivePrefix: string, actions?: readonly string[]): CLIError {
-  const parsed = parseVaultSecretPath(path);
-  const guidance = parsed.name !== undefined
-    ? `Declare the secret in the manifest "secrets" block instead (${secretsShorthandSnippet(parsed, actions)}) and request it with \`${CLI_NAME} auth request --grant --manifest <manifest.json> --secrets-only\`, ` +
-      `or set "skipPrefix": true on the entry if you need an explicit KV permission.`
-    : `Set "skipPrefix": true on the entry (or "prefix": "" on the manifest) if you need an explicit secrets prefix permission, ` +
-      `or declare named secrets in the manifest "secrets" block and request them with \`${CLI_NAME} auth request --grant --manifest <manifest.json> --secrets-only\`.`;
+  const guidance = 'Set "skipPrefix": true on the entry or "prefix": "" on the manifest.';
+  const keyAdvice = !actions?.length || actions.some(isSecretReadAction) ? ` ${namedKeyAdvice(path)}` : "";
   return new CLIError(
     "INVALID_MANIFEST",
-    `Manifest permission path ${JSON.stringify(path)} in the secrets space would be prefixed with ${JSON.stringify(`${effectivePrefix}/`)}, which cannot match any secret. ${guidance}`,
+    `Manifest permission path ${JSON.stringify(path)} in the secrets space would be prefixed with ${JSON.stringify(`${effectivePrefix}/`)}, which cannot match any secret. ${guidance}${keyAdvice}`,
     ExitCode.USAGE_ERROR,
   );
 }
@@ -112,7 +93,7 @@ export function broadSecretDecryptNoticeFromManifest(manifest: Record<string, un
   if (!Array.isArray(manifest.permissions)) return undefined;
   const manifestSpace = typeof manifest.space === "string" ? manifest.space : "applications";
   let hasBroadDefaultDecrypt = false;
-  let namedSecretRead: { name: string; scope?: string } | undefined;
+  let namedSecretRead: string | undefined;
 
   for (const raw of manifest.permissions) {
     if (raw === null || typeof raw !== "object") continue;
@@ -143,7 +124,7 @@ export function broadSecretDecryptNoticeFromManifest(manifest: Record<string, un
           : path;
         const parsed = parseVaultSecretPath(effectivePath);
         if (parsed.name !== undefined) {
-          namedSecretRead = { name: parsed.name, ...(parsed.scope === undefined ? {} : { scope: parsed.scope }) };
+          namedSecretRead = effectivePath;
         }
       }
     }
@@ -152,10 +133,5 @@ export function broadSecretDecryptNoticeFromManifest(manifest: Record<string, un
   if (!hasBroadDefaultDecrypt || namedSecretRead === undefined) {
     return undefined;
   }
-  const example = secretsShorthandSnippet(namedSecretRead, ["get"]);
-  return (
-    `This manifest explicitly requests decrypt on the default encryption network alongside a named secret read. ` +
-    `Use the manifest "secrets" block (${example}) with \`${CLI_NAME} auth request --grant --manifest <manifest.json> --secrets-only\` ` +
-    `to declare the secret read and include decrypt on that secret's own key (an SDK \`id\` manifest requests decrypt on that secret's own key only; an \`app_id\` manifest requests both that secret's own key and the \`:default\` network).`
-  );
+  return `This manifest requests whole-network decrypt alongside a named read on \`${namedSecretRead}\`. ${namedKeyAdvice(namedSecretRead)}`;
 }

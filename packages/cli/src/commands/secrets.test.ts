@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TCWSessionManager, completeSessionSetup, makeSpaceId, prepareSession, signEthereumMessage } from "@tinycloud/node-sdk-wasm";
 import { Command } from "commander";
+import { CLI_NAME } from "@tinycloud/operations/cli-name";
+import type { ProfileConfig } from "../config/types.js";
 import { readSession, withTinyCloudStateRoot, writeSession } from "@tinycloud/operations/state";
 import { buildSecretRequestUrl, secretSetupFor } from "@tinycloud/operations/secret-request";
 
 const SECRETS_OWNER = "did:pkh:eip155:1:0xd559CCd9EB87c530A9a349262669386dE93cf412";
 const SECRETS_OWNER_SPACE = "tinycloud:pkh:eip155:1:0xd559ccd9eb87c530a9a349262669386de93cf412:secrets";
+const OTHER_SECRET_SPACE = SECRETS_OWNER_SPACE.replace(/:secrets$/, ":other");
 
 /** The operations `setup_required.setup` superset for one name. */
 function operationSetupFor(name: string) {
@@ -156,7 +159,7 @@ let currentSession: object | null = {
   siwe: "siwe-message",
   signature: "0xsignature",
 };
-let currentProfile = {
+let currentProfile: ProfileConfig = {
   name: "default",
   host: "https://tinycloud.test",
   chainId: 1,
@@ -448,7 +451,7 @@ mock.module("../config/profiles.js", () => ({
     resolveContext: async (globalOpts: unknown) => {
       recorded.resolveContexts.push(globalOpts);
       return {
-        profile: "default",
+        profile: currentProfile.name,
         host: "https://tinycloud.test",
       };
     },
@@ -736,6 +739,7 @@ describe("CLI secrets commands", () => {
       action: "add_secret",
     });
     expect(setup.url).toStartWith("https://secrets.tinycloud.xyz/request?owner=");
+    expect(notFound.metadata?.hint).toContain(`${CLI_NAME} secrets request ANTHROPIC_API_KEY --owner '${SECRETS_OWNER}'`);
 
     // A local identity, or a secret no link can express: KV_NOT_FOUND, a hint, no setup.
     canonicalResultOverride = {
@@ -757,6 +761,27 @@ describe("CLI secrets commands", () => {
       metadata: { hint: "Store it with: tc secrets put ANTHROPIC_API_KEY --stdin" },
     });
     expect(localNotFound.metadata).not.toHaveProperty("setup");
+  });
+
+  test("a missing secret outside the default secrets space has no add link", async () => {
+    for (const [space, shouldLink] of [[OTHER_SECRET_SPACE, false], [SECRETS_OWNER_SPACE, true]] as const) {
+      const setup = operationSetupFor("API_KEY");
+      canonicalResultOverride = {
+        status: "setup_required",
+        context: { profile: "default", posture: "delegate-session" },
+        setup: { ...setup, scope: "team", secret: { name: "API_KEY", scope: "team", space } },
+      };
+      await runSecretsCommand(["secrets", "get", "API_KEY", "--scope", "team", "--space", space]);
+      const error = recorded.errors.pop() as CLIErrorLike;
+      expect(error).toMatchObject({ code: "NOT_FOUND", exitCode: 4 });
+      if (shouldLink) {
+        expect(error.metadata?.setup).toBeDefined();
+      } else {
+        expect(error.metadata?.setup).toBeUndefined();
+        expect(error.metadata?.hint).toContain(`store API_KEY in ${space} with scope "team"`);
+        expect(error.metadata?.hint).not.toMatch(/https:\/\/|secrets request/);
+      }
+    }
   });
 
   test("preserves the get help spelling and output aliases", () => {
@@ -1023,13 +1048,14 @@ describe("CLI secrets commands", () => {
     async function delegatedGet(
       delegatedKvResult: { ok: false; error: { code: string; message: string } },
       extraArgs: string[] = [],
+      space = SECRETS_OWNER_SPACE,
     ): Promise<CLIErrorLike> {
       const dir = await mkdtemp(join(tmpdir(), "tc-secrets-delegated-missing-"));
       const source = join(dir, "delegation.json");
       await writeFile(source, JSON.stringify({
         delegation: {
           cid: "bafy-delegated-missing",
-          spaceId: SECRETS_OWNER_SPACE,
+          spaceId: space,
           path: "vault/secrets/ANTHROPIC_API_KEY",
           actions: ["tinycloud.kv/get"],
           delegateDID: "did:key:z6MkDelegate",
@@ -1039,7 +1065,7 @@ describe("CLI secrets commands", () => {
           delegationHeader: { Authorization: "Bearer delegated" },
         },
         permissions: [
-          { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/ANTHROPIC_API_KEY", actions: ["tinycloud.kv/get"] },
+          { service: "tinycloud.kv", space: space === SECRETS_OWNER_SPACE ? "secrets" : space, path: "vault/secrets/ANTHROPIC_API_KEY", actions: ["tinycloud.kv/get"] },
           { service: "tinycloud.encryption", path: DEFAULT_NETWORK_ID, actions: ["tinycloud.encryption/decrypt"] },
         ],
       }), "utf8");
@@ -1055,6 +1081,14 @@ describe("CLI secrets commands", () => {
     }
     const missing = { ok: false as const, error: { code: "KV_NOT_FOUND", message: "Key not found" } };
 
+    test("a delegate's missing secret in another space has no add link", async () => {
+      currentProfile = { ...currentProfile, posture: "delegate-session" };
+      const error = await delegatedGet(missing, ["--space", OTHER_SECRET_SPACE], OTHER_SECRET_SPACE);
+      expect(error).toMatchObject({ code: "NOT_FOUND", exitCode: 4 });
+      expect(error.metadata?.setup).toBeUndefined();
+      expect(error.metadata?.hint).toContain(`store ANTHROPIC_API_KEY in ${OTHER_SECRET_SPACE}`);
+    });
+
     test("a delegate's NOT_FOUND carries the owner's canonical /request setup", async () => {
       currentProfile = { ...currentProfile, posture: "delegate-session" };
       const error = await delegatedGet(missing);
@@ -1062,6 +1096,7 @@ describe("CLI secrets commands", () => {
       expect(error.metadata?.setup).toEqual(
         secretSetupFor(buildSecretRequestUrl({ owner: SECRETS_OWNER, names: ["ANTHROPIC_API_KEY"] })),
       );
+      expect(error.metadata?.hint).toContain(`${CLI_NAME} secrets request ANTHROPIC_API_KEY --owner '${SECRETS_OWNER}'`);
     });
 
     test("a local identity never gets a link: persisted local, --private-key, TC_PRIVATE_KEY, hybrid privateKey", async () => {
@@ -1337,6 +1372,28 @@ describe("CLI secrets commands", () => {
         ],
       },
     ]);
+  });
+
+  test("doctor distinguishes a denied read from a confirmed missing secret", async () => {
+    currentProfile = { ...currentProfile, posture: "delegate-session" };
+    for (const [code, exists] of [["PERMISSION_DENIED", null], ["KV_NOT_FOUND", false]] as const) {
+      resetRecorded();
+      currentNode = makeFakeNode({
+        networkShowResult: makeDescriptor(),
+        getResult: { ok: false, error: { code, message: code === "PERMISSION_DENIED" ? "Permission denied" : "Key not found" } },
+      });
+
+      await runSecretsCommand(["--json", "secrets", "doctor", "API_KEY", "--scope", "team", "--space", OTHER_SECRET_SPACE]);
+
+      expect(recorded.outputs).toEqual([expect.objectContaining({
+        secret: expect.objectContaining({ exists, readable: false }),
+        checks: expect.arrayContaining([expect.objectContaining({
+          name: "Secret access",
+          ...(exists === null ? { detail: expect.stringContaining("existence unknown") } : {}),
+          hint: expect.stringContaining(`store API_KEY in ${OTHER_SECRET_SPACE} with scope "team"`),
+        })]),
+      })]);
+    }
   });
 
   test("doctor reports a missing network without initializing it", async () => {
@@ -1887,16 +1944,89 @@ describe("CLI secrets commands", () => {
     expect(recorded.errors).toEqual([expect.objectContaining({ code: "NODE_ERROR", exitCode: 1 })]);
   });
 
+  test("secrets help shows how to ask the owner to add a secret and check for it", () => {
+    const program = new Command();
+    registerSecretsCommand(program);
+    const secrets = program.commands.find(command => command.name() === "secrets")!;
+    let output = "";
+    secrets.configureOutput({ writeOut: text => { output += text; } });
+    secrets.outputHelp();
+    expect(output).toContain(`${CLI_NAME} secrets request API_KEY --owner "$OWNER"`);
+    expect(output).toContain("OWNER is the owner's did:pkh:");
+    expect(output).toContain(`${CLI_NAME} secrets wait API_KEY --timeout 0 --json`);
+  });
+
+  test("get and run stop on a legacy envelope even at a terminal with an owner profile", async () => {
+    for (const posture of ["owner-openkey", "delegate-session"] as const) {
+      currentProfile = { ...currentProfile, posture };
+      for (const tty of [true, false]) {
+        interactive = tty;
+        for (const [args, command] of [
+          [["get", "OLD_KEY", "--raw"], "secrets migrate OLD_KEY --dry-run"],
+          [["get", "OLD_KEY", "--space", OTHER_SECRET_SPACE, "--raw"], `secrets migrate OLD_KEY --space "${OTHER_SECRET_SPACE}" --dry-run`],
+          [["run", "OLD_KEY", "--scope", "team", "--space", OTHER_SECRET_SPACE, "--", "true"], `secrets migrate OLD_KEY --scope "team" --space "${OTHER_SECRET_SPACE}"`],
+        ] as const) {
+          resetRecorded();
+          canonicalResultOverride = {
+            status: "error",
+            operation: { operationId: "tinycloud.secrets.get", operationVersion: 1 },
+            context: { profile: "default", host: "https://tinycloud.test", posture },
+            error: {
+              code: "SECRET_LEGACY_ENVELOPE",
+              message: "OLD_KEY is stored in the older format.",
+              retryable: false,
+              details: { names: ["OLD_KEY"], scope: "team", decrypt: `urn:tinycloud:encryption:${SECRETS_OWNER}:default` },
+            },
+          };
+          await runSecretsCommand(["secrets", ...args]);
+          expect(recorded.permissionRequests).toEqual([]);
+          expect(recorded.outputs).toEqual([]);
+          expect(recorded.errors).toEqual([expect.objectContaining({
+            code: "SECRET_LEGACY_ENVELOPE",
+            exitCode: 5,
+            message: expect.stringContaining(`\`${CLI_NAME} ${command}\``),
+          })]);
+          if (command.endsWith("--dry-run")) {
+            expect((recorded.errors[0] as CLIErrorLike).message).toContain("only if it selects the intended entry alone");
+          }
+        }
+      }
+    }
+  });
+
+  test("interactive consent for a named read also points to the add command", async () => {
+    currentProfile = { ...currentProfile, name: "my agent", ownerDid: SECRETS_OWNER };
+    currentNode = makeFakeNode({
+      getResult: [
+        { ok: false, error: { code: "PERMISSION_DENIED", message: "Missing read permission" } },
+        { ok: true, data: SECRET_VALUE_CANARY },
+      ],
+    });
+    let stderr = "";
+    const write = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      stderr += String(chunk);
+      return true;
+    });
+    try {
+      await runSecretsCommand(["secrets", "get", "API_KEY", "--scope", "team"]);
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(recorded.permissionRequests).toHaveLength(1);
+    expect(stderr).toContain(`${CLI_NAME} --profile 'my agent' secrets request API_KEY --scope "team" --owner '${SECRETS_OWNER}'`);
+  });
+
   test("a non-interactive OpenKey profile without the grant fails fast instead of opening a browser approval", async () => {
     interactive = false;
     const denied = { ok: false as const, error: { code: "PERMISSION_DENIED", service: "secrets", message: "Cannot autosign tinycloud.kv/get for OTHER_KEY" } };
     currentNode = makeFakeNode({ getResult: denied, listResult: denied, putResult: denied, deleteResult: denied });
 
     for (const [args, expectedHintParts] of [
-      [["secrets", "get", "OTHER_KEY", "--raw"], ['"app_id":"<your-app-id>"', '"secrets":', "auth request --grant --manifest <manifest.json> --secrets-only"]],
+      [["secrets", "get", "OTHER_KEY", "--raw"], [`${CLI_NAME} secrets request OTHER_KEY`, "auth request --grant --cap tinycloud.kv:secrets:vault/secrets/OTHER_KEY:get", ":default/secrets/other_key:decrypt"]],
       [["secrets", "list"], ["auth request --grant --cap tinycloud.kv:secrets:vault/secrets/:list"]],
       [["secrets", "put", "OTHER_KEY", "value"], ["auth request --grant --cap tinycloud.kv:secrets:vault/secrets/OTHER_KEY:put,get --cap tinycloud.encryption:encryption:", ":default/secrets/other_key:key.create,decrypt"]],
-      [["secrets", "delete", "OTHER_KEY"], ['"app_id":"<your-app-id>"', '"secrets":', "auth request --grant --manifest <manifest.json> --secrets-only"]],
+      [["secrets", "delete", "OTHER_KEY"], ["auth request --grant --cap tinycloud.kv:secrets:vault/secrets/OTHER_KEY:del"]],
     ] as const) {
       resetRecorded();
       await runSecretsCommand([...args]);
@@ -1925,8 +2055,10 @@ describe("CLI secrets commands", () => {
       code: "PERMISSION_DENIED",
       exitCode: 5,
     });
-    expect(hint).toContain('{"app_id":"<your-app-id>","secrets":{"KEY":{"scope":"team","actions":["get"]}}}');
-    expect(hint).toContain("auth request --grant --manifest <manifest.json> --secrets-only");
+    expect(hint).toContain(`${CLI_NAME} secrets request KEY --scope "team" --owner "$OWNER"\nSet OWNER to the owner's did:pkh:…`);
+    expect(hint).toContain("vault/secrets/scoped/team/KEY:get");
+    expect(hint).toContain(":default/secrets/scoped/team/key:decrypt");
+    expect(hint).not.toContain("--secrets-only");
     expect(hint).not.toContain("auth login --method openkey");
     expect(getError.message).toContain("read or decrypt grant");
     expect(getError.message).toContain('secret "KEY"');

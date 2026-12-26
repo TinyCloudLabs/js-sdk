@@ -19,7 +19,7 @@ mock.module("../config/profiles.js", () => ({
 }));
 
 const { scopedSecretGrantHint, secretPermissionEntries } = await import("./secrets.js");
-const { loadManifestPermissions, parseCapSpec, resolvePermissionSpaces } = await import("../lib/permissions.js");
+const { parseCapSpec, resolvePermissionSpaces } = await import("../lib/permissions.js");
 
 const nodeOn = (networkId = NETWORK_ID) => ({
   getEncryptionNetworkIdForSpace: () => networkId,
@@ -30,30 +30,24 @@ function extractCapSpecs(hint: string): string[] {
   return [...hint.matchAll(/--cap\s+(\S+)/g)].map((match) => match[1]!);
 }
 
-function extractManifestSnippet(hint: string): Record<string, unknown> {
-  const match = hint.match(/\((\{.*\})\)/);
-  if (!match) throw new Error(`No manifest snippet found in hint: ${hint}`);
-  return JSON.parse(match[1]!) as Record<string, unknown>;
-}
-
-describe("scopedSecretGrantHint (TC-4707)", () => {
-  test("get and del emit standalone valid manifest secrets shorthand whose --secrets-only grant satisfies secretPermissionEntries", async () => {
+describe("scopedSecretGrantHint (TC-2307, TC-4707)", () => {
+  test("get names exact KV read and key decrypt; delete needs only KV delete", async () => {
     for (const [action, name, scope] of [
       ["get", "API_KEY", "team"],
       ["get", "OPENAI_API_KEY", undefined],
       ["del", "API_KEY", "team"],
     ] as const) {
-      const hint = scopedSecretGrantHint("agent", { name, ...(scope ? { scope } : {}), action });
-      expect(hint).toContain("--profile agent auth request --grant --manifest <manifest.json> --secrets-only");
-      expect(hint).not.toContain("auth login");
+      const hint = scopedSecretGrantHint("agent", { name, ...(scope ? { scope } : {}), action, ownerDid: OWNER_DID });
+      expect(hint).toContain("--profile agent auth request --grant");
+      expect(hint).not.toContain("--secrets-only");
 
-      const snippet = extractManifestSnippet(hint);
-      expect(snippet.app_id).toBe("<your-app-id>");
-      const granted = await loadManifestPermissions(
-        `base64:${Buffer.from(JSON.stringify(snippet)).toString("base64")}`,
-        "agent",
-        { allowLogicalSpaces: true, secrets: "only" },
-      );
+      const folder = scope ? `secrets/scoped/${scope}/` : "secrets/";
+      const caps = extractCapSpecs(hint);
+      expect(caps).toEqual([
+        `tinycloud.kv:secrets:vault/${folder}${name}:${action}`,
+        ...(action === "get" ? [`tinycloud.encryption:encryption:${NETWORK_ID}/${folder}${name.toLowerCase()}:decrypt`] : []),
+      ]);
+      const granted = await Promise.all(caps.map(spec => parseCapSpec(spec, "agent", { allowLogicalSpaces: true })));
       const required = await resolvePermissionSpaces(
         secretPermissionEntries({ action, name, options: scope ? { scope } : {}, node: nodeOn() }),
         "agent",

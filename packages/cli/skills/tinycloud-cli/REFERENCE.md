@@ -185,31 +185,26 @@ Per-command override: `tinycloud kv get mykey --profile staging`
 
 ## Secrets
 
-Secrets are stored as network-encrypted inline envelopes and read through
-`tinycloud.encryption/decrypt`. Secret names are env-style uppercase
-identifiers such as `FIREFLIES_API_KEY`. `tinycloud secrets network show` accepts
-either a short network name or a full
-`urn:tinycloud:encryption:<ownerDid>:<network>` identifier, and `tinycloud secrets
-network grant` takes the short network name, resolves the network, and issues
-`tinycloud.encryption/decrypt` on the whole network: every secret in it, including secrets added later. Your wallet
-signs the grant, so `tinycloud account delegations revoke <cid>` ends it. It lasts 1 hour unless you pass `--expiry`,
-and at most 7 days; a longer value is cut to 7 days. `expiresAt` in the JSON output shows when it ends. Share the decrypt grant
-separately from any KV or SQL reads the app also needs.
+Each new secret stored with `tinycloud secrets put` gets its own key. Secret
+names are uppercase letters, digits and underscores, starting with a letter.
+
+`tinycloud secrets network show` accepts a short network name or full network
+URN. `secrets network grant` delegates decrypt on the whole network, not just
+a named secret's key. Don't use it for [scoped secret reads](#scoped-secret-reads-for-agents).
+It lasts one hour by default (up to seven days with `--expiry`), and the signing
+wallet can revoke it with `tinycloud account delegations revoke <CID> --space <space>`.
 
 ```bash
 tinycloud secrets network init
 tinycloud secrets network show
-tinycloud secrets network grant did:pkh:eip155:1:0xRecipient...
-
-printf '%s' "$ANTHROPIC_API_KEY" | tinycloud secrets put ANTHROPIC_API_KEY --stdin   # keeps the value out of argv and shell history
-printf '%s' "$TOTP_SEED" | tinycloud secrets put GITHUB_TOTP --type totp --stdin   # types: secret (default), totp, username, password; the Secrets app shows a live code for totp
-tinycloud secrets get ANTHROPIC_API_KEY
+printf '%s' "$ANTHROPIC_API_KEY" | tinycloud secrets put ANTHROPIC_API_KEY --stdin
+printf '%s' "$TOTP_SEED" | tinycloud secrets put GITHUB_TOTP --type totp --stdin
 tinycloud secrets get ANTHROPIC_API_KEY -o key.txt   # atomic owner-only (0600) replacement
 tinycloud secrets list
 tinycloud secrets delete ANTHROPIC_API_KEY
 ```
 
-A missing secret makes `tinycloud secrets get` exit 4 (`NOT_FOUND`). For an identity that is not local, `error.setup` carries the owner's request link; a local identity (or a name/scope no link can express) gets only a hint naming `tinycloud secrets put NAME --stdin`. `tinycloud secrets doctor NAME` hints `tinycloud secrets request NAME` for a missing secret, or `tinycloud secrets put NAME --stdin` for a local identity. `tinycloud secrets get --delegation` follows the same rule, and a delegated read the node refuses (403, a capability 401, `AUTH_UNAUTHORIZED`) exits 5.
+A missing secret makes `tinycloud secrets get` or `run` exit 4 (`NOT_FOUND`). In the default `secrets` space, use `tinycloud secrets request NAME` or send the existing `error.setup` link; a local owner gets a `tinycloud secrets put NAME --stdin` hint. For another space, ask the owner to store the secret in that space and scope. The same applies to `get --delegation`; a delegated read the node refuses exits 5.
 
 ### Running a command with secrets: `run`
 
@@ -239,7 +234,6 @@ tinycloud --profile agent secrets request OPENAI_API_KEY --requester "agent@host
 # {"url":"https://secrets.tinycloud.xyz/request?owner=…&name=OPENAI_API_KEY&requester=…&v=1","names":["OPENAI_API_KEY"],"owner":"did:pkh:eip155:1:0x…"}
 # send the url to the owner once, then:
 tinycloud --profile agent secrets wait OPENAI_API_KEY --timeout 9m --json
-tinycloud --profile agent secrets get OPENAI_API_KEY --raw
 tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opened":false}: the replace/manage page
 ```
 
@@ -248,6 +242,8 @@ tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opene
 - **`secrets manage [NAME...] [--scope S | --app ID] [--no-open]`** prints `{url, opened}` for the Secret Manager page, opening a browser unless `--no-open`.
 
 **`wait` never signs in: it needs a stored session and doesn't accept `TC_PRIVATE_KEY`** (an explicit key exits 3). It never writes profile state, never saves a consent request, never prints a value and never prompts. After a CLI upgrade, run one normal command per profile first (for example `tinycloud --profile agent auth caps`); otherwise the first `wait` returns `PROFILE_MIGRATION_REQUIRED` once, with that command in `error.recovery.command`.
+
+A successful `wait` means the named entries are present, not that they decrypt.
 
 | `wait` exit | Meaning |
 |---|---|
@@ -276,26 +272,19 @@ tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opene
 
 ### Scoped secret reads for agents
 
-An agent profile gets read access to named secrets by declaring them in a manifest's `"secrets"` block and requesting them with `auth request --grant --manifest <manifest.json> --secrets-only`; [AUTH.md](AUTH.md#secret-reads-for-an-agent) has the full flow. `auth login --manifest` leaves the `secrets` block out, and device login cannot grant secrets.
+The sealed OpenKey link must ask for exactly:
 
-```bash
-cat > agent.json <<'EOF'
-{
-  "app_id": "my.agent",
-  "secrets": {
-    "OPENAI_API_KEY": true,
-    "TEAM_API_KEY": { "scope": "team", "actions": ["get"] }
-  }
-}
-EOF
-tinycloud --profile agent auth request --grant --manifest agent.json --secrets-only --no-popup
-tinycloud --profile agent secrets get OPENAI_API_KEY --raw
-tinycloud --profile agent secrets get TEAM_API_KEY --scope team --raw
-```
+- `tinycloud.kv/get` on each `vault/secrets/<NAME>` in the owner's `secrets` space;
+- `tinycloud.encryption/decrypt` on each `urn:tinycloud:encryption:<owner DID>:default/secrets/<lowercase NAME>`;
+- the required `tinycloud.capabilities/read` on the `secrets` space root.
 
-Each readable entry in `secrets` requests, in the owner's `secrets` space, `kv/get` on `vault/secrets/<NAME>` (or `vault/secrets/scoped/<scope>/<NAME>`) and `capabilities/read` on `""`, plus raw decrypt on that secret's own key (`urn:tinycloud:encryption:<ownerDid>:default/secrets/<lowercase_name>` or `.../secrets/scoped/<scope>/<lowercase_name>`); an `app_id` manifest also requests raw decrypt on the owner's default network (`urn:tinycloud:encryption:<ownerDid>:default`), while an SDK `id` manifest requests decrypt on each secret's own key only. The owner DID comes from the profile's recorded owner (or `--owner` where supported), and its address is EIP-55 checksummed in the URN; without a known owner the request fails with `OWNER_DID_UNKNOWN`. Explicit `vault/secrets/...` entries under `permissions` without `skipPrefix: true` (or `prefix: ""`) are refused before approval so the owner is never asked for a prefixed path that cannot match a secret. Browser `auth request --grant` or secret-read escalation refuses an older space-nested decrypt proof before activating or storing a grant (`OPENKEY_GRANT_BROADENED`); a renewed approval must sign the raw encryption grant.
+For a scoped secret, insert `scoped/<scope>/` after `vault/secrets/` and after `:default/secrets/`. Use explicit entries, not the CLI manifest's `secrets` shorthand. No network-wide decrypt or key-prefix grant. See [the exact manifest and sign-in](AUTH.md#secret-reads-for-an-agent).
 
-When neither stdin nor stderr is a terminal, `secrets get|list|put|delete` on an OpenKey profile that lacks the grant fails with `PERMISSION_DENIED` (exit 5) and a working grant hint (`"secrets"` manifest shorthand plus `auth request --grant --manifest <manifest.json> --secrets-only` for `get`/`delete`, and exact `auth request --grant --cap ...` commands for `list`/`put`). Missing or expired sessions instead fail with `AUTH_REQUIRED` (exit 3) before a canonical read invokes the node or starts an unscoped browser refresh. On any profile kind, a stored session that has expired (a signed session, or one `tinycloud auth import` created from a compact UCAN) or no longer verifies fails with `AUTH_REQUIRED` (exit 3) and a sign-in hint before any node request, never as a retryable `NODE_ERROR`; operations and MCP report a non-retryable `AUTH_REQUIRED`. Any service result coded `AUTH_REQUIRED` or `PERMISSION_DENIED` without an HTTP status now exits 3 or 5 instead of 1 in commands using `cliErrorFromService` (account, delegation, DuckDB, encryption, KV, secrets, SQL, and vars); this preserves operation auth codes as typed errors.
+When an agent wants to read a secret, decline any request for your master key, whatever its heading says. To move an older secret, start `secrets migrate` yourself on your own machine; only that move may ask for it.
+
+Run `secrets get` or `secrets run` with stdin closed and stderr redirected to a private file to prevent interactive approval. A missing grant returns `PERMISSION_DENIED` (exit 5), or `AUTH_REQUIRED` (exit 3) if the session is missing or expired. If the consumer fails, run `secrets run NAME -- true` with the same scope and space before treating the error as a read failure. Don't relay an approval link from a read.
+
+On `SECRET_LEGACY_ENVELOPE` (exit 5), give the owner the exact `tinycloud secrets migrate NAME` command to run on their own machine in their own profile. Fill in `--scope` for a scoped name and `--space` with the full space ID if outside the default `secrets` space. For an unscoped or ambiguous name, add `--dry-run` first; drop it only if the plan selects just the intended entry. Check the counts: one moved or already on its own key, no skips. If interrupted, repeat the same command. Then retry with the same named-key approval.
 
 ## Local Replicas
 
