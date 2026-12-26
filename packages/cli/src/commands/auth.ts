@@ -964,6 +964,7 @@ export async function runAuthStatus(_options: Record<string, any>, cmd: Command)
 }
 
 export async function runAuthRequest(options: Record<string, any>, cmd: Command, secret?: {
+  context: CLIContext;
   owner: string;
   requested: PermissionEntry[];
   presentUrl(approvalUrl: string, agent: string): string;
@@ -997,9 +998,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           throw new CLIError("INVALID_ARGUMENT", "--timeout requires --grant and cannot be combined with --paste or --device: only the approval request link can be left and resumed.", ExitCode.USAGE_ERROR);
         }
         const deadlineMs = options.timeout === undefined ? undefined : Date.now() + parseApprovalTimeout(options.timeout);
-        const globalOpts = cmd.optsWithGlobals();
         // Without --grant, the request records the host it is for and no session is restored.
-        const ctx = await ProfileManager.resolveContext(globalOpts, options.grant ? {} : { storedSession: "unused" });
+        const ctx = secret?.context ?? await ProfileManager.resolveContext(cmd.optsWithGlobals(), options.grant ? {} : { storedSession: "unused" });
         const initialSnapshot = options.grant ? await readProfileSnapshot(ctx.profile) : undefined;
         const profile = initialSnapshot?.profile ?? await ProfileManager.getProfile(ctx.profile);
         if (options.paste && (!options.grant || options.device || resolveProfilePosture(profile) !== "owner-openkey")) {

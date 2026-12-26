@@ -2322,22 +2322,24 @@ export async function runSecretsRequest(
           if (/^(?:0|0+[sm])$/.test(timeout)) {
             throw new CLIError("INVALID_TIMEOUT", `--timeout must be longer than zero. Omit it for a ${defaultTimeout} wait, or use a duration up to 9m.`, ExitCode.USAGE_ERROR);
           }
+          const saveOnly = async () => {
+            const message = "Access was not requested. This link saves the secret; request access separately in OpenKey.";
+            outputJson({ url: link.url, names: link.names, owner: link.owner, accessRequested: false, message });
+            if (!shouldOutputJson()) console.error(message);
+            if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
+            process.exitCode = ExitCode.USAGE_ERROR;
+          };
+          const host = combinedSecretNodeOrigin(ctx.host);
+          if (host === undefined) return saveOnly();
           const name = link.names[0]!;
           const space = `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`;
           const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, name, { space });
           return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout }, cmd, {
-            owner: link.owner, requested, open: Boolean(options.open),
+            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), saveOnly,
             async beforeCreate(host) {
               if (!(await secretManagerSupportsAccess(link.url, host))) {
                 throw new CLIError("SECRET_REQUEST_SAVE_ONLY", "Secret Manager does not offer combined access for this node.", ExitCode.USAGE_ERROR);
               }
-            },
-            async saveOnly() {
-              const message = "Access was not requested. This link saves the secret; request access separately in OpenKey.";
-              outputJson({ url: link.url, names: link.names, owner: link.owner, accessRequested: false, message });
-              if (!shouldOutputJson()) console.error(message);
-              if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
-              process.exitCode = ExitCode.USAGE_ERROR;
             },
             async reportAccess(node, grant) {
               // This probe uses only the agent's installed grant. Never include the value or raw node errors.
@@ -2379,6 +2381,12 @@ export async function runSecretsRequest(
       }
 }
 
+function combinedSecretNodeOrigin(host: string): string | undefined {
+  // Check the raw URL first: the parser can erase a dot path or empty credentials.
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(host)) return undefined;
+  try { return new URL(host).origin; } catch { return undefined; }
+}
+
 async function secretManagerSupportsAccess(url: string, host: string): Promise<boolean> {
   try {
     const response = await fetch(new URL("/request/access.json", url), {
@@ -2387,7 +2395,7 @@ async function secretManagerSupportsAccess(url: string, host: string): Promise<b
     if (response.ok && /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
       const marker = await response.json() as { secretRequestAccess?: unknown; nodeOrigin?: unknown } | null;
       return marker?.secretRequestAccess === 1 && typeof marker.nodeOrigin === "string" &&
-        new URL(marker.nodeOrigin).origin === new URL(host).origin;
+        new URL(marker.nodeOrigin).origin === host;
     }
   } catch { /* Older or unreachable Secret Manager: keep the save-only flow. */ }
   return false;

@@ -76,13 +76,14 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     }
     expect((await run('init', '--name', 'test-agent', '--key-only')).code).toBe(0);
     const args = ['secrets', 'request', 'API_KEY', '--owner', owner, '--requester', 'Test Agent', '--with-access', '--timeout', '1s'];
-    const first = await run(...args);
+    const capitals = nodeOrigin.replace('localhost', 'LOCALHOST');
+    const first = await run(...args, '--host', `${nodeOrigin}/`);
     expect(first.code).toBe(8);
     const link = new URL(first.body.pending.approvalUrl);
     expect(link.origin).toBe(manager);
     expect(new URLSearchParams(link.hash.slice(1)).get('approval')).toMatch(/^\/a\//);
     marker = { secretRequestAccess: 0, nodeOrigin };
-    const resumed = await run(...args);
+    const resumed = await run(...args, '--host', capitals);
     expect(resumed.code).toBe(8);
     expect(resumed.body.pending.approvalUrl).toBe(link.href);
     expect({ probes, starts }).toEqual({ probes: 1, starts: 1 });
@@ -104,6 +105,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     if (parsed.form !== 'short' || !record) throw new Error('test expected one signed approval link');
     const opened = await openLinkRecord(record, parsed.key);
     const requested = opened.value as unknown as OpenKeyApprovalRequestV1;
+    expect(requested.nodeOrigin).toBe(nodeOrigin);
     const wasm = new NodeWasmBindings();
     const spaceId = wasm.makeSpaceId(address, 1, 'secrets');
     const keyResource = `urn:tinycloud:encryption:${owner}:default/secrets/api_key`;
@@ -133,7 +135,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     const ciphertext = Buffer.concat([cipher.update(result), cipher.final(), cipher.getAuthTag()]).toString('base64url');
     delivery = { expiresAt: new Date(Date.now() + 600_000).toISOString(),
       relay: { version: 1, algorithm: 'ECDH-P256-A256GCM', ephemeralPublicJwk: relayPublicJwkOf(ephemeral), nonce: nonce.toString('base64url'), ciphertext } };
-    const collected = await run(...args);
+    const collected = await run(...args, '--host', `${capitals}/`);
     expect(collected.code).toBe(0);
     expect(collected.body.added).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: 'vault/secrets/API_KEY', actions: ['tinycloud.kv/get'] }),
@@ -175,8 +177,29 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     const nonJson = await run('secrets', 'request', 'WRONG_MEDIA', '--owner', owner, '--with-access');
     expect(nonJson.code).toBe(2);
     expect(nonJson.body.accessRequested).toBe(false);
+
+    mediaType = 'application/json';
+    for (const [name, host] of [['CAPITALS', capitals], ['BOTH', `${capitals}/`]] as const) {
+      const firstWithHost = await run('secrets', 'request', name, '--owner', owner, '--with-access', '--host', host);
+      expect(firstWithHost.code).toBe(8);
+      expect(firstWithHost.body.pending.approvalUrl).toContain('#approval=');
+    }
+    const beforeInvalidHosts = { probes, starts };
+    for (const host of [
+      `${nodeOrigin}/proxy`,
+      `${nodeOrigin}/.`,
+      `${nodeOrigin}?mode=proxy`,
+      `${nodeOrigin}#proxy`,
+      nodeOrigin.replace('://', '://user@'),
+    ]) {
+      const refused = await run('secrets', 'request', 'NOT_AN_ORIGIN', '--owner', owner, '--with-access', '--host', host);
+      expect(refused.code).toBe(2);
+      expect(refused.body.accessRequested).toBe(false);
+      expect(new URL(refused.body.url).hash).toBe('');
+    }
+    expect({ probes, starts }).toEqual(beforeInvalidHosts);
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });
   }
-}, 25_000);
+}, 40_000);
