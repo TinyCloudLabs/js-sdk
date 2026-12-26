@@ -1,13 +1,19 @@
-import { principalDidEquals, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
+import { parsePkhDid, parseSignedCompactUcanAttenuation, principalDid } from "@tinycloud/sdk-core";
+import { signedCompactUcanExpiry, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
 import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { ExitCode } from "../config/constants.js";
 import { CLIError, cliErrorFromService, wrapError } from "../output/errors.js";
 import { safeInline } from "../output/safe-text.js";
+import { feedAgentPermissions } from "./connection.js";
+
+const MAX_PAGES = 16;
+const MAX_CANCELLATION_ROUNDS = 3;
+const REPLACED_KEY_NOTE = "Access given with a replaced sign-in key may not appear in these checks. This key can't cancel it. It can still work until its grant expires; there is no fixed lifetime limit in days.";
 
 interface GrantOutcome {
   cid: string;
   expiresAt: string | null;
-  status: "revoked" | "already_revoked" | "expired" | "not_found" | "not_revoked";
+  status: "revoked" | "already_revoked" | "expired" | "not_found" | "not_revoked" | "unreadable" | "separate";
   code?: string;
   reason?: string;
 }
@@ -18,7 +24,9 @@ interface FeedDisconnectResult {
   cid?: string;
   revoked: boolean;
   nodeHadNoGrant?: true;
-  removed: boolean;
+  /** Null when the final registry read did not return a result. */
+  removed: boolean | null;
+  /** All grants within the scope of the completed checks have ended. */
   complete: boolean;
   grants: GrantOutcome[];
   notes: string[];
@@ -31,152 +39,246 @@ interface DisconnectOptions {
   revoke(cid: string): Promise<void>;
 }
 
-function readAuthorization(value: string | undefined) {
+function readableDid(did: string): string | undefined {
+  if (typeof did !== "string" || /\s|\p{C}/u.test(did)) return;
   try {
-    const parsed: unknown = value === undefined ? undefined : JSON.parse(value);
+    const principal = principalDid(did);
+    if (principal.startsWith("did:pkh:eip155:") && !parsePkhDid(principal)) return;
+    return principal;
+  } catch { return undefined; }
+}
+
+/** Verified proof, not a transport field, identifies the signing key of a portable Feed grant. */
+export function readFeedGrantIssuer(cid: string, authorization: string) {
+  const { payload } = parseSignedCompactUcanAttenuation(authorization, cid);
+  const issuer = readableDid(payload.iss);
+  const audience = readableDid(payload.aud);
+  if (!issuer || !audience) throw new Error("Unreadable Feed grant identity");
+  return { issuer, audience, attenuation: payload.att };
+}
+
+interface GrantRecord {
+  cid: string;
+  expiresAt: string | null;
+  issuer?: string;
+  audience?: string;
+  attenuation?: Record<string, Record<string, unknown>>;
+  status?: AccountDelegationRecord["status"];
+}
+
+function readAuthorization(value: string): GrantRecord | undefined {
+  try {
+    const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== "object" || !("cid" in parsed) || typeof parsed.cid !== "string" || !parsed.cid) return;
-    return {
-      cid: parsed.cid,
-      issuer: "delegatorDID" in parsed && typeof parsed.delegatorDID === "string" ? parsed.delegatorDID : undefined,
-      expiresAt: "expiry" in parsed && typeof parsed.expiry === "string" && Number.isFinite(Date.parse(parsed.expiry))
-        ? new Date(parsed.expiry).toISOString() : null,
-    };
-  } catch {
-    return undefined;
-  }
+    if ("delegationHeader" in parsed) {
+      const header = parsed.delegationHeader;
+      if (!header || typeof header !== "object" || !("Authorization" in header) || typeof header.Authorization !== "string") return;
+      return { cid: parsed.cid, ...readFeedGrantIssuer(parsed.cid, header.Authorization),
+        expiresAt: signedCompactUcanExpiry(header.Authorization)?.toISOString() ?? null };
+    }
+    const expires = "expiry" in parsed && typeof parsed.expiry === "string" ? Date.parse(parsed.expiry) : NaN;
+    return { cid: parsed.cid, expiresAt: Number.isFinite(expires) ? new Date(expires).toISOString() : null };
+  } catch { return undefined; }
+}
+
+async function readRow(registry: FeedDatabase, table: "feed_agents" | "feed_agent_bindings", agentId: string) {
+  const columns = table === "feed_agents" ? ", authorization_json" : "";
+  const found = await registry.query<string>(`SELECT agent_did, output_resource, response_resource${columns} FROM ${table} WHERE agent_id = ?`, [agentId]);
+  if (found.ok) return found.data.rows[0];
+  if (!/no such table/i.test(found.error.message)) throw cliErrorFromService(found.error);
+  return undefined;
 }
 
 export async function disconnectFeedAgent(
   registry: FeedDatabase, agentId: string, signerDid: string, { space, query, accountList, revoke }: DisconnectOptions,
 ): Promise<{ result: FeedDisconnectResult; failure?: CLIError }> {
-  const found = await registry.query<string>(
-    "SELECT agent_did, output_resource, response_resource, authorization_json FROM feed_agents WHERE agent_id = ?", [agentId],
-  );
-  if (!found.ok && !/no such table/i.test(found.error.message)) throw cliErrorFromService(found.error);
-  const row = found.ok ? found.data.rows[0] : undefined;
-  const authorization = row?.[3];
-  let binding = row;
+  let row = await readRow(registry, "feed_agents", agentId);
+  const binding = row ?? await readRow(registry, "feed_agent_bindings", agentId);
   if (!binding) {
-    // The binding outlives the registry row and keeps retries scoped to the same DID and resources.
-    const reserved = await registry.query<string>(
-      "SELECT agent_did, output_resource, response_resource FROM feed_agent_bindings WHERE agent_id = ?", [agentId],
-    );
-    if (!reserved.ok && !/no such table/i.test(reserved.error.message)) throw cliErrorFromService(reserved.error);
-    binding = reserved.ok ? reserved.data.rows[0] : undefined;
+    throw new CLIError("FEED_AGENT_NOT_FOUND", `No agent is connected under the feed token "${safeInline(agentId)}". Nothing was changed.`, ExitCode.NOT_FOUND);
   }
-  if (!binding) {
-    throw new CLIError("FEED_AGENT_NOT_FOUND", `No agent is connected under the feed token "${agentId}". Nothing was changed.`, ExitCode.NOT_FOUND);
-  }
-
-  const [did, output, responses] = binding;
-  const feedResources = new Set([`${space}/sql/${output}`, `${space}/sql/${responses}`, `${space}/hooks/sql/${responses}`]);
-  const latest = readAuthorization(authorization);
-  const candidates = new Map<string, AccountDelegationRecord | undefined>();
-  if (latest) candidates.set(latest.cid, undefined);
-  const notes: string[] = [];
+  const did = readableDid(binding[0]);
+  const signer = readableDid(signerDid);
+  const resources = feedAgentPermissions(space, { outputResource: binding[1], responseResource: binding[2] });
+  const expected = new Map(resources.map(({ service, path, actions }) => [`${space}/${service.slice("tinycloud.".length)}/${path}`, new Set(actions)]));
+  const outcomes = new Map<string, GrantOutcome>();
+  const candidates = new Map<string, GrantRecord>();
+  const recorded = new Set<string>();
+  const separate = new Map<string, GrantOutcome>();
+  const notes = new Set([REPLACED_KEY_NOTE, "Separate permissions are not changed."]);
+  const matchesBundle = (permissions: readonly { resource: string; actions: readonly string[] }[]) =>
+    permissions.length === expected.size && new Set(permissions.map(({ resource }) => resource)).size === expected.size &&
+    permissions.every(({ resource, actions }) => {
+      const allowed = expected.get(resource);
+      return allowed !== undefined && allowed.size === new Set(actions).size && actions.every(action => allowed.has(action));
+    });
   let failure: CLIError | undefined;
+  let latest: string | undefined;
+  let removed: boolean | null = !row;
 
-  // Listing this key's grants needs no additional authority. Account listing is supplementary:
-  // it can expose grants from other sign-in keys only where existing account permissions and indexing allow it.
-  for (const direction of accountList ? ["issued", "granted"] as const : ["issued"] as const) {
-    const seen = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await query({ direction, space, limit: 100, cursor });
-      if (!page.ok || (page.data.nextCursor !== undefined && seen.has(page.data.nextCursor))) {
+  const unreadable = (cid?: string) => {
+    const message = cid ? `Grant ${safeInline(cid)} couldn't be read.` : "The Feed registry entry couldn't be read.";
+    notes.add(message);
+    failure ??= new CLIError("FEED_GRANT_UNREADABLE", message);
+    if (cid && !outcomes.has(cid)) outcomes.set(cid, { cid, expiresAt: null, status: "unreadable", reason: message });
+  };
+  let lastAuthorization: string | undefined;
+  let lastRegistryCid: string | undefined;
+  const rememberRegistryGrant = (current: string[] | undefined) => {
+    if (!current) return;
+    if (current[3] === lastAuthorization && current[0] === binding[0] && current[1] === binding[1] && current[2] === binding[2]) return lastRegistryCid;
+    lastAuthorization = current[3];
+    lastRegistryCid = undefined;
+    const grant = readAuthorization(current[3]);
+    if (!did || readableDid(current[0]) !== did || current[1] !== binding[1] || current[2] !== binding[2] ||
+      !grant || (grant.audience !== undefined && grant.audience !== did) ||
+      (grant.attenuation && !matchesBundle(Object.entries(grant.attenuation).map(([resource, actions]) => ({ resource, actions: Object.keys(actions) }))))) {
+      unreadable(grant?.cid);
+      return;
+    }
+    latest ??= grant.cid;
+    recorded.add(grant.cid);
+    const listed = candidates.get(grant.cid);
+    candidates.set(grant.cid, { ...listed, ...grant, expiresAt: listed?.expiresAt ?? grant.expiresAt });
+    lastRegistryCid = grant.cid;
+    return grant.cid;
+  };
+  rememberRegistryGrant(row);
+  if (!did || !signer) unreadable();
+
+  for (let round = 0; ; round++) {
+    // Account visibility is supplementary; the issuing key's list includes grants from other devices using that key.
+    for (const direction of accountList ? ["issued", "granted"] as const : ["issued"] as const) {
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      for (let pageNumber = 1; ; pageNumber++) {
+        const page = await query({ direction, space, limit: 100, cursor });
+        if (page.ok) {
+          for (const grant of page.data.items) {
+            const issuer = readableDid(grant.delegatorDid);
+            const audience = readableDid(grant.delegateDid);
+            if (!issuer || !audience) { unreadable(grant.cid); continue; }
+            // A Feed connection has the exact bundle. A grant with additional or different actions is separate.
+            const expiresAt = grant.expiresAt?.toISOString() ?? null;
+            if (audience === did && matchesBundle(grant.resources)) {
+              const signed = recorded.has(grant.cid) ? candidates.get(grant.cid) : undefined;
+              if (signed?.issuer && signed.issuer !== issuer) { unreadable(grant.cid); continue; }
+              candidates.set(grant.cid, { cid: grant.cid, issuer, status: grant.status, expiresAt });
+            } else if (recorded.has(grant.cid)) {
+              unreadable(grant.cid);
+            } else if (audience === did && grant.status !== "expired" && grant.status !== "revoked" && grant.status !== "ancestor_revoked" &&
+              grant.resources.some(({ resource, actions }) => actions.some(action => expected.get(resource)?.has(action)))) {
+              const reason = "This grant also gives Feed access but is not a Feed connection grant. It wasn't changed.";
+              separate.set(grant.cid, { cid: grant.cid, expiresAt, status: "separate", reason });
+            } else {
+              separate.delete(grant.cid);
+            }
+          }
+          cursor = page.data.nextCursor;
+          if (cursor === undefined) break;
+          if (pageNumber < MAX_PAGES && !seen.has(cursor)) { seen.add(cursor); continue; }
+        }
         const source = direction === "issued" ? "this sign-in key's" : "the account's";
-        const reason = !page.ok ? page.error.code : "INVALID_CURSOR";
-        notes.push(`Could not finish listing ${source} grants (${reason}). Other grants may remain.`);
-        failure ??= new CLIError("FEED_GRANT_LIST_INCOMPLETE", `Could not finish listing ${source} grants. Run feed disconnect again.`,
+        const reason = !page.ok ? page.error.code : seen.has(cursor!) ? "INVALID_CURSOR" : "PAGE_LIMIT";
+        notes.add(`Couldn't finish checking ${source} grants (${reason}). Other grants may remain.`);
+        failure ??= new CLIError("FEED_GRANT_LIST_INCOMPLETE", `Couldn't finish checking ${source} grants.`,
           !page.ok && page.error.code !== "UNSUPPORTED_OPERATION" ? cliErrorFromService(page.error).exitCode : ExitCode.NODE_ERROR);
         break;
       }
-      for (const grant of page.data.items) {
-        if (grant.cid === latest?.cid || (principalDidEquals(grant.delegateDid, did) && grant.resources.length > 0 &&
-          grant.resources.every(({ resource }) => feedResources.has(resource)))) {
-          candidates.set(grant.cid, grant);
-        }
-      }
-      cursor = page.data.nextCursor;
-      if (cursor !== undefined) seen.add(cursor);
-    } while (cursor !== undefined);
-  }
-  notes.push("Grants issued with other sign-in keys may not be visible. Separate permissions are not changed.");
-  if (row && !latest) {
-    const message = "The Feed registry entry has no readable grant ID. Its access and expiry could not be confirmed.";
-    notes.push(message);
-    failure ??= new CLIError("FEED_GRANT_UNREADABLE", message);
-  }
-
-  const grants: GrantOutcome[] = [];
-  for (const [cid, grant] of candidates) {
-    const recorded = cid === latest?.cid ? latest : undefined;
-    const expiresAt = grant ? grant.expiresAt?.toISOString() ?? null : recorded?.expiresAt ?? null;
-    const outcome = { cid, expiresAt };
-    if (grant?.status === "revoked" || grant?.status === "ancestor_revoked" || grant?.status === "expired") {
-      grants.push({ ...outcome, status: grant.status === "expired" ? "expired" : "already_revoked" });
-      continue;
     }
+
+    // Read after listing: connect activates a grant before writing its registry entry.
     try {
-      await revoke(cid);
-      grants.push({ ...outcome, status: "revoked" });
+      row = await readRow(registry, "feed_agents", agentId);
+      removed = !row;
     } catch (error) {
-      const cause = wrapError(error);
-      if (cause.code === "TARGET_NOT_FOUND" && grant === undefined) {
-        grants.push({ ...outcome, status: "not_found" });
+      row = undefined;
+      removed = null;
+      failure ??= wrapError(error);
+      notes.add("Couldn't read the final Feed registry entry.");
+    }
+    const currentCid = rememberRegistryGrant(row);
+    const pending = [...candidates.values()].filter(({ cid }) => !outcomes.has(cid));
+    if (round > 0 && pending.length === 0 && (!row || failure || separate.size > 0)) break;
+    if (round === MAX_CANCELLATION_ROUNDS) {
+      const message = "This agent is reconnecting right now. Stop the reconnects, then run feed disconnect again.";
+      failure ??= new CLIError("FEED_CONNECTION_CHANGED", message);
+      notes.add(message);
+      for (const { cid, expiresAt } of pending) {
+        outcomes.set(cid, { cid, expiresAt, status: "not_revoked", code: "FEED_CONNECTION_CHANGED", reason: "The connection changed during disconnect." });
+      }
+      break;
+    }
+
+    // Start with the grant named by the registry where present, preserving the per-grant receipt on partial failure.
+    if (currentCid) pending.sort((a, b) => Number(b.cid === currentCid) - Number(a.cid === currentCid));
+    for (const { cid, expiresAt, issuer, status } of pending) {
+      const elapsed = status === "expired" && expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+      const ended = elapsed ? "expired" : status === "revoked" || status === "ancestor_revoked" ? "already_revoked" : undefined;
+      const outcome = { cid, expiresAt };
+      if (ended && issuer !== undefined && issuer !== signer) {
+        outcomes.set(cid, { ...outcome, status: ended });
         continue;
       }
-      const issuer = grant?.delegatorDid ?? recorded?.issuer;
-      const reason = cause.code === "REVOKE_UNAUTHORIZED"
-        ? issuer && !principalDidEquals(issuer, signerDid) ? "Issued with a different sign-in key." : "The node refused cancellation with this sign-in key."
-        : `The node did not confirm cancellation (${cause.code}).`;
-      grants.push({ ...outcome, status: "not_revoked", code: cause.code, reason });
-      failure ??= new CLIError(cause.code, reason, cause.exitCode);
+      try {
+        await revoke(cid);
+        outcomes.set(cid, { ...outcome, status: ended ?? "revoked" });
+      } catch (error) {
+        const cause = wrapError(error);
+        if (cause.code === "TARGET_NOT_FOUND" && status === undefined) {
+          outcomes.set(cid, { ...outcome, status: "not_found" });
+          continue;
+        }
+        const reason = cause.code === "REVOKE_UNAUTHORIZED"
+          ? issuer && issuer !== signer ? "Issued with a different sign-in key." : "This sign-in key couldn't cancel the grant."
+          : `The node didn't confirm cancellation (${cause.code}).`;
+        outcomes.set(cid, { ...outcome, status: "not_revoked", code: cause.code, reason });
+        failure ??= new CLIError(cause.code, reason, cause.exitCode, { hint: cause.code === "REVOKE_UNAUTHORIZED" && issuer && issuer !== signer
+          ? "Use the issuing profile if it still has that key. Otherwise the grant ends at its expiry."
+          : "Run feed disconnect again with the same profile." });
+      }
+    }
+    if (row && !failure && separate.size === 0) {
+      const deleted = await registry.execute("DELETE FROM feed_agents WHERE agent_id = ? AND authorization_json = ?", [agentId, row[3]]);
+      if (!deleted.ok) {
+        failure = cliErrorFromService(deleted.error);
+        notes.add("Couldn't remove the Feed registry entry.");
+      }
     }
   }
 
-  let removed = !row;
-  if (row && !failure) {
-    // Don't remove a connection that was replaced after this command read it.
-    const deletion = await registry.execute("DELETE FROM feed_agents WHERE agent_id = ? AND authorization_json = ?", [agentId, authorization!]);
-    if (!deletion.ok) {
-      failure = cliErrorFromService(deletion.error);
-    } else if (deletion.data.changes === 1) {
-      removed = true;
-    } else {
-      const current = await registry.query<string>("SELECT authorization_json FROM feed_agents WHERE agent_id = ?", [agentId]);
-      if (!current.ok) failure = cliErrorFromService(current.error);
-      else if (current.data.rows.length === 0) removed = true;
-      else {
-        const message = "The Feed connection changed during disconnect. Run feed disconnect again.";
-        failure = new CLIError("FEED_CONNECTION_CHANGED", message);
-        const replacement = readAuthorization(current.data.rows[0]?.[0]);
-        if (replacement) grants.push({ cid: replacement.cid, expiresAt: replacement.expiresAt, status: "not_revoked", code: failure.code, reason: message });
-      }
-    }
-    if (failure) notes.push(failure.code === "FEED_CONNECTION_CHANGED" ? failure.message : "Could not confirm removal of the Feed registry entry.");
-  }
+  if (separate.size > 0) failure ??= new CLIError("FEED_SEPARATE_ACCESS", "A separate grant still gives Feed access. It wasn't changed.");
+  const grants = [...outcomes.values(), ...separate.values()];
   if (grants.some(({ status }) => status === "revoked" || status === "already_revoked")) {
-    notes.push("Already-open notification streams can signal until their tickets expire (at most the node's configured limit, 5 minutes by default). These streams do not grant Feed reads or writes.");
+    notes.add("Already-open notifications may signal until their tickets expire (at most the node's limit, five minutes by default). They don't carry Feed data or allow writes.");
   }
-  const latestStatus = latest && grants.find(({ cid }) => cid === latest.cid)?.status;
+  const latestStatus = latest && outcomes.get(latest)?.status;
   return {
     result: {
-      agentId, ...(latest ? { cid: latest.cid } : {}), revoked: latestStatus === "revoked" || latestStatus === "already_revoked",
-      ...(latestStatus === "not_found" ? { nodeHadNoGrant: true } : {}), removed, complete: failure === undefined, grants, notes,
+      agentId, ...(latest ? { cid: latest } : {}), revoked: latestStatus === "revoked" || latestStatus === "already_revoked",
+      ...(latestStatus === "not_found" ? { nodeHadNoGrant: true } : {}), removed, complete: failure === undefined, grants, notes: [...notes],
     },
     failure,
   };
 }
 
 export function formatFeedDisconnect({ agentId, complete, removed, grants, notes }: FeedDisconnectResult): string {
-  const labels = { revoked: "Cancelled", already_revoked: "Already cancelled", expired: "Expired", not_found: "Not on this node" };
+  const labels = { revoked: "Cancelled", already_revoked: "Cancellation confirmed", expired: "Expired", not_found: "Not on this node" };
+  const remaining = grants.filter(grant => grant.status === "not_revoked" || grant.status === "unreadable" || grant.status === "separate");
+  const reconnecting = notes.some(note => note.startsWith("This agent is reconnecting right now."));
+  const differentKey = remaining.some(grant => grant.reason === "Issued with a different sign-in key.");
   return [
-    complete ? `Disconnected ${agentId}. No known Feed grants remain.` : `Disconnect incomplete for ${agentId}.`,
-    ...grants.map(({ cid, status, expiresAt, reason }) => status === "not_revoked"
-      ? `${safeInline(cid)}: Not cancelled. ${reason} Access may remain ${expiresAt ? `until ${expiresAt}` : "(expiry unknown)"}.`
-      : `${safeInline(cid)}: ${labels[status]}${status === "expired" && expiresAt ? ` at ${expiresAt}` : ""}.`),
-    removed ? "Feed registry entry is absent." : "Feed registry entry was kept.",
+    complete ? `Known Feed access ended for ${safeInline(agentId)}.` : `Feed access was not fully disconnected for ${safeInline(agentId)}.`,
+    complete ? "No grant found by these checks still gives access." : "Some Feed access may still work.",
+    ...new Set(remaining.map(({ expiresAt, reason }) => `${expiresAt ? `Access may continue until ${expiresAt}.` : "An expiry date couldn't be confirmed."}${reason ? ` ${reason}` : ""}`)),
     ...notes,
-  ].join("\n");
+    reconnecting ? null : complete ? "No action is needed for the grants checked." : differentKey
+      ? "Use the issuing profile if it still has that key. Otherwise wait for the grant to expire."
+      : remaining.some(grant => grant.status === "separate") ? "Review the separate grant before cancelling it."
+      : "Run feed disconnect again with the same profile.",
+    removed === null ? "The registry entry couldn't be checked." : removed ? "The registry entry is absent." : "The registry entry is still present.",
+    ...(grants.length === 0 ? [] : ["Grants:", ...grants.map(({ cid, status, expiresAt }) =>
+      `  ${safeInline(cid)}: ${status === "unreadable" ? "Couldn't be read" : status === "not_revoked" ? "Cancellation not confirmed" : status === "separate" ? "Separate grant, not changed" : labels[status]}` +
+      (expiresAt && (status === "expired" || status === "not_revoked" || status === "separate") ? ` (${expiresAt})` : "") + ".")]),
+  ].filter(line => line !== null).join("\n");
 }

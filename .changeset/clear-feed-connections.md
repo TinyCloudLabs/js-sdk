@@ -1,7 +1,8 @@
 ---
 "@tinycloud/cli": patch
+"@tinycloud/node-sdk": minor
 ---
 
-`tinycloud feed disconnect` cancels known Feed grants and reports each grant's outcome.
+Feed reconciles grant cancellations and reports remaining access; the CLI opts in to newest-grant selection and one revocation retry for imported SQL and hook grants in the Node SDK.
 
 Details: TC-3150

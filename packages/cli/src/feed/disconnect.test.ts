@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { connectFeedAgent } from "./connection";
-import { disconnectFeedAgent } from "./disconnect";
+import { disconnectFeedAgent, formatFeedDisconnect } from "./disconnect";
 import { ExitCode } from "../config/constants";
 import { CLIError } from "../output/errors";
 import { revokeIssuedDelegation } from "../commands/delegation";
@@ -155,7 +155,11 @@ test("disconnect cancels scoped grants from readable pages without claiming a co
     const entry = {
       cid: "other-feed-grant", direction: "granted" as const, delegateDid: source.agentDid, delegatorDid: "did:key:issuer",
       parents: [], issuedAt: null, notBefore: null, expiresAt: null, status: "active" as const,
-      resources: [{ resource: `${source.output.spaceId}/sql/${source.output.database}`, actions: ["tinycloud.sql/read"], caveats: [] }],
+      resources: [
+        { resource: `${source.output.spaceId}/sql/${source.output.database}`, actions: ["tinycloud.sql/read", "tinycloud.sql/write"], caveats: [] },
+        { resource: `${source.output.spaceId}/sql/${source.responses.database}`, actions: ["tinycloud.sql/read"], caveats: [] },
+        { resource: `${source.output.spaceId}/hooks/sql/${source.responses.database}`, actions: ["tinycloud.hooks/subscribe"], caveats: [] },
+      ],
     };
     const { result, failure } = await disconnectFeedAgent(handle, source.sourceId, "did:key:issuer", {
       space: source.output.spaceId, accountList: false, revoke: async () => undefined,
@@ -171,23 +175,52 @@ test("disconnect cancels scoped grants from readable pages without claiming a co
     expect(result).toMatchObject({ complete: false, removed: false, grants: [
       { cid: "latest", status: "revoked" },
       { cid: "other-feed-grant", status: "revoked" },
+      { cid: "bundled-with-other-resources", status: "separate" },
     ] });
     expect(await rows(handle, "feed_agents")).toEqual([["demo"]]);
   } finally { close(); }
 });
 
-test("a replacement registered during disconnect keeps its registry entry and is reported", async () => {
+test("a replacement registered during disconnect is cancelled before the registry entry is removed", async () => {
   const { handle, close } = sqliteHandle();
   try {
     await connectFeedAgent(handle, source, async () => ({ cid: "first" }));
-    const { result, failure } = await disconnect(handle, source.sourceId, async () => {
-      await connectFeedAgent(handle, source, async () => ({ cid: "replacement", expiry: "2030-01-02T03:04:05.000Z" }));
+    const { result, failure } = await disconnect(handle, source.sourceId, async (cid) => {
+      if (cid === "first") await connectFeedAgent(handle, source, async () => ({ cid: "replacement", expiry: "2030-01-02T03:04:05.000Z" }));
     });
-    expect(failure).toMatchObject({ code: "FEED_CONNECTION_CHANGED" });
-    expect(result).toMatchObject({ complete: false, removed: false, grants: [
+    expect(failure).toBeUndefined();
+    expect(result).toMatchObject({ complete: true, removed: true, grants: [
       { cid: "first", status: "revoked" },
-      { cid: "replacement", status: "not_revoked", expiresAt: "2030-01-02T03:04:05.000Z" },
+      { cid: "replacement", status: "revoked", expiresAt: "2030-01-02T03:04:05.000Z" },
     ] });
-    expect(await rows(handle, "feed_agents")).toEqual([["demo"]]);
+    expect(await rows(handle, "feed_agents")).toEqual([]);
   } finally { close(); }
+});
+
+test("disconnect stops at the listing budget even with distinct cursors", async () => {
+  const { handle, close } = sqliteHandle();
+  try {
+    await connectFeedAgent(handle, source, async () => ({ cid: "latest" }));
+    let page = 0;
+    const { result, failure } = await disconnectFeedAgent(handle, source.sourceId, "did:key:issuer", {
+      space: source.output.spaceId, accountList: false, revoke: async () => undefined,
+      query: async ({ cursor }) => {
+        page = Number(cursor ?? 0) + 1;
+        return { ok: true, data: { schemaVersion: 2, items: [], ...(page < 24 && { nextCursor: String(page) }) } };
+      },
+    });
+    expect(failure).toMatchObject({ code: "FEED_GRANT_LIST_INCOMPLETE", exitCode: 7 });
+    expect(page).toBeLessThan(24);
+    expect(result).toMatchObject({ removed: false, complete: false, grants: [{ cid: "latest", status: "revoked" }] });
+  } finally { close(); }
+});
+
+test("human disconnect output leads with checked access and escapes display values", () => {
+  const text = formatFeedDisconnect({
+    agentId: "demo\u001b[0m", complete: true, removed: true, revoked: true, notes: ["Separate permissions are not changed."],
+    grants: [{ cid: "fixture-grant", expiresAt: null, status: "revoked" }],
+  });
+  expect(text.startsWith("Known Feed access ended for demo\\u{1b}[0m.")).toBe(true);
+  expect(text).not.toContain("\u001b");
+  expect(text.indexOf("Separate permissions")).toBeLessThan(text.indexOf("fixture-grant"));
 });

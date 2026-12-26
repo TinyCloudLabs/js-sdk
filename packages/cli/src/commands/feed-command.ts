@@ -78,9 +78,9 @@ slash prefix and output are explicit; source get/sync grants are separate from f
 
   agentOptions(feed.command("disconnect").description("Owner: cancel an agent's known Feed grants and remove its registry entry"))
     .addHelpText("after", `
-Checks the Feed registry and the node's delegation records. Uses this profile's sign-in key without requesting approval.
-Reports each grant and any known expiry for access that could not be cancelled. The registry entry is removed only when
-no known grants remain and the issuing key's listing is complete. The token stays reserved for the same agent DID.
+Checks the Feed registry and the node's delegation records using this profile's sign-in key, without requesting approval.
+Reports remaining access and known expiry dates. Access given with a replaced key may be invisible and can work until it expires.
+The registry entry is removed only when the checks finish and no known Feed grants remain. The token stays reserved for the same agent DID.
 `)
     .action(async (options, command) => (await import("./feed.js")).runFeedDisconnect(options, command));
 

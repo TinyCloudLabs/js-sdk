@@ -17,6 +17,8 @@ const binary = process.env.TC_REPLICATION_E2E_NODE_BIN;
 const entry = join(import.meta.dir, "../index.ts");
 const preload = join(import.meta.dir, "../../../operations/test-support/test-bootstrap.mjs");
 
+type Listed = { cid: string; delegateDid: string; delegatorDid: string; status: string };
+
 describe.skipIf(!binary)("Feed disconnect on a local node", () => {
   const wasm = new NodeWasmBindings();
   const privateKey = randomBytes(32).toString("hex");
@@ -25,6 +27,10 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
   let local: LocalNode;
   let gateway: Bun.Server<undefined>;
   let refuseRevoke = false;
+  let editListing: ((items: Listed[]) => void | Promise<void>) | undefined;
+  let paginatedListing: { items: Listed[]; nextCursor: string } | undefined;
+  let listingPages = 0;
+  let observedProofs: string[] | undefined;
   let root: string;
   let space: string;
   let address: string;
@@ -131,14 +137,28 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     registry = startUnregisteredLocationRegistry();
     local = await startLocalNode(binary!, join(root, "node-"));
     gateway = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
+      hostname: "127.0.0.1", port: 0, idleTimeout: 120,
       async fetch(request) {
         const { pathname, search } = new URL(request.url);
         if (pathname === "/revoke" && refuseRevoke) {
           refuseRevoke = false;
           return new Response("Temporarily unavailable", { status: 502 });
         }
-        return fetch(new Request(`${local.host}${pathname}${search}`, request));
+        if (observedProofs && pathname === "/invoke") {
+          const claims = request.headers.get("authorization")?.split(".")[1];
+          if (claims) {
+            const { prf } = JSON.parse(Buffer.from(claims, "base64url").toString("utf8"));
+            if (prf?.length === 1) observedProofs.push(prf[0]);
+          }
+        }
+        if (pathname === "/delegation/query" && paginatedListing) {
+          return Response.json({ ...paginatedListing, nextCursor: String(++listingPages) });
+        }
+        const response = await fetch(new Request(`${local.host}${pathname}${search}`, request), { keepalive: false });
+        if (pathname !== "/delegation/query" || !editListing || !response.ok) return response;
+        const listed = await response.json() as { items: Listed[] };
+        await editListing(listed.items);
+        return Response.json(listed);
       },
     });
     address = await signer.getAddress();
@@ -216,6 +236,133 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     ) });
   }, 90_000);
 
+  test("one agent chooses the latest import for each Feed and tries another valid grant after cancellation", async () => {
+    const agent = sdk();
+    const a = "choice-a";
+    const b = "choice-b";
+    const a1 = await connect("owner", a, agent.did, "30m");
+    const b1 = await connect("owner", b, agent.did, "30m");
+    const a2 = await renew(a, agent.did, "2h");
+    const b2 = await renew(b, agent.did, "2h");
+    const { jwk, verificationMethod } = (await agent.useDelegation(a1)).restorable;
+    await profile("chooser", jwk, verificationMethod);
+    for (const grant of [a1, b1, a2, b2]) {
+      const file = join(root, "chooser-grant.json");
+      await writeFile(file, JSON.stringify({ ...grant, host: gateway.url.origin }), { mode: 0o600 });
+      const imported = await cli("chooser", "auth", "import", file);
+      if (imported.exitCode !== 0) {
+        const { code, message } = JSON.parse(imported.stderr).error;
+        throw new Error(`Feed grant import failed: ${code} ${String(message).match(/\([a-z_]+\)/)?.[0] ?? ""}`);
+      }
+    }
+    const selected = async (token: string) => {
+      observedProofs = [];
+      try {
+        expect((await cli("chooser", "feed", "responses", "--agent", token)).exitCode).toBe(0);
+        return observedProofs;
+      } finally { observedProofs = undefined; }
+    };
+    expect(await selected(a)).toEqual([a2.cid]);
+    expect(await selected(b)).toEqual([b2.cid]);
+    unwrap(await issuing.delegationManager.revokeIssued(a2.cid));
+    unwrap(await issuing.delegationManager.revokeIssued(b2.cid));
+    expect(await selected(a)).toEqual([a2.cid, a1.cid]);
+    expect(await selected(b)).toEqual([b2.cid, b1.cid]);
+  }, 90_000);
+
+  test("a listing with an unreadable identity does not prevent cancellation of readable grants", async () => {
+    const agent = sdk();
+    const token = "readable-feed";
+    const grant = await connect("owner", token, agent.did, "1h");
+    const malformed = await renew(token, agent.did, "2h");
+    editListing = items => {
+      for (const item of items) if (item.cid === malformed.cid) item.delegatorDid = "unreadable";
+    };
+    try {
+      const result = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(result.exitCode).toBe(1);
+      expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining([
+        expect.objectContaining({ cid: malformed.cid, status: "unreadable" }),
+        expect.objectContaining({ cid: grant.cid, status: "revoked" }),
+      ]) });
+    } finally { editListing = undefined; }
+    expect((await (await access(agent, grant, token)).read()).ok).toBe(false);
+  }, 90_000);
+
+  test("the node confirms cancellation of the issuing key's grant independently of the listing", async () => {
+    const agent = sdk();
+    const token = "confirmed-feed";
+    const grant = await connect("owner", token, agent.did, "1h");
+    const pair = unwrap(feedResourceNames(FEED_PREFIX, token));
+    const separate = (await issuing.delegateTo(agent.did.split("#", 1)[0]!, [
+      { service: "tinycloud.sql", space, path: pair.outputResource, actions: ["tinycloud.sql/schema"] },
+    ], { requireActivation: true })).delegation;
+    editListing = items => {
+      for (const item of items) if (item.cid === grant.cid) item.status = "revoked";
+    };
+    try {
+      expect((await cli("owner", "feed", "disconnect", "--agent", token)).exitCode).toBe(0);
+    } finally { editListing = undefined; }
+    const outcomes = unwrap(await issuing.delegationManager.queryAllIssued({ space }));
+    expect(outcomes.find(({ cid }) => cid === grant.cid)?.status).toBe("revoked");
+    expect(outcomes.find(({ cid }) => cid === separate.cid)?.status).toBe("active");
+  }, 90_000);
+
+  test("an unfinished paginated listing leaves the registry intact after cancelling the listed grant", async () => {
+    const agent = sdk();
+    const token = "paged-feed";
+    const grant = await connect("owner", token, agent.did, "1h");
+    const page = unwrap(await issuing.delegationManager.query({ direction: "issued", space }));
+    paginatedListing = { ...JSON.parse(JSON.stringify(page)), nextCursor: "" };
+    listingPages = 0;
+    try {
+      const result = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(result.exitCode).toBe(7);
+      expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining([
+        expect.objectContaining({ cid: grant.cid, status: "revoked" }),
+      ]) });
+      expect(listingPages).toBe(32);
+    } finally { paginatedListing = undefined; }
+    expect((await (await access(agent, grant, token)).read()).ok).toBe(false);
+  }, 90_000);
+
+  test("disconnect reconciles one new connection and reports a connection that keeps changing", async () => {
+    const agent = sdk();
+    const token = "reconnecting-feed";
+    await connect("owner", token, agent.did, "1h");
+    expect((await cli("owner", "feed", "disconnect", "--agent", token)).exitCode).toBe(0);
+    let next: PortableDelegation | undefined;
+    editListing = async () => { if (!next) next = await renew(token, agent.did, "1h"); };
+    try {
+      const settled = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(settled.exitCode).toBe(0);
+      expect(settled.json()).toMatchObject({ removed: true, grants: expect.arrayContaining([
+        expect.objectContaining({ cid: next!.cid, status: "revoked" }),
+      ]) });
+    } finally { editListing = undefined; }
+    const pair = unwrap(feedResourceNames(FEED_PREFIX, token));
+    const recipient = agent.did.split("#", 1)[0]!;
+    const db = issuing.sqlForSpace(space).db(FEED_REGISTRY);
+    let count = 0;
+    editListing = async () => {
+      const { delegation } = await issuing.delegateTo(recipient, feedAgentPermissions(space, pair),
+        { expiry: ++count * 1000 + 1_800_000, requireActivation: true });
+      unwrap(await db.execute(`INSERT INTO feed_agents (agent_id, agent_did, label, output_resource, response_resource, authorization_json)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (agent_id) DO UPDATE SET authorization_json = excluded.authorization_json`,
+      [token, recipient, token, pair.outputResource, pair.responseResource, JSON.stringify(delegation)]));
+    };
+    try {
+      const busy = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(busy.exitCode).toBe(1);
+      expect(busy.json()).toMatchObject({ complete: false, removed: false });
+      expect(JSON.parse(busy.stderr).error.message).toMatch(/reconnecting right now/);
+      expect(count).toBe(4);
+      const current = unwrap(await issuing.sqlForSpace(space).db(FEED_REGISTRY)
+        .query<string>("SELECT agent_id FROM feed_agents WHERE agent_id = ?", [token]));
+      expect(current.rows).toEqual([[token]]);
+    } finally { editListing = undefined; }
+  }, 90_000);
+
   test("a refused cancellation leaves only that grant for a retry", async () => {
     const agent = sdk();
     const token = "retry-feed";
@@ -261,6 +408,29 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     ]) });
     expect((await live.read()).ok).toBe(false);
     expect((await live.write()).ok).toBe(false);
+  }, 90_000);
+
+  test("registry provenance identifies the issuer even without an account listing", async () => {
+    const agent = sdk();
+    const token = "prior-key-feed";
+    const otherOwner = await owner("fresh-key");
+    const previous = await connect("owner", token, agent.did, "1h");
+    const db = issuing.sqlForSpace(space).db(FEED_REGISTRY);
+    const [stored] = unwrap(await db.query<string>("SELECT authorization_json FROM feed_agents WHERE agent_id = ?", [token])).rows[0]!;
+    const provenance = JSON.parse(stored!);
+    expect(provenance.delegatorDID).toBe(issuing.sessionDid.split("#", 1)[0]);
+    delete provenance.delegatorDID;
+    unwrap(await db.execute("UPDATE feed_agents SET authorization_json = ? WHERE agent_id = ?", [JSON.stringify(provenance), token]));
+    const other = await cli("fresh-key", "feed", "disconnect", "--agent", token);
+    expect(other.exitCode).toBe(5);
+    expect(other.json()).toMatchObject({ complete: false, grants: [
+      expect.objectContaining({ cid: previous.cid, reason: "Issued with a different sign-in key." }),
+    ] });
+    expect(otherOwner.sessionDid).not.toBe(issuing.sessionDid);
+    await connect("fresh-key", token, agent.did, "1h");
+    const current = await cli("fresh-key", "feed", "disconnect", "--agent", token);
+    expect(current.exitCode).toBe(0);
+    expect(current.json().notes.join("\n")).toMatch(/replaced sign-in key.*no fixed lifetime limit/);
   }, 90_000);
 
   test("a grant issued with another sign-in key remains reported until the issuing key cancels it", async () => {
