@@ -1,6 +1,6 @@
 import {
   scopeCovers
-} from "./chunk-6SGCRSHR.js";
+} from "./chunk-PDF7FGHH.js";
 import "./chunk-GHRMMBVK.js";
 import "./chunk-RJR6ABIO.js";
 import "./chunk-HK46JWQV.js";
@@ -6481,4 +6481,4 @@ async function onboardingHandoff(permissions, approvalCid, authenticatedNode) {
 export {
   onboardingHandoff
 };
-//# sourceMappingURL=onboarding-handoff-IKKZ7OG6.js.map
+//# sourceMappingURL=onboarding-handoff-LXGA7SAS.js.map

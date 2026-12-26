@@ -199,7 +199,7 @@
     },
     "packages/cli": {
       "name": "@tinycloud/cli",
-      "version": "1.31.0",
+      "version": "1.31.1",
       "bin": {
         "tc": "./bin/tinycloud",
         "tinycloud": "./bin/tinycloud",
@@ -253,7 +253,7 @@
     },
     "packages/mcp": {
       "name": "@tinycloud/mcp",
-      "version": "0.21.3",
+      "version": "0.21.4",
       "bin": {
         "tinycloud-mcp": "./bin/tinycloud-mcp",
         "tinycloud-mcp-http": "./bin/tinycloud-mcp-http",

@@ -1,6 +1,6 @@
 import {
   loadCommand
-} from "./chunks/chunk-ULA7DBQ7.js";
+} from "./chunks/chunk-LOKSWUSK.js";
 import {
   ProfileManager
 } from "./chunks/chunk-HALLRJED.js";
