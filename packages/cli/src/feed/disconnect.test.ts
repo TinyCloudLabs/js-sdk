@@ -181,6 +181,42 @@ test("disconnect cancels scoped grants from readable pages without claiming a co
   } finally { close(); }
 });
 
+test("separate access is scoped to the agent's Feed, space and owner", async () => {
+  const { handle, close } = sqliteHandle();
+  try {
+    await connectFeedAgent(handle, source, async () => ({ cid: "latest" }));
+    const address = "0xaBcdAbCdABcDabcDaBCDAbcdABcdAbCdABcDABCd";
+    const space = `tinycloud:pkh:eip155:1:${address}:applications`;
+    const lower = `tinycloud:pkh:eip155:1:${address.toLowerCase()}:applications`;
+    const expiry = new Date("2099-01-02T03:04:05.000Z");
+    const grant = (cid: string, resource: string, action: string) => ({
+      cid, direction: "issued" as const, delegateDid: source.agentDid, delegatorDid: "did:key:issuer",
+      parents: [], issuedAt: null, notBefore: null, expiresAt: expiry, status: "active" as const,
+      resources: [{ resource, actions: [action], caveats: [] }],
+    });
+    const output = source.output.database;
+    const items = [
+      grant("space-wide", `${lower}/sql/`, "tinycloud.sql/read"),
+      grant("wildcard", `${space}/sql/${output}`, "tinycloud.sql/*"),
+      grant("hook", `${space}/hooks/sql`, "tinycloud.hooks/list"),
+      grant("neighbour", `${space}/sql/${output}2`, "tinycloud.sql/*"),
+      grant("neighbour-with-underscore", `${space}/sql/${output}_1`, "tinycloud.sql/*"),
+      grant("partial-name", `${space}/sql/${output.slice(0, -1)}`, "tinycloud.sql/*"),
+      grant("another-space", `${space.replace(/:applications$/, ":private")}/sql/`, "tinycloud.sql/*"),
+      grant("another-owner", `tinycloud:pkh:eip155:1:0x${"a".repeat(40)}:applications/sql/`, "tinycloud.sql/*"),
+    ];
+    const { result, failure } = await disconnectFeedAgent(handle, source.sourceId, "did:key:issuer", {
+      space, accountList: false, revoke: async () => undefined,
+      query: async () => ({ ok: true, data: { schemaVersion: 2, items } }),
+    });
+    expect(failure).toMatchObject({ code: "FEED_SEPARATE_ACCESS" });
+    expect(result).toMatchObject({ complete: false, removed: false, grants: [
+      { cid: "latest", status: "revoked" },
+      ...["space-wide", "wildcard", "hook"].map(cid => ({ cid, status: "separate", expiresAt: expiry.toISOString() })),
+    ] });
+  } finally { close(); }
+});
+
 test("a replacement registered during disconnect is cancelled before the registry entry is removed", async () => {
   const { handle, close } = sqliteHandle();
   try {
@@ -197,20 +233,25 @@ test("a replacement registered during disconnect is cancelled before the registr
   } finally { close(); }
 });
 
-test("disconnect stops at the listing budget even with distinct cursors", async () => {
+test.each([
+  { name: "distinct cursors", requestLimit: 16 },
+  { name: "a repeated cursor", requestLimit: 2 },
+])("disconnect stops listing at the bound for $name", async ({ requestLimit }) => {
   const { handle, close } = sqliteHandle();
   try {
     await connectFeedAgent(handle, source, async () => ({ cid: "latest" }));
-    let page = 0;
+    let requests = 0;
     const { result, failure } = await disconnectFeedAgent(handle, source.sourceId, "did:key:issuer", {
       space: source.output.spaceId, accountList: false, revoke: async () => undefined,
       query: async ({ cursor }) => {
-        page = Number(cursor ?? 0) + 1;
-        return { ok: true, data: { schemaVersion: 2, items: [], ...(page < 24 && { nextCursor: String(page) }) } };
+        requests++;
+        const page = Number(cursor ?? 0) + 1;
+        const nextCursor = requestLimit === 2 ? "1" : String(page);
+        return { ok: true, data: { schemaVersion: 2, items: [], ...(requests < 40 && { nextCursor }) } };
       },
     });
     expect(failure).toMatchObject({ code: "FEED_GRANT_LIST_INCOMPLETE", exitCode: 7 });
-    expect(page).toBeLessThan(24);
+    expect(requests).toBe(requestLimit);
     expect(result).toMatchObject({ removed: false, complete: false, grants: [{ cid: "latest", status: "revoked" }] });
   } finally { close(); }
 });

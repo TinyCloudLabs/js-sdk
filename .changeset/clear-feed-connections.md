@@ -3,6 +3,6 @@
 "@tinycloud/node-sdk": minor
 ---
 
-Feed reconciles grant cancellations and reports remaining access; the CLI opts in to newest-grant selection and one revocation retry for imported SQL and hook grants in the Node SDK.
+`tinycloud feed disconnect` cancels the Feed connection grants it finds and tells you what access remains and when it expires, if known. It leaves separate grants in place. The Node SDK's opt-in `preferNewestDelegations` option uses the newest covering imported SQL or hook grant and tries one alternative if the node confirms that grant was cancelled.
 
 Details: TC-3150

@@ -17,7 +17,10 @@ const binary = process.env.TC_REPLICATION_E2E_NODE_BIN;
 const entry = join(import.meta.dir, "../index.ts");
 const preload = join(import.meta.dir, "../../../operations/test-support/test-bootstrap.mjs");
 
-type Listed = { cid: string; delegateDid: string; delegatorDid: string; status: string };
+type Listed = {
+  cid: string; delegateDid: string; delegatorDid: string; status: string; expiresAt: string | null;
+  resources: { resource: string; actions: string[]; caveats: unknown[] }[];
+};
 
 describe.skipIf(!binary)("Feed disconnect on a local node", () => {
   const wasm = new NodeWasmBindings();
@@ -273,8 +276,8 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
   test("a listing with an unreadable identity does not prevent cancellation of readable grants", async () => {
     const agent = sdk();
     const token = "readable-feed";
-    const grant = await connect("owner", token, agent.did, "1h");
-    const malformed = await renew(token, agent.did, "2h");
+    const malformed = await connect("owner", token, agent.did, "1h");
+    const grant = await renew(token, agent.did, "2h");
     editListing = items => {
       for (const item of items) if (item.cid === malformed.cid) item.delegatorDid = "unreadable";
     };
@@ -289,23 +292,98 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
     expect((await (await access(agent, grant, token)).read()).ok).toBe(false);
   }, 90_000);
 
-  test("the node confirms cancellation of the issuing key's grant independently of the listing", async () => {
+  test("the recorded grant keeps its signed expiry and is cancelled despite listing discrepancies", async () => {
     const agent = sdk();
-    const token = "confirmed-feed";
+    const token = "recorded-feed";
+    const grant = await connect("owner", token, agent.did, "1h");
+    const live = await access(agent, grant, token);
+    editListing = items => {
+      for (const item of items) if (item.cid === grant.cid) item.delegatorDid = "unreadable";
+    };
+    try {
+      refuseRevoke = true;
+      const refused = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.json()).toMatchObject({ complete: false, removed: false, grants: [
+        { cid: grant.cid, status: "not_revoked", expiresAt: grant.expiry.toISOString() },
+      ] });
+
+      editListing = items => {
+        for (const item of items) if (item.cid === grant.cid) item.expiresAt = null;
+      };
+      refuseRevoke = true;
+      const noListedExpiry = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(noListedExpiry.json()).toMatchObject({ complete: false, removed: false, grants: [
+        { cid: grant.cid, status: "not_revoked", expiresAt: grant.expiry.toISOString() },
+      ] });
+
+      editListing = items => {
+        for (const item of items) if (item.cid === grant.cid) item.resources[0]!.resource = `${space}/sql/unrelated`;
+      };
+      const cancelled = await cli("owner", "feed", "disconnect", "--agent", token);
+      expect(cancelled.exitCode).toBe(1);
+      expect(cancelled.json()).toMatchObject({ complete: false, removed: false, grants: [
+        { cid: grant.cid, status: "revoked", expiresAt: grant.expiry.toISOString() },
+      ] });
+    } finally {
+      editListing = undefined;
+      refuseRevoke = false;
+    }
+    expect((await live.read()).ok).toBe(false);
+    expect((await live.write()).ok).toBe(false);
+  }, 90_000);
+
+  test("separate Feed permissions are reported with expiry and not cancelled", async () => {
+    const agent = sdk();
+    const token = "demo";
     const grant = await connect("owner", token, agent.did, "1h");
     const pair = unwrap(feedResourceNames(FEED_PREFIX, token));
-    const separate = (await issuing.delegateTo(agent.did.split("#", 1)[0]!, [
-      { service: "tinycloud.sql", space, path: pair.outputResource, actions: ["tinycloud.sql/schema"] },
-    ], { requireActivation: true })).delegation;
+    const recipient = agent.did.split("#", 1)[0]!;
+    const issue = async (path: string, actions: string[]) =>
+      (await issuing.delegateTo(recipient, [{ service: "tinycloud.sql", space, path, actions }],
+        { expiry: "30m", requireActivation: true })).delegation;
+    const prefix = await issue(`${FEED_PREFIX}/`, ["tinycloud.sql/read", "tinycloud.sql/write"]);
+    const schema = await issue(pair.outputResource, ["tinycloud.sql/schema"]);
+    const responses = await issue(pair.responseResource, ["tinycloud.sql/write"]);
+    const neighbours = [];
+    for (const name of ["demo2", "demo_1", "dem"]) {
+      const { outputResource } = unwrap(feedResourceNames(FEED_PREFIX, name));
+      neighbours.push(await issue(outputResource, ["tinycloud.sql/read"]));
+    }
+
+    const result = await cli("owner", "feed", "disconnect", "--agent", token);
+    expect(result.exitCode).toBe(1);
+    expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining([
+      expect.objectContaining({ cid: grant.cid, status: "revoked" }),
+      ...[prefix, schema, responses].map(grant => expect.objectContaining({
+        cid: grant.cid, status: "separate", expiresAt: grant.expiry.toISOString(),
+      })),
+    ]) });
+    expect(result.json().grants).toHaveLength(4);
+    const outcomes = unwrap(await issuing.delegationManager.queryAllIssued({ space }));
+    for (const { cid } of [prefix, schema, responses, ...neighbours]) {
+      expect(outcomes.find(grant => grant.cid === cid)?.status).toBe("active");
+    }
+    const retained = await access(agent, prefix, token);
+    expect((await retained.read()).ok).toBe(true);
+    expect((await retained.write()).ok).toBe(true);
+  }, 90_000);
+
+  test("cancellation is confirmed for older grants as well as the recorded grant", async () => {
+    const agent = sdk();
+    const token = "confirmed-feed";
+    const older = await connect("owner", token, agent.did, "30m");
+    const latest = await renew(token, agent.did, "1h");
     editListing = items => {
-      for (const item of items) if (item.cid === grant.cid) item.status = "revoked";
+      for (const item of items) if (item.cid === older.cid) item.status = "revoked";
     };
     try {
       expect((await cli("owner", "feed", "disconnect", "--agent", token)).exitCode).toBe(0);
     } finally { editListing = undefined; }
     const outcomes = unwrap(await issuing.delegationManager.queryAllIssued({ space }));
-    expect(outcomes.find(({ cid }) => cid === grant.cid)?.status).toBe("revoked");
-    expect(outcomes.find(({ cid }) => cid === separate.cid)?.status).toBe("active");
+    for (const { cid } of [older, latest]) {
+      expect(outcomes.find(grant => grant.cid === cid)?.status).toBe("revoked");
+    }
   }, 90_000);
 
   test("an unfinished paginated listing leaves the registry intact after cancelling the listed grant", async () => {
@@ -321,7 +399,7 @@ describe.skipIf(!binary)("Feed disconnect on a local node", () => {
       expect(result.json()).toMatchObject({ complete: false, removed: false, grants: expect.arrayContaining([
         expect.objectContaining({ cid: grant.cid, status: "revoked" }),
       ]) });
-      expect(listingPages).toBe(32);
+      expect(listingPages).toBe(16);
     } finally { paginatedListing = undefined; }
     expect((await (await access(agent, grant, token)).read()).ok).toBe(false);
   }, 90_000);

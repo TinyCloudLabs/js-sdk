@@ -1,4 +1,4 @@
-import { parsePkhDid, parseSignedCompactUcanAttenuation, principalDid } from "@tinycloud/sdk-core";
+import { CAPABILITY_REGISTRY, isCapabilitySubset, parsePkhDid, parseSignedCompactUcanAttenuation, principalDid, spaceIdsEqual } from "@tinycloud/sdk-core";
 import { signedCompactUcanExpiry, type AccountDelegationRecord, type TinyCloudNode } from "@tinycloud/node-sdk";
 import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { ExitCode } from "../config/constants.js";
@@ -100,18 +100,45 @@ export async function disconnectFeedAgent(
   const did = readableDid(binding[0]);
   const signer = readableDid(signerDid);
   const resources = feedAgentPermissions(space, { outputResource: binding[1], responseResource: binding[2] });
-  const expected = new Map(resources.map(({ service, path, actions }) => [`${space}/${service.slice("tinycloud.".length)}/${path}`, new Set(actions)]));
+  const expected = new Map(resources.map(({ service, path, actions }) => [`${service.slice("tinycloud.".length)}/${path}`, new Set(actions)]));
+  const feedOperations = resources.flatMap(({ service, path }) =>
+    CAPABILITY_REGISTRY.filter(entry => entry.service === service && !entry.urn.endsWith("/*"))
+      .map(({ urn }) => ({ service, path, actions: [urn] })));
+  const relativeResource = (resource: string) => {
+    const slash = resource.indexOf("/");
+    return slash >= 0 && spaceIdsEqual(space, resource.slice(0, slash)) ? resource.slice(slash + 1) : undefined;
+  };
   const outcomes = new Map<string, GrantOutcome>();
+  const unreadableListings = new Map<string, GrantOutcome>();
   const candidates = new Map<string, GrantRecord>();
-  const recorded = new Set<string>();
+  const recorded = new Map<string, GrantRecord>();
   const separate = new Map<string, GrantOutcome>();
   const notes = new Set([REPLACED_KEY_NOTE, "Separate permissions are not changed."]);
-  const matchesBundle = (permissions: readonly { resource: string; actions: readonly string[] }[]) =>
-    permissions.length === expected.size && new Set(permissions.map(({ resource }) => resource)).size === expected.size &&
-    permissions.every(({ resource, actions }) => {
-      const allowed = expected.get(resource);
-      return allowed !== undefined && allowed.size === new Set(actions).size && actions.every(action => allowed.has(action));
-    });
+  const matchesBundle = (permissions: readonly { resource: string; actions: readonly string[] }[]) => {
+    if (permissions.length !== expected.size) return false;
+    const seen = new Set<string>();
+    for (const { resource, actions } of permissions) {
+      const relative = relativeResource(resource);
+      if (relative === undefined || seen.has(relative)) return false;
+      const allowed = expected.get(relative);
+      if (allowed === undefined || allowed.size !== new Set(actions).size || !actions.every(action => allowed.has(action))) return false;
+      seen.add(relative);
+    }
+    return true;
+  };
+  const coversFeed = (grant: AccountDelegationRecord) => grant.resources.some(({ resource, actions }) => {
+    // A grant on a fragment does not cover the whole resource. The node ignores URI queries for scope matching.
+    const relative = resource.includes("#") ? undefined : relativeResource(resource.split("?", 1)[0]!);
+    if (relative === undefined) return false;
+    const slash = relative.indexOf("/");
+    const service = `tinycloud.${slash < 0 ? relative : relative.slice(0, slash)}`;
+    const path = slash < 0 ? "" : relative.slice(slash + 1);
+    return feedOperations.some(operation => operation.service === service && isCapabilitySubset([operation], [{
+      service, actions,
+      // Hook capability paths can name a whole segment (for example `hooks/sql`).
+      path: service === "tinycloud.hooks" && path && path !== operation.path && !path.endsWith("/") ? `${path}/` : path,
+    }]).subset);
+  });
   let failure: CLIError | undefined;
   let latest: string | undefined;
   let removed: boolean | null = !row;
@@ -120,7 +147,7 @@ export async function disconnectFeedAgent(
     const message = cid ? `Grant ${safeInline(cid)} couldn't be read.` : "The Feed registry entry couldn't be read.";
     notes.add(message);
     failure ??= new CLIError("FEED_GRANT_UNREADABLE", message);
-    if (cid && !outcomes.has(cid)) outcomes.set(cid, { cid, expiresAt: null, status: "unreadable", reason: message });
+    if (cid) unreadableListings.set(cid, { cid, expiresAt: null, status: "unreadable", reason: message });
   };
   let lastAuthorization: string | undefined;
   let lastRegistryCid: string | undefined;
@@ -137,46 +164,31 @@ export async function disconnectFeedAgent(
       return;
     }
     latest ??= grant.cid;
-    recorded.add(grant.cid);
-    const listed = candidates.get(grant.cid);
-    candidates.set(grant.cid, { ...listed, ...grant, expiresAt: listed?.expiresAt ?? grant.expiresAt });
+    recorded.set(grant.cid, grant);
+    candidates.set(grant.cid, grant);
+    separate.delete(grant.cid);
     lastRegistryCid = grant.cid;
     return grant.cid;
   };
   rememberRegistryGrant(row);
   if (!did || !signer) unreadable();
 
+  const directions = accountList ? ["issued", "granted"] as const : ["issued"] as const;
+  let listingBoundReached = false;
   for (let round = 0; ; round++) {
+    const pages: AccountDelegationRecord[][] = [];
     // Account visibility is supplementary; the issuing key's list includes grants from other devices using that key.
-    for (const direction of accountList ? ["issued", "granted"] as const : ["issued"] as const) {
+    for (const direction of listingBoundReached ? [] : directions) {
       const seen = new Set<string>();
       let cursor: string | undefined;
       for (let pageNumber = 1; ; pageNumber++) {
         const page = await query({ direction, space, limit: 100, cursor });
         if (page.ok) {
-          for (const grant of page.data.items) {
-            const issuer = readableDid(grant.delegatorDid);
-            const audience = readableDid(grant.delegateDid);
-            if (!issuer || !audience) { unreadable(grant.cid); continue; }
-            // A Feed connection has the exact bundle. A grant with additional or different actions is separate.
-            const expiresAt = grant.expiresAt?.toISOString() ?? null;
-            if (audience === did && matchesBundle(grant.resources)) {
-              const signed = recorded.has(grant.cid) ? candidates.get(grant.cid) : undefined;
-              if (signed?.issuer && signed.issuer !== issuer) { unreadable(grant.cid); continue; }
-              candidates.set(grant.cid, { cid: grant.cid, issuer, status: grant.status, expiresAt });
-            } else if (recorded.has(grant.cid)) {
-              unreadable(grant.cid);
-            } else if (audience === did && grant.status !== "expired" && grant.status !== "revoked" && grant.status !== "ancestor_revoked" &&
-              grant.resources.some(({ resource, actions }) => actions.some(action => expected.get(resource)?.has(action)))) {
-              const reason = "This grant also gives Feed access but is not a Feed connection grant. It wasn't changed.";
-              separate.set(grant.cid, { cid: grant.cid, expiresAt, status: "separate", reason });
-            } else {
-              separate.delete(grant.cid);
-            }
-          }
+          pages.push(page.data.items);
           cursor = page.data.nextCursor;
           if (cursor === undefined) break;
           if (pageNumber < MAX_PAGES && !seen.has(cursor)) { seen.add(cursor); continue; }
+          listingBoundReached = true;
         }
         const source = direction === "issued" ? "this sign-in key's" : "the account's";
         const reason = !page.ok ? page.error.code : seen.has(cursor!) ? "INVALID_CURSOR" : "PAGE_LIMIT";
@@ -198,7 +210,32 @@ export async function disconnectFeedAgent(
       notes.add("Couldn't read the final Feed registry entry.");
     }
     const currentCid = rememberRegistryGrant(row);
-    const pending = [...candidates.values()].filter(({ cid }) => !outcomes.has(cid));
+    for (const page of pages) {
+      for (const grant of page) {
+        const { cid, status } = grant;
+        const registryGrant = recorded.get(cid);
+        const issuer = readableDid(grant.delegatorDid);
+        const audience = readableDid(grant.delegateDid);
+        const expiresAt = grant.expiresAt?.toISOString() ?? null;
+        const feedBundle = audience === did && matchesBundle(grant.resources);
+        if (!issuer || !audience ||
+          (registryGrant && (!feedBundle ||
+            (registryGrant.issuer !== undefined && registryGrant.issuer !== issuer)))) {
+          unreadable(cid);
+          continue;
+        }
+        if (feedBundle) {
+          candidates.set(cid, { cid, issuer, status, expiresAt: registryGrant?.issuer ? registryGrant.expiresAt : expiresAt });
+        } else if (audience === did && status !== "expired" && status !== "revoked" && status !== "ancestor_revoked" && coversFeed(grant)) {
+          const reason = "This grant also gives Feed access but is not a Feed connection grant. It wasn't changed.";
+          separate.set(cid, { cid, expiresAt, status: "separate", reason });
+        } else {
+          separate.delete(cid);
+        }
+      }
+    }
+    const pending = [...candidates.values()].filter(({ cid }) =>
+      !outcomes.has(cid) && (recorded.has(cid) || !unreadableListings.has(cid)));
     if (round > 0 && pending.length === 0 && (!row || failure || separate.size > 0)) break;
     if (round === MAX_CANCELLATION_ROUNDS) {
       const message = "This agent is reconnecting right now. Stop the reconnects, then run feed disconnect again.";
@@ -212,11 +249,15 @@ export async function disconnectFeedAgent(
 
     // Start with the grant named by the registry where present, preserving the per-grant receipt on partial failure.
     if (currentCid) pending.sort((a, b) => Number(b.cid === currentCid) - Number(a.cid === currentCid));
-    for (const { cid, expiresAt, issuer, status } of pending) {
+    for (const candidate of pending) {
+      const { cid } = candidate;
+      const registryGrant = recorded.get(cid);
+      const { issuer, expiresAt } = registryGrant?.issuer ? registryGrant : candidate;
+      const status = unreadableListings.has(cid) ? undefined : candidate.status;
       const elapsed = status === "expired" && expiresAt !== null && Date.parse(expiresAt) <= Date.now();
       const ended = elapsed ? "expired" : status === "revoked" || status === "ancestor_revoked" ? "already_revoked" : undefined;
       const outcome = { cid, expiresAt };
-      if (ended && issuer !== undefined && issuer !== signer) {
+      if (!registryGrant && ended && issuer !== undefined && issuer !== signer) {
         outcomes.set(cid, { ...outcome, status: ended });
         continue;
       }
@@ -225,7 +266,11 @@ export async function disconnectFeedAgent(
         outcomes.set(cid, { ...outcome, status: ended ?? "revoked" });
       } catch (error) {
         const cause = wrapError(error);
-        if (cause.code === "TARGET_NOT_FOUND" && status === undefined) {
+        if (cause.code === "REVOKE_UNAUTHORIZED" && issuer !== undefined && issuer !== signer && ended) {
+          outcomes.set(cid, { ...outcome, status: ended });
+          continue;
+        }
+        if (cause.code === "TARGET_NOT_FOUND" && candidate.status === undefined && !unreadableListings.has(cid)) {
           outcomes.set(cid, { ...outcome, status: "not_found" });
           continue;
         }
@@ -248,7 +293,7 @@ export async function disconnectFeedAgent(
   }
 
   if (separate.size > 0) failure ??= new CLIError("FEED_SEPARATE_ACCESS", "A separate grant still gives Feed access. It wasn't changed.");
-  const grants = [...outcomes.values(), ...separate.values()];
+  const grants = [...outcomes.values(), ...[...unreadableListings.values()].filter(({ cid }) => !outcomes.has(cid) && !separate.has(cid)), ...separate.values()];
   if (grants.some(({ status }) => status === "revoked" || status === "already_revoked")) {
     notes.add("Already-open notifications may signal until their tickets expire (at most the node's limit, five minutes by default). They don't carry Feed data or allow writes.");
   }

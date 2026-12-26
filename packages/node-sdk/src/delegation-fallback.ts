@@ -49,7 +49,8 @@ export class DelegationFallback {
         typeof init.body !== "string" || !/\/(?:invoke|hooks\/tickets)\/?$/.test(new URL(url).pathname) ||
         !confirmsRevocation(await response.clone().json().catch(() => undefined), tracked.cid) || init.signal?.aborted) return response;
       this.forget(tracked.cid);
-      const fresh = authorization(tracked.remint());
+      let fresh: string | undefined;
+      try { fresh = authorization(tracked.remint()); } catch { return response; }
       if (!fresh) return response;
       const headers = (Array.isArray(init.headers) ? init.headers : Object.entries(init.headers ?? {}))
         .map(([name, value]): [string, string] => [name, name.toLowerCase() === "authorization" ? fresh : value]);
