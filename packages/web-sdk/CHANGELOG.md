@@ -1,5 +1,13 @@
 # @tinycloudlabs/web-sdk
 
+## 3.40.1
+
+### Patch Changes
+
+- eda7d9f: The account panel shows Local TinyCloud only when it can turn local discovery on or off.
+
+  Details: TC-2564
+
 ## 3.40.0
 
 ### Minor Changes
