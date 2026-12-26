@@ -59,7 +59,7 @@ import type {
 } from "../contract.js";
 import { operationError, type OperationErrorCode } from "../errors.js";
 import { openProfileShareHistory } from "../share-history.js";
-import { resolveGenericKvSpace } from "./exploration.js";
+import { resolveGenericKvSpace, runtimeContext } from "./exploration.js";
 import { executeShareEmailOperation, type ShareEmailInput, type ShareEmailOutput } from "./share-email.js";
 
 const SHARE_ORIGIN = "https://share.tinycloud.xyz";
@@ -751,9 +751,8 @@ export async function executeShareOpen(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    const ownerSpaceId = node.restorableSession?.spaceId;
-    if (ownerSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to read artifacts from.");
-    const store = kvArtifactStore(node.kvForSpace(ownerSpaceId));
+    // The space planShareOpen names: a connection's own session can be for another one.
+    const store = kvArtifactStore(node.kvForSpace(resolveGenericKvSpace(runtimeContext(context), "default")));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);
@@ -1064,9 +1063,8 @@ export async function executeShareManage(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    const ownerSpaceId = node.restorableSession?.spaceId;
-    if (ownerSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to list artifacts from.");
-    const store = kvArtifactStore(node.kvForSpace(ownerSpaceId));
+    // The space planShareManage names, as in executeShareOpen.
+    const store = kvArtifactStore(node.kvForSpace(resolveGenericKvSpace(runtimeContext(context), "default")));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);

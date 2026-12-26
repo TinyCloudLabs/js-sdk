@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { createServer as createPortServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
+import { ownerFullAccess, serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
 
 import { RemoteTenantStore } from "./remote-store.js";
 import { deriveRequesterKey } from "./requester-keys.js";
@@ -1427,6 +1427,47 @@ test.skipIf(!nodeBinary)(`${resourcePath} saves a first personal record with sep
   expect(await call(readTool, { keys: [key] })).toMatchObject({ status: "ok", output: { records: [{ key, outcome: "NOT_FOUND" }] } });
 }, 60_000);
 }
+
+test.skipIf(!nodeBinary)("/mcp opens an artifact the owner already has and lists its versions after one approval", async () => {
+  const host = await startLocalNode(nodeBinary!);
+  installMcpRegistryFixture(host);
+  const owner = new TinyCloudNode({
+    host, ...ownerFullAccess("default"), privateKey: REQUESTER_KEY, wasmBindings: new NodeWasmBindings(),
+    domain: "mcp.test", autoCreateSpace: true, enablePublicSpace: false,
+  });
+  await owner.signIn();
+  const kv = owner.kvForSpace(await owner.hostOwnedSpace("default"));
+  const artifactId = "art_0123456789abcdef";
+  const bytes = new TextEncoder().encode("# Plan");
+  const version = `artifacts/${artifactId}/versions/1`;
+  expect((await kv.put(`${version}/plan.md`, bytes, { contentType: "text/markdown" })).ok).toBe(true);
+  expect((await kv.put(`${version}/manifest.json`, {
+    v: 1, files: [{ path: "plan.md", sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength }],
+    createdAt: "2026-12-26T00:00:00.000Z", parent: null,
+  })).ok).toBe(true);
+
+  const { app, client, stateDir } = await startHostedMcp({ nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)] });
+  const call = async (name: string, args: Record<string, unknown>) =>
+    record((await client.callTool({ name, arguments: args })).structuredContent);
+  const first = await call("connect_account", {});
+  const [tenantId] = await readdir(join(stateDir, "tenants"));
+  const approve = async (url: string) => {
+    const link = await openKeyRedirect(app, url);
+    const body = await openKeyApprovalBody({ redirect: link, tenantStateRoot: join(stateDir, "tenants", tenantId!), privateKey: REQUESTER_KEY });
+    await activateOnNode(host, body);
+    const { id } = await fakeOpenKey().approve(link, body);
+    expect(await fakeOpenKey().delivery(id, () => call("connect_account", {}))).toEqual({ status: "stored" });
+  };
+  await approve(String(first.approvalUrl));
+  const asked = await call("open_share", { artifactId });
+  expect(asked.status).toBe("authority_required");
+  await approve(String(record(asked.approval).url));
+
+  expect(await call("open_share", { artifactId }))
+    .toMatchObject({ status: "ok", output: { mode: "artifact", artifactId, version: 1, content: "# Plan" } });
+  expect(await call("manage_shares", { action: "versions", artifactId }))
+    .toMatchObject({ status: "ok", output: { versions: [{ version: 1, complete: true }] } });
+}, 60_000);
 
 test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and restores tool access", async () => {
   const host = await startLocalNode(nodeBinary!);

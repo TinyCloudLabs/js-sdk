@@ -497,6 +497,36 @@ describe("TC-1469 MCP share operations", () => {
     }
   });
 
+  test("artifacts are read from the approved default space when the connection's own session is for the account space", async () => {
+    const h = makeHarness();
+    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+    if (published.status !== "ok") throw new Error("publish failed");
+    const artifactId = published.output.artifactId!;
+
+    // A hosted connection: its session covers only the account space, and the approval it asks for covers default.
+    const accountSpace = OWNER_SPACE.replace(/:default$/, ":account");
+    const node = h.context.runtime!.node as ShareNode;
+    const context: OperationContext = {
+      summary: { ...h.context.summary, space: accountSpace },
+      runtime: {
+        granted: [],
+        node: {
+          ...node,
+          spaceId: accountSpace,
+          restorableSession: { ...node.restorableSession!, spaceId: accountSpace },
+          kvForSpace: (space: string) => space === OWNER_SPACE ? node.kvForSpace(space) : {
+            list: async () => ({ ok: false, error: { code: "AUTH_UNAUTHORIZED", message: `Unauthorized Action: ${space}` } }),
+          },
+        } as unknown as ShareNode,
+      },
+    };
+
+    const opened = await executeShareOpen(context, { artifactId }, h.ports);
+    expect(opened).toMatchObject({ status: "ok", output: { mode: "artifact", artifactId, version: 1, content: "# Plan" } });
+    const versions = await executeShareManage(context, { action: "versions", artifactId }, h.ports);
+    expect(versions).toMatchObject({ status: "ok", output: { versions: [{ version: 1, complete: true, shares: [published.output.shareId] }] } });
+  });
+
   test("email share publishes without leaking link, opens with email-claim notice, and revokes both policy roots", async () => {
     const h = makeHarness();
 
