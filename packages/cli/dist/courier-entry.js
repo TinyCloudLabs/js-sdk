@@ -42733,6 +42733,14 @@ Waking an agent (one run per room at a time; a woken agent gets a clean HOME and
   --wake-timeout <s>      Longest a woken agent may run (10-1800, default 900)
   --notify <adapter>      Desktop notification when no agent is woken, and for a grant renewal: osascript (macOS default), exec, none
 
+  When the watcher sees a wake fail, it logs that on stderr and does not queue
+  the messages again. If the watcher itself is stopped during a wake, the
+  failure may not be logged. A printed wake event does not mean the run
+  succeeded.
+  To look for a message, use \`${prog} read <room> --profile <name>\`.
+  It shows the last 50; --limit goes up to 1000. Older messages can't be read
+  this way.
+
 Grant renewal: seven days before the grant ends the watcher asks OpenKey for the same grant again. When OpenKey
 needs the owner, it prints a grant-renewal event with the approval link (and wakes or notifies), keeps watching, and
 installs the renewed grant as soon as the owner approves; no restart is needed. It stops (exit 3) only when the
@@ -55161,6 +55169,10 @@ Options:
   --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most ${MAX_GRANT_EXPIRY})
   --grant <code|->        Install an OpenKey approval: a short code, or - to read the grant JSON from stdin (connect)
   --reset                 Set up a profile from an older Courier again (connect)
+  --text <text|->         Room messages can have up to ${MAX_TEXT2} characters
+                          (UTF-16 code units; an emoji can count as 2 or more).
+                          --text - reads stdin or a redirected file.
+                          The same limit applies.
   --mention <id|name>     Mention a room member (send, reply; repeatable)
   --task-id <id> --task-state <state> --context-id <id>
                           Attach a task update (states: ${TASK_STATES2.join(", ")})
@@ -55745,8 +55757,9 @@ async function readText2(flags, deps) {
   const text = flags.text === "-" ? (await deps.readStdin()).replace(/\n$/, "") : flags.text;
   if (!text.trim())
     throw new AgentError("usage", "The message text is empty.");
-  if (text.length > MAX_TEXT2)
-    throw new AgentError("usage", `Messages are at most ${MAX_TEXT2} characters.`);
+  if (text.length > MAX_TEXT2) {
+    throw new AgentError("usage", `Message is ${text.length} characters long (an emoji can count as 2 or more); the limit is ${MAX_TEXT2}. Shorten it or send it in parts. Nothing was sent.`);
+  }
   return text;
 }
 async function post2(session, roomRef, text, flags, replyTo) {
