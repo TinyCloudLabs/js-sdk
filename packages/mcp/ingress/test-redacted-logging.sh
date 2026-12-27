@@ -61,6 +61,10 @@ for prefix in $PREFIXES; do
         grep -Eq "^ +$route +$route;$" <<<"${COMMAND[2]}" || fail "the ingress route map has no $route"
     done
 done
+# nginx writes the client address and request line into request errors at every level, `emerg` included (a failed
+# allocation, which this test cannot provoke), so none may reach the container's output.
+[ "$(grep -E '^ *error_log ' <<<"${COMMAND[2]}" | tr -d ' ')" = "error_log/dev/nullemerg;" ] \
+    || fail "request errors are not discarded"
 echo "testing $IMAGE with the compose command"
 
 hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
@@ -162,6 +166,10 @@ expect_status 200 -X POST -H "Content-Type: application/json" --data "{\"token\"
 # The upstream is down: nginx's error path (request line and client address) runs.
 expect_status 502 -X POST -H "Content-Type: application/json" --data "{\"delegation\":\"$DELEGATION\"}" \
     "https://$DOMAIN/native/grant?state=$STATE"
+# A version nginx accepts but the client made up. curl cannot send one.
+printf 'GET /muse/connect HTTP/1.77\r\nHost: %s\r\nConnection: close\r\n\r\n' "$DOMAIN" \
+    | $DOCKER exec -i "$CLIENT" timeout 10 openssl s_client -quiet -connect "$INGRESS_IP:443" -servername "$DOMAIN" \
+        >/dev/null 2>&1 || true
 # Refused before routing: a request line over nginx's 8 KiB buffers, with the approval link in it.
 expect_status 414 --http1.1 "https://$DOMAIN/connect?state=$STATE&pad=$(head -c 9000 /dev/zero | tr '\0' a)"
 
@@ -196,9 +204,11 @@ LOG_FILES=$($DOCKER exec "$INGRESS" find /var/log/nginx -type f -size +0c)
 
 # Every access line is valid JSON with the expected fields, and each request is logged by method, route class and status.
 ACCESS=$(grep '^{' <<<"$LOGS" | jq -er '
-    if (.status | type) == "number" and (.bytes | type) == "number" and (.request_time | type) == "number"
-       and ([.time, .method, .route, .protocol, .upstream_status, .upstream_connect_time, .upstream_response_time]
-            | all(type == "string"))
+    if (.bytes | type) == "number" and (.request_time | type) == "number"
+       and ([.time, .method, .route, .protocol, .status, .upstream_status, .upstream_connect_time,
+             .upstream_response_time] | all(type == "string"))
+       and (.status | test("^[0-9]{3}$"))
+       and (.protocol | IN("HTTP/0.9", "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "<other>"))
     then "\(.method) \(.route) \(.status)" else error("unexpected access log line: \(.)") end') \
     || { echo "$LOGS" >&2; fail "an access log line is not the expected JSON"; }
 expect_line() {
@@ -211,6 +221,9 @@ expect_line 1 "GET <other> 200"
 expect_line 1 "GET /.well-known/agent-skills/<skill>/SKILL.md 200"
 expect_line 1 "GET /claude/connect 200"
 expect_line 1 "GET /.well-known/oauth-protected-resource/muse/mcp 200"
+expect_line 1 "GET /muse/connect 200"
+[ "$(grep '^{' <<<"$LOGS" | jq -r 'select(.route == "/muse/connect") | .protocol')" = "<other>" ] \
+    || fail "a made-up protocol version was logged"
 expect_line 1 "POST /mcp 200"
 expect_line 1 "POST /native/grant 502"
 # nginx refuses the oversized request line before it parses the method or path.

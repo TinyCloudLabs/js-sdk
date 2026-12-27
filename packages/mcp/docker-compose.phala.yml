@@ -67,9 +67,10 @@ services:
     # approval link), the client address, Referer, User-Agent and X-Forwarded-For to /var/log/nginx/access.log, and
     # request errors with the client address and request line to error.log: regular files nothing rotates (no
     # logrotate binary or cron in the image). After the image's entrypoint has set up certificates and the server
-    # block, this drops both files and logs one JSON line per request to stdout: known method, route class, status,
-    # bytes and timings. Never the query string, raw path, client address or any header. Request-context errors log
-    # only at `emerg`, because nginx embeds the client address and request line in them at every level. It refuses to
+    # block, this drops both files and logs one JSON line per request to stdout: known method, route class, known
+    # protocol, status, bytes and timings. Never the query string, raw path, client address or any header.
+    # Request-context errors are dropped, because nginx embeds the client address and request line in them at every
+    # level; nginx's messages about itself use the main error log and stay. It refuses to
     # start nginx if the pinned image's nginx.conf changes shape. Embedded because Phala deploys only this file;
     # packages/mcp/ingress/test-redacted-logging.sh runs this exact text. `$$` is a literal `$` after compose
     # interpolation. A path the connector adds is logged as `<other>` until it is added to the map.
@@ -145,14 +146,23 @@ services:
             DELETE      DELETE;
             OPTIONS     OPTIONS;
         }
+        # The client writes the version in the request line, so only known ones are logged.
+        map $$server_protocol $$tc_protocol {
+            default     "<other>";
+            HTTP/0.9    HTTP/0.9;
+            HTTP/1.0    HTTP/1.0;
+            HTTP/1.1    HTTP/1.1;
+            HTTP/2.0    HTTP/2.0;
+        }
+        # `status` is a string: nginx can log `000`, which is not a JSON number.
         log_format tc_redacted escape=json
             '{"time":"$$time_iso8601","method":"$$tc_method","route":"$$tc_route",'
-            '"protocol":"$$server_protocol","status":$$status,"bytes":$$body_bytes_sent,'
+            '"protocol":"$$tc_protocol","status":"$$status","bytes":$$body_bytes_sent,'
             '"request_time":$$request_time,"upstream_status":"$$upstream_status",'
             '"upstream_connect_time":"$$upstream_connect_time",'
             '"upstream_response_time":"$$upstream_response_time"}';
         access_log /dev/stdout tc_redacted;
-        error_log /dev/stderr emerg;
+        error_log /dev/null emerg;
         NGINX_LOGGING
         exec nginx -g 'daemon off;'
     # Bounded: the access log above goes to stdout. Keep json-file, which `docker logs` and the dstack log API read.

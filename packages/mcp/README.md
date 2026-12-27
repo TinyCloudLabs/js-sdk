@@ -480,8 +480,9 @@ image's nginx access log, which recorded the client address, the full request
 line (a whole `/connect?state=…` approval link), Referer, User-Agent and
 X-Forwarded-For in an unrotated file. Its `command` in the compose file removes
 that log and the error log file and writes one JSON line per request to stdout:
-known method, route class (`<other>` for a path not in its map), protocol,
-status, bytes and timings. Request errors log only at `emerg`. The container's
+known method, route class (`<other>` for a path not in its map), known protocol,
+status, bytes and timings. Request errors are not logged; the status shows them.
+nginx's messages about itself stay on stderr. The container's
 Docker log is capped at 3 × 10 MB. When the server adds a route, add it to the
 map in the compose file. `packages/mcp/ingress/test-redacted-logging.sh`,
 run by the `MCP ingress logging` workflow, runs that command against the pinned
