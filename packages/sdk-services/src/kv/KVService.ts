@@ -136,6 +136,20 @@ function refusalTextOf(body: string): string {
   return trimmed;
 }
 
+/**
+ * Why a node answered 404 to a single `kv/get` or `kv/metadata`:
+ * `kv_key_not_found` (no such key) or `kv_value_unavailable` (the key exists,
+ * its content cannot be read). Undefined for any other body (TC-4895).
+ */
+function missingValueCodeOf(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return isJsonObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function revocationCodeOf(
   body: string
 ): typeof ErrorCodes.AUTH_DELEGATION_REVOKED | typeof ErrorCodes.AUTH_DELEGATION_ANCESTOR_REVOKED | undefined {
@@ -242,22 +256,12 @@ export class KVService extends BaseService implements IKVService {
     );
   }
 
-  /**
-   * Classify a KV 404 by reading the response body once.
-   *
-   * The server returns 404 both for a genuinely missing key AND for an
-   * un-hosted space (body "Space not found"). Previously get/head/delete
-   * collapsed every 404 to KV_NOT_FOUND before reading the body, so an
-   * un-hosted-space read was indistinguishable from a missing key. We now
-   * preserve status + the "Space not found" body for the un-hosted case (so the
-   * CLI/SDK can normalize it to SPACE_NOT_HOSTED, matching put/list/sql), and
-   * fall through to KV_NOT_FOUND for a real missing key.
-   */
-  private async classifyNotFound(
+  /** Preserve the legacy 404 result unless the node supplies more specific evidence. */
+  private classifyNotFound(
     response: FetchResponse,
-    key: string
-  ): Promise<Result<never>> {
-    const errorText = await response.text();
+    key: string,
+    errorText: string
+  ): Result<never> {
     if (/space not found/i.test(errorText)) {
       return err(
         serviceError(
@@ -967,6 +971,26 @@ export class KVService extends BaseService implements IKVService {
       }
     });
   }
+  private async classifyEntryNotFound(
+    response: FetchResponse,
+    key: string,
+    deletedPath?: string,
+  ): Promise<Result<never>> {
+    const errorText = await response.text();
+    const body = errorText.trim();
+    const reason = deletedPath === undefined ? missingValueCodeOf(body) : undefined;
+    // A DELETE names the absent path; a read carries a code.
+    if (deletedPath === undefined ? reason === "kv_key_not_found" : body === `No Such Key: ${deletedPath}`) {
+      return err(serviceError(ErrorCodes.KV_NOT_FOUND, `Key not found: ${key}`, "kv", { keyAbsent: true }));
+    }
+    if (reason === "kv_value_unavailable") {
+      return err(serviceError(ErrorCodes.NETWORK_ERROR, "The node has this key but could not read its value.", "kv", {
+        meta: { nodeStatus: response.status, nodeCode: reason },
+      }));
+    }
+    return this.classifyNotFound(response, key, errorText);
+  }
+
   private async getFromNetwork<T>(
     key: string,
     path: string,
@@ -1030,7 +1054,7 @@ export class KVService extends BaseService implements IKVService {
           structuredCapability ? { permissionHint, ...structuredCapability } : {}
         );
       }
-      if (response.status === 404) return this.classifyNotFound(response, key);
+      if (response.status === 404) return this.classifyEntryNotFound(response, key);
       const errorText = await response.text();
       if (response.status === 413) {
         return err(serviceError(
@@ -1682,7 +1706,7 @@ export class KVService extends BaseService implements IKVService {
     signal: AbortSignal
   ): Promise<Result<never>> {
     if (response.status === 404) {
-      return this.classifyNotFound(response, prefix);
+      return this.classifyNotFound(response, prefix, await response.text());
     }
     let errorText: string;
     try {
@@ -1862,7 +1886,7 @@ export class KVService extends BaseService implements IKVService {
           KVAction.DELETE
         );
       }
-      if (response.status === 404) return this.classifyNotFound(response, key);
+      if (response.status === 404) return this.classifyEntryNotFound(response, key, path);
       const errorText = await response.text();
       if (response.status === 412) {
         return err(serviceError(
@@ -1924,7 +1948,7 @@ export class KVService extends BaseService implements IKVService {
           }
 
           if (response.status === 404) {
-            return await this.classifyNotFound(response, key);
+            return await this.classifyEntryNotFound(response, key);
           }
 
           const errorText = await response.text();

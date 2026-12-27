@@ -123,7 +123,7 @@ export interface VaultGetOptions<T = unknown> {
    */
   namedKeyOnly?: boolean;
   /** Delegated KV service for reading from the grantor's space (used by getShared) */
-  kv?: { get<V>(key: string, options?: { raw?: boolean; source?: "network" }): Promise<{ ok: boolean; data?: { data: V }; error?: { message: string } }> };
+  kv?: { get<V>(key: string, options?: { raw?: boolean; source?: "network" }): Promise<{ ok: boolean; data?: { data: V }; error?: Pick<ServiceError, "message"> & Partial<ServiceError> }> };
 }
 
 /**
@@ -176,7 +176,7 @@ export interface VaultEntry<T> {
  */
 export type VaultNetworkReadResult<T> =
   | { status: "ok"; entry: VaultEntry<T> }
-  | { status: "not_found" }
+  | { status: "not_found"; keyAbsent?: true }
   | { status: "node_unreachable" }
   | { status: "permission_required"; hint: PermissionHint }
   | { status: "read_failed" }
@@ -220,7 +220,7 @@ export type VaultResealResult =
 export type VaultErrorInput =
   | RoutingFailure
   | { code: "DECRYPTION_FAILED"; message?: string; cause?: Error }
-  | { code: "KEY_NOT_FOUND"; key: string; message?: string }
+  | { code: "KEY_NOT_FOUND"; key: string; message?: string; keyAbsent?: true }
   | { code: "INTEGRITY_ERROR"; message?: string; cause?: Error }
   | { code: "VAULT_LOCKED"; message?: string }
   | {
@@ -302,8 +302,16 @@ export type VaultErrorInput =
       cause: ServiceError & Error;
     }
   | {
-      /** `ifMatch` write, the node's own busy/timeout answer (503 with its busy body): nothing was written. Safe to retry. */
+      /** The node's own busy answer: safe to retry. */
       code: "NODE_BUSY";
+      key: string;
+      message: string;
+      meta?: Record<string, unknown>;
+      cause: ServiceError & Error;
+    }
+  | {
+      code: "NETWORK_ERROR" | "TIMEOUT" | "REQUEST_TIMEOUT" | "ABORTED" | "AUTH_REQUIRED" | "AUTH_EXPIRED"
+        | "KV_RESPONSE_TOO_LARGE" | "KV_PRECONDITION_FAILED";
       key: string;
       message: string;
       meta?: Record<string, unknown>;

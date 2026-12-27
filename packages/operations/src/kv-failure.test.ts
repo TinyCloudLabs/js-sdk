@@ -1,10 +1,43 @@
 import { expect, test } from "bun:test";
+import { KVService, ServiceContext } from "@tinycloud/sdk-services";
 
 import { authorizationFailure, nodeRevocationOf } from "./kv-failure.js";
 import { REVOKED_GRANT_MESSAGE } from "./revoked-grant.js";
 
 const revokedCid = `bafkr4i${"a".repeat(52)}`;
 const ancestorCid = `bafkr4i${"b".repeat(52)}`;
+
+test("single-key KV failures keep the CIDs of directly and indirectly revoked grants", async () => {
+  for (const [body, details] of [
+    [`delegation-revoked: ${revokedCid}`, { reason: "delegation_revoked", revokedCid }],
+    [JSON.stringify({ code: "ancestor_revoked", error: `delegation-ancestor-revoked: ancestor=${ancestorCid} invoked=${revokedCid}` }), { reason: "delegation_ancestor_revoked", revokedCid, ancestorCid }],
+  ] as const) {
+    const context = new ServiceContext({
+      hosts: ["http://127.0.0.1"],
+      invoke: () => ({}),
+      fetch: async () => new Response(body, { status: 401 }),
+    });
+    context.setSession({
+      delegationHeader: { Authorization: "Bearer synthetic" },
+      delegationCid: revokedCid,
+      spaceId: "tinycloud:pkh:eip155:1:0xabc:default",
+      verificationMethod: "did:key:synthetic",
+      jwk: {},
+    });
+    const kv = new KVService({});
+    kv.initialize(context);
+    for (const [op, verb] of [["get", "get"], ["head", "get metadata for"], ["delete", "delete"]] as const) {
+      const result = await kv[op]("k");
+      if (result.ok) throw new Error(`${op} did not refuse the revoked grant`);
+      expect(result.error).toMatchObject({
+        code: "AUTH_UNAUTHORIZED",
+        message: `Failed to ${verb} key "k": 401 - ${body}`,
+        meta: { status: 401 },
+      });
+      expect(nodeRevocationOf(result.error)).toEqual(details);
+    }
+  }
+});
 
 function sdkError(body: string, code: string, status = 401) {
   return {

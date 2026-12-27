@@ -4,6 +4,7 @@ import { canonicalReplicationIdentity } from "./identity";
 import { createMemoryPendingStore } from "./memoryPendingStore";
 import { afterSync, begin, clearPending, pinnedKeys, settle } from "./pendingWrites";
 import { classifyWriteOutcome } from "./outcome";
+import { KVService } from "../KVService";
 
 const identity = canonicalReplicationIdentity({ host: "https://node.example/", space: "tinycloud:pkh:eip155:1:0xABC:default", principal: "did:pkh:eip155:1:0xABC" });
 const at = "2026-01-01T00:00:00.000Z";
@@ -47,8 +48,11 @@ describe("pending write transitions", () => {
 describe("write outcome classifier", () => {
   const rows: Array<[string, "put" | "delete" | "batchPut", ReturnType<typeof ok> | ReturnType<typeof failure>, "committed" | "failed" | "ambiguous", boolean?]> = [
     ["successful response", "put", ok(undefined), "committed"],
-    ["conditional delete not-found answer", "delete", failure(ErrorCodes.KV_NOT_FOUND), "failed", true],
-    ["unconditional delete not-found answer", "delete", failure(ErrorCodes.KV_NOT_FOUND), "committed"],
+    ["conditional delete unconfirmed missing", "delete", failure(ErrorCodes.KV_NOT_FOUND), "ambiguous", true],
+    ["unconditional delete confirmed missing", "delete", err(serviceError(ErrorCodes.KV_NOT_FOUND, "missing", "kv", { keyAbsent: true })), "committed"],
+    ["conditional delete confirmed missing", "delete", err(serviceError(ErrorCodes.KV_NOT_FOUND, "missing", "kv", { keyAbsent: true })), "failed", true],
+    ["unconditional delete unconfirmed missing", "delete", failure(ErrorCodes.KV_NOT_FOUND), "ambiguous"],
+    ["unhosted-space delete was not committed", "delete", failure(ErrorCodes.KV_NOT_FOUND, { status: 404 }), "failed"],
     ["conditional put precondition failure", "put", failure(ErrorCodes.KV_PRECONDITION_FAILED, { status: 412 }), "failed", true],
     ["not dispatched", "batchPut", failure(ErrorCodes.NETWORK_ERROR, { requestMayHaveDispatched: false }), "failed"],
     ["definitive error code", "put", failure(ErrorCodes.KV_PRECONDITION_FAILED), "failed"],
@@ -64,17 +68,33 @@ describe("write outcome classifier", () => {
   for (const [name, op, result, expected, conditional] of rows) {
     test(name, () => {
       expect(classifyWriteOutcome(op, result, { conditional })).toBe(expected);
-      if (name === "conditional delete not-found answer") {
-        const state = { v: 2 as const, identity, committedEpoch: 0, seq: 0, records: [] as ReturnType<typeof begin> };
-        begin(state, "conditional-delete", [{ key: "notes/missing", op: "delete" }], at);
-        settle(state, "conditional-delete", expected, at, result.ok ? undefined : result.error.code);
-        expect(state.committedEpoch).toBe(0);
-        expect(state.records).toEqual([]);
-      }
     });
   }
 });
 
+test("a delete with an unconfirmed 404 keeps its pin; the old node's answer settles it", async () => {
+  const pinsAfter = async (body: string) => {
+    const kv = new KVService({});
+    kv.initialize({
+      session: { delegationHeader: { Authorization: "Bearer d" }, delegationCid: "c", spaceId: "tinycloud:pkh:eip155:1:0xABC:default", verificationMethod: "did:key:z#z", jwk: {} },
+      isAuthenticated: true,
+      invoke: () => ({ Authorization: "Bearer i" }),
+      fetch: async () => new Response(body, { status: 404 }),
+      hosts: ["https://node.example"],
+      abortSignal: new AbortController().signal,
+      emit: () => {},
+      on: () => () => {},
+      getService: () => undefined,
+    } as never);
+    const state = { v: 2 as const, identity, committedEpoch: 0, seq: 0, records: [] as ReturnType<typeof begin> };
+    begin(state, "delete", [{ key: "notes/a", op: "delete" }], at);
+    const result = await kv.delete("notes/a");
+    settle(state, "delete", classifyWriteOutcome("delete", result), at, result.ok ? undefined : result.error.code);
+    return pinnedKeys(state, "notes/", Date.parse(at)).map((pin) => [pin.key, pin.state, pin.op]);
+  };
+  expect(await pinsAfter("<html><h1>404 Not Found</h1><hr>proxy</html>")).toEqual([["notes/a", "ambiguous", "delete"]]);
+  expect(await pinsAfter("No Such Key: notes/a")).toEqual([]);
+});
 
 test("memory pending stores canonicalize identity and serialize updates per store", async () => {
   const first = createMemoryPendingStore(identity);

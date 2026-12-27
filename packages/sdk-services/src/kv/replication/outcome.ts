@@ -11,8 +11,10 @@ export function classifyWriteOutcome<T>(
   options: { conditional?: boolean } = {},
 ): "committed" | "failed" | "ambiguous" {
   if (result.ok) return "committed";
-  const { code, meta } = result.error;
+  const { code, meta, keyAbsent } = result.error;
   if (op === "delete" && code === ErrorCodes.KV_NOT_FOUND) {
+    if (meta?.status !== undefined) return "failed";
+    if (keyAbsent !== true) return "ambiguous";
     return options.conditional ? "failed" : "committed";
   }
   // NODE_BUSY is the node's 503 busy marker: nothing was applied.

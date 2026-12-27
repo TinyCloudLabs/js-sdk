@@ -85,8 +85,13 @@ function unwrapKVData<T = unknown>(value: unknown): T {
   return value as T;
 }
 
-function hasHttpResponse(error: { meta?: Record<string, unknown> }): boolean {
-  return typeof error.meta?.status === "number";
+function hasHttpResponse(error: ServiceError): boolean {
+  return typeof error.meta?.status === "number" || typeof error.meta?.nodeStatus === "number";
+}
+
+/** A missing key, not an unhosted space, whose error carries the status. `keyAbsent` tells whether that is proven. */
+function isMissingKvKey(error: ServiceError): boolean {
+  return error.code === ErrorCodes.KV_NOT_FOUND && error.meta?.status === undefined;
 }
 
 function defaultVaultMessage(input: VaultErrorInput): string {
@@ -254,14 +259,14 @@ function ifMatchWriteError(
 }
 
 /**
- * Wrap a failed KV write. A storage rejection keeps its code, message and
+ * Wrap a failed KV operation. A storage rejection keeps its code, message and
  * byte counts so callers can tell "storage full" from other failures. An
  * authorization refusal is split by the SDK's own verdict: a 401 stays
  * `AUTH_UNAUTHORIZED` (sign in again); a 403, or a refusal without a status,
  * becomes `PERMISSION_DENIED`. Both keep the KV `meta` and the typed KV error
  * as `cause`, so capability hints survive the vault layer.
  */
-function kvWriteError(
+function kvError(
   context: string,
   error: ServiceError
 ): Result<never, VaultError> {
@@ -274,8 +279,10 @@ function kvWriteError(
     return vaultError({ code: error.code, message: error.message, meta: error.meta });
   }
   const message = `${context}: ${error.message}`;
-  if (error.code === ErrorCodes.AUTH_UNAUTHORIZED) {
-    const code = authorizationVerdictOf(error) === "unauthenticated" ? "AUTH_UNAUTHORIZED" : "PERMISSION_DENIED";
+  if (error.code === ErrorCodes.AUTH_UNAUTHORIZED || error.code === ErrorCodes.PERMISSION_DENIED) {
+    const code = error.code === ErrorCodes.AUTH_UNAUTHORIZED && authorizationVerdictOf(error) === "unauthenticated"
+      ? "AUTH_UNAUTHORIZED"
+      : "PERMISSION_DENIED";
     return vaultError({
       code,
       message,
@@ -288,6 +295,31 @@ function kvWriteError(
     cause: new Error(message, { cause: typedKvCause(error) }),
     ...(error.meta !== undefined ? { meta: error.meta } : {}),
   });
+}
+
+function kvEntryError(key: string, context: string, error: ServiceError): Result<never, VaultError> {
+  if (isMissingKvKey(error)) return vaultError({ code: "KEY_NOT_FOUND", key, ...(error.keyAbsent && { keyAbsent: true }) });
+  switch (error.code) {
+    case ErrorCodes.NODE_BUSY:
+    case ErrorCodes.OUTCOME_UNKNOWN:
+    case ErrorCodes.NETWORK_ERROR:
+    case ErrorCodes.TIMEOUT:
+    case ErrorCodes.REQUEST_TIMEOUT:
+    case ErrorCodes.ABORTED:
+    case ErrorCodes.AUTH_REQUIRED:
+    case ErrorCodes.AUTH_EXPIRED:
+    case ErrorCodes.KV_RESPONSE_TOO_LARGE:
+    case ErrorCodes.KV_PRECONDITION_FAILED:
+      return vaultError({
+        code: error.code,
+        key,
+        message: error.message,
+        ...(error.meta !== undefined ? { meta: error.meta } : {}),
+        cause: typedKvCause(error),
+      });
+    default:
+      return kvError(context, error);
+  }
 }
 
 // =============================================================================
@@ -583,7 +615,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
           const classified = ifMatchWriteError(key, valuePutResult.error);
           if (classified !== undefined) return classified;
         }
-        return kvWriteError("Failed to store encrypted value", valuePutResult.error);
+        return kvError("Failed to store encrypted value", valuePutResult.error);
       }
 
       return { ok: true, data: undefined };
@@ -614,9 +646,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         ...(options?.source === undefined ? {} : { source: options.source }),
       });
       if (!valueResult.ok) {
-        const routing = routingFailure(valueResult.error);
-        if (routing) return vaultError(routing);
-        return vaultError({ code: "KEY_NOT_FOUND", key });
+        return kvEntryError(key, "Failed to read encrypted value", valueResult.error);
       }
 
       const rawEnvelope = unwrapKVData<string>(valueResult.data);
@@ -813,12 +843,8 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       if (valueResult.error.code === "AUTH_UNAUTHORIZED" && permissionHint !== undefined) {
         return { status: "permission_required", hint: permissionHint };
       }
-      if (
-        (valueResult.error.code === "NOT_FOUND" ||
-          valueResult.error.code === "KV_NOT_FOUND") &&
-        !hasHttpResponse(valueResult.error)
-      ) {
-        return { status: "not_found" };
+      if (isMissingKvKey(valueResult.error)) {
+        return { status: "not_found", ...(valueResult.error.keyAbsent && { keyAbsent: true }) };
       }
       if (
         valueResult.error.code === "NODE_NOT_RESPONDING" ||
@@ -895,7 +921,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         source: "network",
       });
       if (!valueResult.ok) {
-        return vaultError({ code: "KEY_NOT_FOUND", key });
+        return kvEntryError(key, "Failed to read encrypted metadata", valueResult.error);
       }
       const rawEnvelope = unwrapKVData<string>(valueResult.data);
       const envelope = (
@@ -904,6 +930,8 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       if (isUnsupportedFormat(envelope)) return unsupportedFormat(key);
       return { ok: true, data: envelope.metadata ?? {} };
     } catch (error) {
+      const routing = routingFailure(error);
+      if (routing) return vaultError(routing);
       return vaultError({
         code: "STORAGE_ERROR",
         cause: toError(error),
@@ -961,9 +989,7 @@ export class DataVaultService extends BaseService implements IDataVaultService {
       try {
         const valueDelResult = await this.tc.kv.delete(`vault/${key}`);
         if (!valueDelResult.ok) {
-          const routing = routingFailure(valueDelResult.error);
-          if (routing) return vaultError(routing);
-          return vaultError({ code: "KEY_NOT_FOUND", key });
+          return kvEntryError(key, "Failed to delete encrypted value", valueDelResult.error);
         }
         return ok(undefined);
       } catch (error) {
@@ -1146,7 +1172,16 @@ export class DataVaultService extends BaseService implements IDataVaultService {
           raw: true,
         });
         if (!valueResult.ok) {
-          return vaultError({ code: "KEY_NOT_FOUND", key });
+          const error = valueResult.error;
+          if (error?.code !== undefined) {
+            return kvEntryError(key, "Failed to read shared encrypted value", {
+              ...error, code: error.code, service: error.service ?? "kv",
+            });
+          }
+          return vaultError({
+            code: "STORAGE_ERROR",
+            cause: new Error(error?.message ?? "Failed to read shared encrypted value"),
+          });
         }
         const rawEnvelope = unwrapKVData<string>(valueResult.data);
         const envelope = (
@@ -1179,6 +1214,8 @@ export class DataVaultService extends BaseService implements IDataVaultService {
         void grantorDID;
         return { ok: true, data: { value, metadata, keyId } };
       } catch (error) {
+        const routing = routingFailure(error);
+        if (routing) return vaultError(routing);
         return vaultError({
           code: "STORAGE_ERROR",
           cause: toError(error),

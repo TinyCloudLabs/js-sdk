@@ -44,6 +44,13 @@ export interface ServiceError {
   cause?: Error;
   /** Additional metadata about the error */
   meta?: Record<string, unknown>;
+  /**
+   * The node, or a complete local replica, confirmed that the key does not
+   * exist. An older node's "not found" comes without it: it says the same for
+   * a key whose content it cannot read. Require it before anything that such a
+   * key must not cause.
+   */
+  keyAbsent?: true;
 }
 
 /**
@@ -518,7 +525,7 @@ export function serviceError(
   code: string,
   message: string,
   service: string,
-  options?: { cause?: Error; meta?: Record<string, unknown> },
+  options?: { cause?: Error; meta?: Record<string, unknown>; keyAbsent?: true },
 ): ServiceError {
   return {
     code,
@@ -526,5 +533,6 @@ export function serviceError(
     service,
     cause: options?.cause,
     meta: options?.meta,
+    ...(options?.keyAbsent && { keyAbsent: true }),
   };
 }

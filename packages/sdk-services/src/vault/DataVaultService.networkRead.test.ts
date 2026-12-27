@@ -269,6 +269,9 @@ describe("DataVaultService.readNetworkEncrypted", () => {
     const encryptedResponse = () =>
       Promise.resolve(new Response(envelope, { status: 200 }));
 
+    fixture.setKvResponse(() => Promise.resolve(new Response(JSON.stringify({ code: "kv_key_not_found", error: "Key not found" }), { status: 404 })));
+    expect(await fixture.vault.readNetworkEncrypted("secrets/API_KEY")).toEqual({ status: "not_found", keyAbsent: true });
+
     fixture.setKvResponse(() => Promise.resolve(new Response("missing key", { status: 404 })));
     expect(await fixture.vault.readNetworkEncrypted("secrets/API_KEY")).toEqual({
       status: "not_found",

@@ -1153,9 +1153,8 @@ async function readDelegatedSecretValue(params: {
 
   if (!envelopeResult.ok) {
     if (
-      envelopeResult.error.code === "NOT_FOUND" ||
-      envelopeResult.error.code === "KEY_NOT_FOUND" ||
-      envelopeResult.error.code === "KV_NOT_FOUND"
+      envelopeResult.error.code === "KV_NOT_FOUND" &&
+      envelopeResult.error.meta?.status === undefined
     ) {
       if (params.space !== undefined && !isSecretManagerSpace(params.space)) {
         throw new CLIError("NOT_FOUND", `Secret "${params.name}" not found`, ExitCode.NOT_FOUND, {
