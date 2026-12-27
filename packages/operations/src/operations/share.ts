@@ -58,8 +58,10 @@ import type {
   TinyCloudPosture,
 } from "../contract.js";
 import { operationError, type OperationErrorCode } from "../errors.js";
+import { authorizationFailure, nodeRevocationOf } from "../kv-failure.js";
 import { openProfileShareHistory } from "../share-history.js";
-import { resolveGenericKvSpace } from "./exploration.js";
+import { isHostedInvocation } from "../state.js";
+import { resolveGenericKvSpace, runtimeContext } from "./exploration.js";
 import { executeShareEmailOperation, type ShareEmailInput, type ShareEmailOutput } from "./share-email.js";
 
 const SHARE_ORIGIN = "https://share.tinycloud.xyz";
@@ -532,6 +534,26 @@ async function planShareManage(
   return [];
 }
 
+/**
+ * The space to read an artifact from: the session's own, where publishing stores it. A hosted connection's session is
+ * for the account space, so there it is the default space, which the authority planners asked for.
+ */
+function artifactReadSpace(context: OperationContext, node: ShareNode): string | undefined {
+  return isHostedInvocation()
+    ? resolveGenericKvSpace(runtimeContext(context), "default")
+    : node.restorableSession?.spaceId;
+}
+
+/**
+ * A hosted call keeps the details of a node refusal that names a revoked approval: from them the hosted server offers
+ * a new approval. Otherwise preserve the retryable node error used for version listing.
+ */
+function artifactReadFailure(error: unknown, action: string): OperationExecutionOutcome<never> {
+  const cause = isHostedInvocation() && error instanceof ArtifactError ? error.cause : undefined;
+  const revoked = nodeRevocationOf(cause) === undefined ? undefined : authorizationFailure(cause, action);
+  return revoked ?? fail("NODE_ERROR", error instanceof Error ? error.message : `Could not ${action}.`, true);
+}
+
 // ============================================================================
 // Executors
 // ============================================================================
@@ -751,14 +773,14 @@ export async function executeShareOpen(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    const ownerSpaceId = node.restorableSession?.spaceId;
-    if (ownerSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to read artifacts from.");
-    const store = kvArtifactStore(node.kvForSpace(ownerSpaceId));
+    const artifactSpaceId = artifactReadSpace(context, node);
+    if (artifactSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to read artifacts from.");
+    const store = kvArtifactStore(node.kvForSpace(artifactSpaceId));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+      return artifactReadFailure(error, "list artifact versions");
     }
     const complete = summaries.filter((entry) => entry.complete && entry.manifest !== undefined);
     if (complete.length === 0) {
@@ -795,7 +817,12 @@ export async function executeShareOpen(
     const files: ShareOpenArtifactFile[] = [];
     for (const file of manifest.files) {
       const key = artifactVersionFilePath(artifactId, chosen.version, file.path);
-      const raw = await store.get(key);
+      let raw: Uint8Array | undefined;
+      try { raw = await store.get(key); }
+      catch (error) {
+        if (!isHostedInvocation() || !(error instanceof ArtifactError)) throw error;
+        return artifactReadFailure(error, "read the artifact file");
+      }
       if (raw === undefined) {
         return fail("KV_NOT_FOUND", `Artifact file ${file.path} is missing from version ${chosen.version}.`);
       }
@@ -1064,14 +1091,14 @@ export async function executeShareManage(
     let artifactId: string;
     try { artifactId = assertArtifactId(input.artifactId); }
     catch (error) { return fail("INPUT_INVALID", error instanceof Error ? error.message : "Invalid artifactId."); }
-    const ownerSpaceId = node.restorableSession?.spaceId;
-    if (ownerSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to list artifacts from.");
-    const store = kvArtifactStore(node.kvForSpace(ownerSpaceId));
+    const artifactSpaceId = artifactReadSpace(context, node);
+    if (artifactSpaceId === undefined) return fail("AUTH_REQUIRED", "This session has no owner space to list artifacts from.");
+    const store = kvArtifactStore(node.kvForSpace(artifactSpaceId));
     let summaries;
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+      return artifactReadFailure(error, "list artifact versions");
     }
     let records: readonly SenderShareRecord[] = [];
     try { records = await history.list(); } catch { records = []; }

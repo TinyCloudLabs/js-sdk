@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { createServer as createPortServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
+import { ownerFullAccess, serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
 
 import { RemoteTenantStore } from "./remote-store.js";
 import { deriveRequesterKey } from "./requester-keys.js";
@@ -1425,6 +1425,75 @@ test.skipIf(!nodeBinary)(`${resourcePath} saves a first personal record with sep
   expect(await call(writeTool, { ops: [{ op: "delete", key, etag: updated.etag }] }))
     .toMatchObject({ status: "ok", output: { ops: [{ outcome: "ok" }] } });
   expect(await call(readTool, { keys: [key] })).toMatchObject({ status: "ok", output: { records: [{ key, outcome: "NOT_FOUND" }] } });
+}, 60_000);
+}
+
+for (const { tool, args, output, revokedAt } of [
+  { tool: "open_share", args: {}, output: { mode: "artifact", version: 1, content: "# Plan" }, revokedAt: "before the call" },
+  { tool: "open_share", args: {}, output: { mode: "artifact", version: 1, content: "# Plan" }, revokedAt: "between the manifest and the file" },
+  { tool: "manage_shares", args: { action: "versions" }, output: { versions: [{ version: 1, complete: true }] }, revokedAt: "before the call" },
+]) {
+test.skipIf(!nodeBinary)(`/mcp ${tool} reads the owner's artifact after approval, and again after an approval revoked ${revokedAt} is renewed`, async () => {
+  const host = await startLocalNode(nodeBinary!);
+  installMcpRegistryFixture(host);
+  const owner = new TinyCloudNode({
+    host, ...ownerFullAccess("default"), privateKey: REQUESTER_KEY, wasmBindings: new NodeWasmBindings(),
+    domain: "mcp.test", autoCreateSpace: true, enablePublicSpace: false,
+  });
+  await owner.signIn();
+  const kv = owner.kvForSpace(await owner.hostOwnedSpace("default"));
+  const artifactId = "art_0123456789abcdef";
+  const bytes = new TextEncoder().encode("# Plan");
+  const version = `artifacts/${artifactId}/versions/1`;
+  expect((await kv.put(`${version}/plan.md`, bytes, { contentType: "text/markdown" })).ok).toBe(true);
+  expect((await kv.put(`${version}/manifest.json`, {
+    v: 1, files: [{ path: "plan.md", sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength }],
+    createdAt: "2026-12-26T00:00:00.000Z", parent: null,
+  })).ok).toBe(true);
+
+  const { app, client, stateDir } = await startHostedMcp({ nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)] });
+  const call = async (name: string, args: Record<string, unknown>) =>
+    record((await client.callTool({ name, arguments: args })).structuredContent);
+  const first = await call("connect_account", {});
+  const [tenantId] = await readdir(join(stateDir, "tenants"));
+  const approve = async (url: string) => {
+    const link = await openKeyRedirect(app, url);
+    const body = await openKeyApprovalBody({ redirect: link, tenantStateRoot: join(stateDir, "tenants", tenantId!), privateKey: REQUESTER_KEY });
+    await activateOnNode(host, body);
+    const { id } = await fakeOpenKey().approve(link, body);
+    expect(await fakeOpenKey().delivery(id, () => call("connect_account", {}))).toEqual({ status: "stored" });
+  };
+  await approve(String(first.approvalUrl));
+  const read = () => call(tool, { ...args, artifactId });
+  const asked = await read();
+  expect(asked.status).toBe("authority_required");
+  await approve(String(record(asked.approval).url));
+  expect(await read()).toMatchObject({ status: "ok", output: { artifactId, ...output } });
+
+  const grants = JSON.parse(await readFile(
+    join(stateDir, "tenants", tenantId!, ".tinycloud/profiles/agent/additional-delegations.json"), "utf8",
+  )) as { delegation: { cid: string } }[];
+  const actualFetch = globalThis.fetch;
+  const authorization = await owner.signOwnerRevocation(grants[0]!.delegation.cid);
+  const revoke = async () => expect((await actualFetch(`${host}/revoke`, { method: "POST", headers: { Authorization: authorization } })).status).toBe(200);
+  let again: Record<string, unknown>;
+  if (revokedAt === "before the call") {
+    await revoke();
+    again = await read();
+  } else {
+    let fileReads = 0;
+    globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const invocation = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get("authorization")?.split(".")[1];
+      if (invocation !== undefined && Buffer.from(invocation, "base64url").toString().includes(`/kv/${version}/plan.md`) && fileReads++ === 0) await revoke();
+      return actualFetch(input, init);
+    }, { preconnect: actualFetch.preconnect });
+    try { again = await read(); }
+    finally { globalThis.fetch = actualFetch; }
+    expect(fileReads).toBeGreaterThan(0);
+  }
+  expect(again).toMatchObject({ status: "authority_required", missing: asked.missing });
+  await approve(String(record(again.approval).url));
+  expect(await read()).toMatchObject({ status: "ok", output: { artifactId, ...output } });
 }, 60_000);
 }
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fromJsonSchema, type McpServer, type ToolAnnotations } from "@modelcontextprotocol/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { invokeOperation } from "@tinycloud/operations";
-import { withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/operations/state";
+import { withInvocationTransport, withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/operations/state";
 import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { toMcpToolResult, type McpToolResult } from "./results.js";
@@ -1067,7 +1067,9 @@ export function registerTinyCloudTools(
             return dispatchBinding(binding, target, input, metrics, selection.registryVerdictCache);
           };
           const check = selection.nodeDestinationCheck;
-          const run = () => (check === undefined ? invoke() : withNodeDestinationCheck(check, invoke));
+          const transport = selection.surface === "local" ? "local" : "hosted";
+          const run = () => withInvocationTransport(transport, () =>
+            check === undefined ? invoke() : withNodeDestinationCheck(check, invoke));
           let dispatched = await run();
           for (let repeats = 0; repeats < MAX_GRANT_REPEATS; repeats += 1) {
             const refusedCid = refusedGrantCid(dispatched.result);
@@ -1087,7 +1089,7 @@ export function registerTinyCloudTools(
               metrics.acceptedNodeInvocation === true,
             );
           const response = toMcpToolResult(projected, bindings, {
-            surface: selection.surface === "local" ? "local" : "hosted",
+            surface: transport,
             readOnly: binding.readOnlyHint,
             operationId: dispatched.invocation.operationId,
           });

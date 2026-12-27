@@ -73,6 +73,7 @@ function processWideContext<T>(key: string): AsyncLocalStorage<T> {
   return registry[Symbol.for(key)] ??= new AsyncLocalStorage<T>();
 }
 const invocationStateRoot = processWideContext<string>("tinycloud.operations.invocationStateRoot.v1");
+const invocationTransport = processWideContext<"local" | "hosted">("tinycloud.operations.invocationTransport.v1");
 /** The node check for the current invocation's runtime (see withNodeDestinationCheck). */
 const nodeDestinationCheck = processWideContext<NodeDestinationCheck>("tinycloud.operations.nodeDestinationCheck.v1");
 /** Profile lock acquisitions held by the current async call chain (see withProfileLock). */
@@ -453,6 +454,16 @@ export function withTinyCloudStateRoot<T>(
     throw new TypeError("The TinyCloud state root must be an absolute path.");
   }
   return invocationStateRoot.run(resolve(stateRoot), action);
+}
+
+/** Scope the transport chosen by the MCP projection, independently of profile storage or tool input. */
+export function withInvocationTransport<T>(transport: "local" | "hosted", action: () => Promise<T>): Promise<T> {
+  return invocationTransport.run(transport, action);
+}
+
+/** Ordinary operation callers do not set a transport and retain local behavior. */
+export function isHostedInvocation(): boolean {
+  return invocationTransport.getStore() === "hosted";
 }
 
 /** Whether a node address may be contacted; see withNodeDestinationCheck. */

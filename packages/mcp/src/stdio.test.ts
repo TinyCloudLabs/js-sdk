@@ -1,13 +1,18 @@
 import "../../operations/test-support/test-bootstrap.mjs";
 import { afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertPrivateTestEnvironment } from "../../operations/test-support/private-home.mjs";
 
-import { Client } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { McpServer } from "@modelcontextprotocol/server";
+import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
+
+import { createJsonSchemaValidator, registerTinyCloudTools } from "./tools.js";
 
 const packageDirectory = new URL("..", import.meta.url).pathname;
 const cliPath = join(packageDirectory, "dist/cli.js");
@@ -545,6 +550,100 @@ test("an authorized missing secret returns only the value-free setup action", as
     await rm(home, { recursive: true, force: true });
   }
 }, 15_000);
+
+test("stdio with its own state root reads artifacts from its session's space and keeps its errors; the hosted surface reads default", async () => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "tinycloud-mcp-state-root-"));
+  const home = await mkdtemp(join(tmpdir(), "tinycloud-mcp-empty-home-"));
+  homes.push(stateRoot, home);
+  const previousTcHome = process.env.TC_HOME;
+  process.env.TC_HOME = stateRoot;
+  const fixture = await hermeticFixture();
+  const artifactId = "art_0123456789abcdef";
+  const version = `artifacts/${artifactId}/versions/1`;
+  const defaultVersion = `artifacts/${artifactId}/versions/2`;
+  const sessionSpace = fixture.hermetic.accountSpaceId as string;
+  const defaultSpace = sessionSpace.replace(/:[^:]+$/, ":default");
+  let stdio: Client | undefined;
+  let hosted: Client | undefined;
+  const server = new McpServer({ name: "tinycloud-mcp", version: "test" });
+  try {
+    for (const [space, prefix, text] of [[sessionSpace, version, "session"], [defaultSpace, defaultVersion, "default"]] as const) {
+      const bytes = new TextEncoder().encode(text);
+      fixture.hermetic.configureKv(space, {
+        [`${prefix}/plan.md`]: bytes,
+        [`${prefix}/manifest.json`]: {
+          v: 1, files: [{ path: "plan.md", sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength }],
+          createdAt: "2026-12-26T00:00:00.000Z", parent: null,
+        },
+      });
+    }
+    // An owner's OpenKey sign-in for the account space that may also read artifacts in default.
+    const wasm = new NodeWasmBindings();
+    const stored = fixture.hermetic.ownerRestorableSession;
+    const abilities = { kv: { "artifacts/": ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/metadata"] } };
+    const prepared = wasm.prepareSession({
+      abilities, spaceAbilities: { [sessionSpace]: abilities, [defaultSpace]: abilities },
+      address: wasm.ensureEip55(stored.address), chainId: stored.chainId, domain: "openkey.test", spaceId: sessionSpace, jwk: stored.jwk,
+      issuedAt: new Date().toISOString(), expirationTime: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    const signature = await new PrivateKeySigner(fixture.hermetic.ownerPrivateKey).signMessage(prepared.siwe);
+    const session = wasm.completeSessionSetup({ ...prepared, signature });
+    fixture.hermetic.allowInvocationProof(session.delegationCid);
+    const profileDirectory = join(stateRoot, ".tinycloud/profiles", fixture.ownerProfile);
+    await writeFile(join(profileDirectory, "session.json"), JSON.stringify({
+      ...stored, spaceId: sessionSpace, siwe: prepared.siwe, signature,
+      delegationCid: session.delegationCid, delegationHeader: session.delegationHeader,
+    }));
+    const { privateKey: _privateKey, ...profile } = JSON.parse(await readFile(join(profileDirectory, "profile.json"), "utf8"));
+    await writeFile(join(profileDirectory, "profile.json"), JSON.stringify({
+      ...profile, posture: "owner-openkey", authMethod: "openkey", ownerDid: fixture.hermetic.ownerDid, spaceId: sessionSpace,
+    }));
+
+    const selection = { profile: fixture.ownerProfile, explicitProfile: true, allowOwnerProfile: true, stateRoot };
+    stdio = new Client({ name: "tinycloud-mcp-state-root-test", version: "0.0.0" });
+    await stdio.connect(new StdioClientTransport({
+      command: nodeBinary,
+      args: ["--input-type=module", "-e",
+        `import { serveTinyCloudMcp } from ${JSON.stringify(new URL("../dist/server.js", import.meta.url).href)}; serveTinyCloudMcp(${JSON.stringify(selection)});`],
+      env: privateClientEnvironment(home),
+      stderr: "pipe",
+    }));
+    registerTinyCloudTools(server, { ...selection, surface: "hosted" }, createJsonSchemaValidator());
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    hosted = new Client({ name: "tinycloud-mcp-state-root-test", version: "0.0.0" });
+    await hosted.connect(clientTransport);
+
+    const open = async (client: Client) => contentOf(await client.callTool({ name: "open_share", arguments: { artifactId } }));
+    const versions = async (client: Client) =>
+      contentOf(await client.callTool({ name: "manage_shares", arguments: { action: "versions", artifactId } }));
+
+    expect(await open(stdio)).toMatchObject({ status: "ok", output: { content: "session" } });
+    expect(await open(hosted)).toMatchObject({ status: "ok", output: { content: "default" } });
+    expect(await versions(stdio)).toMatchObject({ status: "ok", output: { versions: [{ version: 1 }] } });
+    expect(await versions(hosted)).toMatchObject({ status: "ok", output: { versions: [{ version: 2 }] } });
+
+    fixture.hermetic.denyKvReads([`${version}/plan.md`, `${defaultVersion}/plan.md`]);
+    expect(await open(stdio)).toMatchObject({
+      status: "error",
+      error: { code: "INTERNAL_ERROR", message: "The operation could not be completed.", retryable: false },
+    });
+    expect(await open(hosted)).toMatchObject({ status: "error", error: { code: "NODE_ERROR", retryable: true } });
+    fixture.hermetic.denyKvReads([`${version}/manifest.json`, `${defaultVersion}/manifest.json`]);
+    for (const client of [stdio, hosted]) {
+      for (const read of [open, versions]) {
+        expect(await read(client)).toMatchObject({ status: "error", error: { code: "NODE_ERROR", retryable: true } });
+      }
+    }
+  } finally {
+    await stdio?.close().catch(() => undefined);
+    await hosted?.close().catch(() => undefined);
+    await server.close();
+    fixture.hermetic.stop();
+    if (previousTcHome === undefined) delete process.env.TC_HOME;
+    else process.env.TC_HOME = previousTcHome;
+  }
+}, 30_000);
 
 test("secrets status on an unreadable name is ok consent_required and saves no request", async () => {
   const home = await mkdtemp(join(tmpdir(), "tinycloud-mcp-status-consent-"));

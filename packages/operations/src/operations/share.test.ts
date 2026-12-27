@@ -13,7 +13,8 @@ import {
   type NativeSharingService,
 } from "@tinycloud/share-sdk";
 
-import type { OperationContext, RuntimeOperationContext } from "../contract.js";
+import type { CapabilityRequirement, OperationContext, RuntimeOperationContext } from "../contract.js";
+import { withInvocationTransport, withTinyCloudStateRoot } from "../state.js";
 import {
   executeShareManage,
   executeShareOpen,
@@ -32,6 +33,7 @@ const OWNER_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:default`;
 const NODE_ORIGIN = "https://node.tinycloud.test";
 const NODE_DID = "did:key:z6Mknodetest111111111111111111111111111111111111";
 const SHARE_ORIGIN = "https://share.tinycloud.xyz";
+const REVOKED_CID = "bafkr4idw2yknvcxb2tn5ptmwtapcpluos3rrmgm67ztz5wlls3tzyhgwpu";
 
 interface FakeShareHarness {
   readonly context: OperationContext;
@@ -495,6 +497,121 @@ describe("TC-1469 MCP share operations", () => {
       expect(tampered.error.code).toBe("INTERNAL_ERROR");
       expect(tampered.error.message).toMatch(/integrity/i);
     }
+  });
+
+  const approvedDefault: CapabilityRequirement = {
+    service: "tinycloud.kv", space: OWNER_SPACE, path: "artifacts/", actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/metadata"],
+  };
+
+  const read = {
+    open_share: (context: OperationContext, artifactId: string, ports: SharePorts) => executeShareOpen(context, { artifactId }, ports),
+    "manage_shares versions": (context: OperationContext, artifactId: string, ports: SharePorts) =>
+      executeShareManage(context, { action: "versions", artifactId }, ports),
+  };
+  const readOutput = {
+    open_share: { mode: "artifact", version: 1, content: "# Plan" },
+    "manage_shares versions": { versions: [{ version: 1, complete: true }] },
+  };
+
+  describe.each(["open_share", "manage_shares versions"] as const)("%s", (tool) => {
+    test.each([
+      { who: "a hosted connection", hosted: true, stateRoot: "/tenants/one", session: "account", stored: "default" },
+      { who: "a local account session", hosted: false, stateRoot: undefined, session: "account", stored: "account" },
+      { who: "a local session with its own state root", hosted: false, stateRoot: "/tenants/one", session: "applications", stored: "applications" },
+    ])("$who with the default space approved reads artifacts in the $stored space", async ({ hosted, stateRoot, session, stored }) => {
+      const h = makeHarness();
+      const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+      if (published.status !== "ok") throw new Error("publish failed");
+      const artifactId = published.output.artifactId!;
+
+      const sessionSpace = OWNER_SPACE.replace(/:default$/, `:${session}`);
+      const node = h.context.runtime!.node as ShareNode;
+      const spacesRead = new Set<string>();
+      const context: OperationContext = {
+        summary: { ...h.context.summary, space: sessionSpace },
+        runtime: {
+          granted: [approvedDefault],
+          node: {
+            ...node,
+            spaceId: sessionSpace,
+            restorableSession: { ...node.restorableSession!, spaceId: sessionSpace },
+            kvForSpace(space: string) {
+              spacesRead.add(space.split(":").at(-1)!);
+              return node.kvForSpace(space);
+            },
+          } as unknown as ShareNode,
+        },
+      };
+
+      const call = () => withTinyCloudStateRoot<unknown>(stateRoot, () => read[tool](context, artifactId, h.ports));
+      expect(await (hosted ? withInvocationTransport("hosted", call) : call()))
+        .toMatchObject({ status: "ok", output: { artifactId, ...readOutput[tool] } });
+      expect([...spacesRead]).toEqual([stored]);
+    });
+
+    test("a delegated session without a signed owner session still reads no space", async () => {
+      const h = makeHarness();
+      const context: OperationContext = {
+        ...h.context,
+        runtime: { granted: [approvedDefault], node: { ...(h.context.runtime!.node as ShareNode), restorableSession: undefined } as ShareNode },
+      };
+      expect(await read[tool](context, "art_0123456789abcdef", h.ports)).toMatchObject({ status: "error", error: { code: "AUTH_REQUIRED" } });
+    });
+
+    const revoked = `Failed to list keys: 401 - delegation-revoked: ${REVOKED_CID}`;
+    const refused = "Failed to list keys: 401 - Unauthorized Action: default/kv/artifacts/ / tinycloud.kv/list";
+    test.each([
+      { who: "a hosted call", hosted: true, refusal: "a revoked approval", message: revoked, error: { code: "AUTH_REQUIRED", details: { reason: "delegation_revoked", revokedCid: REVOKED_CID } } },
+      { who: "a hosted call", hosted: true, refusal: "any other refusal", message: refused, error: { code: "NODE_ERROR", retryable: true } },
+      { who: "a local call", hosted: false, refusal: "a revoked approval", message: revoked, error: { code: "NODE_ERROR", retryable: true } },
+      { who: "a local call", hosted: false, refusal: "any other refusal", message: refused, error: { code: "NODE_ERROR", retryable: true } },
+    ])("$who reports $refusal while listing versions as $error.code", async ({ hosted, message, error }) => {
+      const h = makeHarness();
+      const node = {
+        ...(h.context.runtime!.node as ShareNode),
+        kvForSpace: () => ({ list: async () => ({ ok: false, error: { service: "kv", code: "AUTH_UNAUTHORIZED", message, meta: { status: 401 } } }) }),
+      } as unknown as ShareNode;
+      const call = () => withTinyCloudStateRoot<unknown>("/tenants/one", () =>
+        read[tool]({ ...h.context, runtime: { node, granted: [] } }, "art_0123456789abcdef", h.ports));
+      expect(await (hosted ? withInvocationTransport("hosted", call) : call())).toMatchObject({ status: "error", error });
+    });
+  });
+
+  test.each([
+    { refusal: "a revoked approval", code: "AUTH_UNAUTHORIZED", status: 401, message: `Failed to get key: 401 - delegation-revoked: ${REVOKED_CID}`, error: { code: "AUTH_REQUIRED", retryable: false, details: { reason: "delegation_revoked", revokedCid: REVOKED_CID } } },
+    { refusal: "an unavailable node", code: "KV_READ_FAILED", status: 503, message: "Failed to get key: 503 - Service Unavailable", error: { code: "NODE_ERROR", retryable: true } },
+  ])("open_share reports $refusal at the file read, after the manifest was read, as $error.code when hosted and throws it when local", async ({ code, status, message, error }) => {
+    const h = makeHarness();
+    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+    if (published.status !== "ok") throw new Error("publish failed");
+    const node = h.context.runtime!.node as ShareNode;
+    const kv = node.kvForSpace(OWNER_SPACE);
+    const readKeys: string[] = [];
+    const context: OperationContext = { ...h.context, runtime: { granted: [], node: { ...node, kvForSpace: () => ({
+      ...kv,
+      get: async (key: string) => {
+        readKeys.push(key.split("/").at(-1)!);
+        return key.endsWith("/plan.md") ? { ok: false, error: { service: "kv", code, message, meta: { status } } } : kv.get(key);
+      },
+    }) } as unknown as ShareNode } };
+    const open = () => executeShareOpen(context, { artifactId: published.output.artifactId }, h.ports);
+    expect(await withInvocationTransport("hosted", open)).toMatchObject({ status: "error", error });
+    expect(readKeys).toEqual(["manifest.json", "plan.md"]);
+    await expect(withTinyCloudStateRoot("/tenants/one", open)).rejects.toMatchObject({ name: "ArtifactError", code: "storage" });
+  });
+
+  test("open_share does not turn an unexpected failure at the file read into a node error", async () => {
+    const h = makeHarness();
+    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+    if (published.status !== "ok") throw new Error("publish failed");
+    const node = h.context.runtime!.node as ShareNode;
+    const kv = node.kvForSpace(OWNER_SPACE);
+    const failure = new TypeError("private detail");
+    const context: OperationContext = { ...h.context, runtime: { granted: [], node: { ...node, kvForSpace: () => ({
+      ...kv,
+      get: async (key: string) => { if (key.endsWith("/plan.md")) throw failure; return kv.get(key); },
+    }) } as unknown as ShareNode } };
+    await expect(withInvocationTransport("hosted", () => executeShareOpen(context, { artifactId: published.output.artifactId }, h.ports))).rejects.toBe(failure);
   });
 
   test("email share publishes without leaking link, opens with email-claim notice, and revokes both policy roots", async () => {
