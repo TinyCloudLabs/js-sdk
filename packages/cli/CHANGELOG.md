@@ -1,5 +1,58 @@
 # @tinycloud/cli
 
+## 1.33.3
+
+### Patch Changes
+
+- b311bc1: `tinycloud feed disconnect` cancels all of an agent's Feed connection grants that it finds and that this profile's sign-in key can cancel. It leaves separate grants in place. If it finds Feed access that remains, including from a separate grant, it reports it with the expiry date, if known. It exits with an error if such access remains or a check can't finish. Access given with a sign-in key that has since been replaced may not appear.
+
+  The Node SDK's opt-in `preferNewestDelegations` option uses the newest covering imported SQL or hook grant and tries one alternative if the node confirms that grant was cancelled. The CLI uses this option when it publishes to or reads from the Feed, and for `tinycloud watch --agent`.
+
+  Details: TC-3150
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+  - @tinycloud/operations@0.17.9
+
+## 1.33.2
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
+## 1.33.1
+
+### Patch Changes
+
+- 9ec2af6: Request only the named read and its own key when setting up agent secret access. `secrets get` and `secrets run` no longer offer a master-key approval for a secret in the older format; they tell the owner how to move it safely. `secrets request` links only target the default `secrets` space; missing-secret hints for other spaces name the actual target instead. `secrets doctor` reports `exists: null` when a failed check cannot tell whether the secret exists.
+
+  Details: TC-2307, TC-4685, TC-4829
+
+## 1.33.0
+
+### Minor Changes
+
+- 26e9c38: When `tinycloud feed watch --once` ends with exit 0, a last line on stderr now says how many replies it handed over, that it has stopped and is no longer watching, and that the watch has to be started again for further replies. A reply counts when stdout, the `--runner` or the `--webhook` accepted it; the owner's direct messages count too. When the watch stopped early because a request to the node failed, the line says so. stdout and exit codes are unchanged.
+
+  Details: TC-4523
+
+## 1.32.4
+
+### Patch Changes
+
+- 80dee4c: The CLI sharing guides show how to publish bearer links and exact-email shares, and explain the refusal for DID and domain recipients.
+
+  Details: TC-2567
+
+## 1.32.3
+
+### Patch Changes
+
+- Updated dependencies [8f053c5]
+  - @tinycloud/operations@0.17.8
+
 ## 1.32.2
 
 ### Patch Changes

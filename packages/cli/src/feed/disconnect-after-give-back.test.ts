@@ -21,8 +21,10 @@ test("disconnect after the grant was already revoked (agent gave it back) succee
     await connectFeedAgent(handle, source, async () => ({ cid: "bafy-grant-1" }));
     const calls: string[] = [];
     const node = { delegationManager: { revokeIssued: async (cid: string) => { calls.push(cid); return { ok: true as const, data: { cid } }; } } } as never;
-    const result = await disconnectFeedAgent(handle, "demo", async (cid) => {
-      await revokeIssuedDelegation(node, { profile: "owner", host: "https://node.example" }, cid);
+    const { result } = await disconnectFeedAgent(handle, "demo", "did:key:issuer", {
+      space: source.output.spaceId, accountList: false,
+      query: async () => ({ ok: true, data: { schemaVersion: 2, items: [] } }),
+      revoke: async (cid) => { await revokeIssuedDelegation(node, { profile: "owner", host: "https://node.example" }, cid); },
     });
     expect(calls).toEqual(["bafy-grant-1"]);
     expect(result).toMatchObject({ agentId: "demo", cid: "bafy-grant-1", removed: true });

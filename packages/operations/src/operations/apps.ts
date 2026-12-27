@@ -358,18 +358,25 @@ async function executeRead(context: OperationContext, input: ReadInput): Promise
     }
     const prefixes = parsed.data.prefixes ?? [];
     const requested = parsed.data.keys ?? [];
-    const layouts = (["legacy", "new"] as const)
-      .map((layout) => ({ layout, keys: requested.filter((key) => keyParts(key).layout === layout) }))
-      .filter((entry) => entry.keys.length > 0);
-    const [lists, layoutRecords] = await Promise.all([
+    // A batch needs one grant covering all its keys. The app list and each app can be approved separately, so each
+    // gets its own batch; the original layout's records grant also covers its catalog, so those keys share one.
+    const batches = new Map<string, { layout: Layout; keys: string[] }>();
+    for (const key of requested) {
+      const { layout, area, app } = keyParts(key);
+      const scope = layout === "legacy" ? TC_APPS_LEGACY_ROOT : area === "discovery" ? TC_APPS_DISCOVERY_ROOT : appRoot(app);
+      const batch = batches.get(scope);
+      if (batch) batch.keys.push(key);
+      else batches.set(scope, { layout, keys: [key] });
+    }
+    const [lists, batchRecords] = await Promise.all([
       Promise.all(prefixes.map(async (prefix) => ({
         prefix,
         keys: await listAppsKeys(appsKv(context, parsePrefix(prefix)!.layout), prefix),
       }))),
-      Promise.all(layouts.map(({ layout, keys }) => readAppsRecords(appsKv(context, layout), keys))),
+      Promise.all([...batches.values()].map(({ layout, keys }) => readAppsRecords(appsKv(context, layout), keys))),
     ]);
     const found = new Map<string, ReadRecord>();
-    for (const records of layoutRecords) {
+    for (const records of batchRecords) {
       for (const record of records) found.set(record.key, record);
     }
     return { status: "ok", output: { lists, records: requested.map((key) => found.get(key)!) } };

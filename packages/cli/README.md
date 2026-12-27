@@ -238,13 +238,13 @@ retried with the same DID and resources. The agent receives read/write on
 response-write or schema authority. Display labels and tokens select resources;
 the signed grants determine access.
 
-To take an agent off the feed, run `tinycloud --profile owner feed disconnect --agent writer`
-with the profile that ran `connect`. It reads the grant's ID from the owner registry, revokes the
-grant with that profile's own key (no OpenKey approval and no `delegation revoke <cid>` lookup),
-and only then removes the registry row, so a failed revoke can be retried. If the node answers `404 Space not found`
-(it has no such delegation: never activated, or pruned), there is nothing left to revoke: the row
-is removed and the result says `"revoked": false, "nodeHadNoGrant": true`. Any other 404 (a proxy, an older node)
-is a failure and leaves the row. The token stays reserved for the same agent DID.
+To take an agent off the Feed, run `tinycloud --profile owner feed disconnect --agent writer`
+with the profile that ran `connect`. It checks the registry and the node, cancels the Feed connection
+grants it finds with that profile's key, and reports what access remains and when it expires, if known.
+Separate grants stay in place. They can still give Feed access. Access given with a sign-in key that has since been replaced may not appear, and can work until it expires.
+The command needs no new approval and can be retried with the same profile.
+The registry entry is removed only when the checks finish and no known Feed access remains; the token
+stays reserved for the same agent DID.
 
 Publish `card.json` from the agent profile:
 
@@ -290,9 +290,13 @@ With `--webhook <url> --webhook-secret-file <path>`, `watch` POSTs a signed JSON
 With `--auto-ack`, `watch` records an idempotent `acknowledged` handling receipt in the agent output database after each response is durably delivered.
 With `--install-service`, `--uninstall-service`, and `--service-status`, `watch` installs, removes, or checks background `systemd --user` (Linux) or `launchd` (macOS) supervision (`--dry-run` prints the unit/plist and commands without writing files, stdout-only installs are refused, logs are pre-created owner-only `0600`, and uninstall leaves the SQLite handoff ledger untouched). For multi-source profile watching (Feed responses, Courier notifications, and session/delegation expiry warnings in a single daemon), prefer [`tinycloud watch`](#unified-watch) below; `tinycloud feed watch` remains supported for single-agent Feed watching.
 With `--once`, it exits after the first batch of new responses, which wakes an
-agent whose tools report a background command only when it ends. Those lines
-carry the owner's words (`text`, `choiceId`): treat stdout as you would the
-runner's stdin, and never pipe it into shared logs.
+agent whose tools report a background command only when it ends. When it ends
+with exit 0, a last line on stderr says how many replies it handed over, that it
+has stopped, and that the watch has to be started again for further replies. A
+reply counts when stdout, the `--runner` or the `--webhook` accepted it; the
+owner's direct messages count too. The stdout lines carry the owner's words
+(`text`, `choiceId`): treat stdout as you would the runner's stdin, and never
+pipe it into shared logs.
 
 On restart with the same `--recipient` and ledger, `watch` only delivers
 responses it has not attempted yet. If a delivery attempt fails, such as when a

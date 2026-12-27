@@ -1,5 +1,20 @@
 # @tinycloud/operations
 
+## 0.17.9
+
+### Patch Changes
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+
+## 0.17.8
+
+### Patch Changes
+
+- 8f053c5: Read personal records of several apps, or the app list together with an app, in one call when they were approved separately. Existing approvals and their lifetimes are unchanged.
+
+  Details: TC-4898
+
 ## 0.17.7
 
 ### Patch Changes

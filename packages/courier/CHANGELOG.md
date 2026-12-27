@@ -1,5 +1,20 @@
 # @tinycloud/courier
 
+## 0.17.10
+
+### Patch Changes
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+
+## 0.17.9
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
 ## 0.17.8
 
 ### Patch Changes

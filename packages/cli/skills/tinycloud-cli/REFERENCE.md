@@ -185,31 +185,26 @@ Per-command override: `tinycloud kv get mykey --profile staging`
 
 ## Secrets
 
-Secrets are stored as network-encrypted inline envelopes and read through
-`tinycloud.encryption/decrypt`. Secret names are env-style uppercase
-identifiers such as `FIREFLIES_API_KEY`. `tinycloud secrets network show` accepts
-either a short network name or a full
-`urn:tinycloud:encryption:<ownerDid>:<network>` identifier, and `tinycloud secrets
-network grant` takes the short network name, resolves the network, and issues
-`tinycloud.encryption/decrypt` on the whole network: every secret in it, including secrets added later. Your wallet
-signs the grant, so `tinycloud account delegations revoke <cid>` ends it. It lasts 1 hour unless you pass `--expiry`,
-and at most 7 days; a longer value is cut to 7 days. `expiresAt` in the JSON output shows when it ends. Share the decrypt grant
-separately from any KV or SQL reads the app also needs.
+Each new secret stored with `tinycloud secrets put` gets its own key. Secret
+names are uppercase letters, digits and underscores, starting with a letter.
+
+`tinycloud secrets network show` accepts a short network name or full network
+URN. `secrets network grant` delegates decrypt on the whole network, not just
+a named secret's key. Don't use it for [scoped secret reads](#scoped-secret-reads-for-agents).
+It lasts one hour by default (up to seven days with `--expiry`), and the signing
+wallet can revoke it with `tinycloud account delegations revoke <CID> --space <space>`.
 
 ```bash
 tinycloud secrets network init
 tinycloud secrets network show
-tinycloud secrets network grant did:pkh:eip155:1:0xRecipient...
-
-printf '%s' "$ANTHROPIC_API_KEY" | tinycloud secrets put ANTHROPIC_API_KEY --stdin   # keeps the value out of argv and shell history
-printf '%s' "$TOTP_SEED" | tinycloud secrets put GITHUB_TOTP --type totp --stdin   # types: secret (default), totp, username, password; the Secrets app shows a live code for totp
-tinycloud secrets get ANTHROPIC_API_KEY
+printf '%s' "$ANTHROPIC_API_KEY" | tinycloud secrets put ANTHROPIC_API_KEY --stdin
+printf '%s' "$TOTP_SEED" | tinycloud secrets put GITHUB_TOTP --type totp --stdin
 tinycloud secrets get ANTHROPIC_API_KEY -o key.txt   # atomic owner-only (0600) replacement
 tinycloud secrets list
 tinycloud secrets delete ANTHROPIC_API_KEY
 ```
 
-A missing secret makes `tinycloud secrets get` exit 4 (`NOT_FOUND`). For an identity that is not local, `error.setup` carries the owner's request link; a local identity (or a name/scope no link can express) gets only a hint naming `tinycloud secrets put NAME --stdin`. `tinycloud secrets doctor NAME` hints `tinycloud secrets request NAME` for a missing secret, or `tinycloud secrets put NAME --stdin` for a local identity. `tinycloud secrets get --delegation` follows the same rule, and a delegated read the node refuses (403, a capability 401, `AUTH_UNAUTHORIZED`) exits 5.
+A missing secret makes `tinycloud secrets get` or `run` exit 4 (`NOT_FOUND`). In the default `secrets` space, use `tinycloud secrets request NAME` or send the existing `error.setup` link; a local owner gets a `tinycloud secrets put NAME --stdin` hint. For another space, ask the owner to store the secret in that space and scope. The same applies to `get --delegation`; a delegated read the node refuses exits 5.
 
 ### Running a command with secrets: `run`
 
@@ -239,7 +234,6 @@ tinycloud --profile agent secrets request OPENAI_API_KEY --requester "agent@host
 # {"url":"https://secrets.tinycloud.xyz/request?owner=…&name=OPENAI_API_KEY&requester=…&v=1","names":["OPENAI_API_KEY"],"owner":"did:pkh:eip155:1:0x…"}
 # send the url to the owner once, then:
 tinycloud --profile agent secrets wait OPENAI_API_KEY --timeout 9m --json
-tinycloud --profile agent secrets get OPENAI_API_KEY --raw
 tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opened":false}: the replace/manage page
 ```
 
@@ -249,6 +243,8 @@ tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opene
 - **`secrets manage [NAME...] [--scope S | --app ID] [--no-open]`** prints `{url, opened}` for the Secret Manager page, opening a browser unless `--no-open`.
 
 **`wait` never signs in: it needs a stored session and doesn't accept `TC_PRIVATE_KEY`** (an explicit key exits 3). It never writes profile state, never saves a consent request, never prints a value and never prompts. After a CLI upgrade, run one normal command per profile first (for example `tinycloud --profile agent auth caps`); otherwise the first `wait` returns `PROFILE_MIGRATION_REQUIRED` once, with that command in `error.recovery.command`.
+
+A successful `wait` means the named entries are present, not that they decrypt.
 
 | `wait` exit | Meaning |
 |---|---|
@@ -277,26 +273,19 @@ tinycloud secrets manage OPENAI_API_KEY --no-open --json   # {"url":"…","opene
 
 ### Scoped secret reads for agents
 
-An agent profile gets read access to named secrets by declaring them in a manifest's `"secrets"` block and requesting them with `auth request --grant --manifest <manifest.json> --secrets-only`; [AUTH.md](AUTH.md#secret-reads-for-an-agent) has the full flow. `auth login --manifest` leaves the `secrets` block out, and device login cannot grant secrets.
+The sealed OpenKey link must ask for exactly:
 
-```bash
-cat > agent.json <<'EOF'
-{
-  "app_id": "my.agent",
-  "secrets": {
-    "OPENAI_API_KEY": true,
-    "TEAM_API_KEY": { "scope": "team", "actions": ["get"] }
-  }
-}
-EOF
-tinycloud --profile agent auth request --grant --manifest agent.json --secrets-only --no-popup
-tinycloud --profile agent secrets get OPENAI_API_KEY --raw
-tinycloud --profile agent secrets get TEAM_API_KEY --scope team --raw
-```
+- `tinycloud.kv/get` on each `vault/secrets/<NAME>` in the owner's `secrets` space;
+- `tinycloud.encryption/decrypt` on each `urn:tinycloud:encryption:<owner DID>:default/secrets/<lowercase NAME>`;
+- the required `tinycloud.capabilities/read` on the `secrets` space root.
 
-Each readable entry in `secrets` requests, in the owner's `secrets` space, `kv/get` on `vault/secrets/<NAME>` (or `vault/secrets/scoped/<scope>/<NAME>`) and `capabilities/read` on `""`, plus raw decrypt on that secret's own key (`urn:tinycloud:encryption:<ownerDid>:default/secrets/<lowercase_name>` or `.../secrets/scoped/<scope>/<lowercase_name>`); an `app_id` manifest also requests raw decrypt on the owner's default network (`urn:tinycloud:encryption:<ownerDid>:default`), while an SDK `id` manifest requests decrypt on each secret's own key only. The owner DID comes from the profile's recorded owner (or `--owner` where supported), and its address is EIP-55 checksummed in the URN; without a known owner the request fails with `OWNER_DID_UNKNOWN`. Explicit `vault/secrets/...` entries under `permissions` without `skipPrefix: true` (or `prefix: ""`) are refused before approval so the owner is never asked for a prefixed path that cannot match a secret. Browser `auth request --grant` or secret-read escalation refuses an older space-nested decrypt proof before activating or storing a grant (`OPENKEY_GRANT_BROADENED`); a renewed approval must sign the raw encryption grant.
+For a scoped secret, insert `scoped/<scope>/` after `vault/secrets/` and after `:default/secrets/`. Use explicit entries, not the CLI manifest's `secrets` shorthand. No network-wide decrypt or key-prefix grant. See [the exact manifest and sign-in](AUTH.md#secret-reads-for-an-agent).
 
-When neither stdin nor stderr is a terminal, `secrets get|list|put|delete` on an OpenKey profile that lacks the grant fails with `PERMISSION_DENIED` (exit 5) and a working grant hint (`"secrets"` manifest shorthand plus `auth request --grant --manifest <manifest.json> --secrets-only` for `get`/`delete`, and exact `auth request --grant --cap ...` commands for `list`/`put`). Missing or expired sessions instead fail with `AUTH_REQUIRED` (exit 3) before a canonical read invokes the node or starts an unscoped browser refresh. On any profile kind, a stored session that has expired (a signed session, or one `tinycloud auth import` created from a compact UCAN) or no longer verifies fails with `AUTH_REQUIRED` (exit 3) and a sign-in hint before any node request, never as a retryable `NODE_ERROR`; operations and MCP report a non-retryable `AUTH_REQUIRED`. Any service result coded `AUTH_REQUIRED` or `PERMISSION_DENIED` without an HTTP status now exits 3 or 5 instead of 1 in commands using `cliErrorFromService` (account, delegation, DuckDB, encryption, KV, secrets, SQL, and vars); this preserves operation auth codes as typed errors.
+When an agent wants to read a secret, decline any request for your master key, whatever its heading says. To move an older secret, start `secrets migrate` yourself on your own machine; only that move may ask for it.
+
+Run `secrets get` or `secrets run` with stdin closed and stderr redirected to a private file to prevent interactive approval. A missing grant returns `PERMISSION_DENIED` (exit 5), or `AUTH_REQUIRED` (exit 3) if the session is missing or expired. If the consumer fails, run `secrets run NAME -- true` with the same scope and space before treating the error as a read failure. Don't relay an approval link from a read.
+
+On `SECRET_LEGACY_ENVELOPE` (exit 5), give the owner the exact `tinycloud secrets migrate NAME` command to run on their own machine in their own profile. Fill in `--scope` for a scoped name and `--space` with the full space ID if outside the default `secrets` space. For an unscoped or ambiguous name, add `--dry-run` first; drop it only if the plan selects just the intended entry. Check the counts: one moved or already on its own key, no skips. If interrupted, repeat the same command. Then retry with the same named-key approval.
 
 ## Local Replicas
 
@@ -424,9 +413,8 @@ Publishing needs the publishing scope in the owner's `default` space, on a dedic
 
 ```bash
 tinycloud share publish ./note.md --json                                  # bearer link; JSON has no URL: use share show <id> --reveal-link
-tinycloud share publish ./note.md --to did:pkh:eip155:1:0xRecipient...    # addressed: one DID
-tinycloud share publish ./note.md --to domain:example.com                 # addressed: any verified address at the domain
-tinycloud share publish ./note.md --to domain:example.com --notify --notify-to alice@example.com  # invite one matching mailbox; node 1.17.3+
+tinycloud share publish ./note.md --to email:person@example.com           # addressed: one verified email address
+tinycloud share publish ./note.md --to person@example.com --notify        # email the invitation to that address
 cat note.md | tinycloud share publish - --name note.md
 tinycloud share publish ./site/ --json                                    # folder with index.html -> one self-contained page, bearer link
 
@@ -444,8 +432,8 @@ tinycloud share history recover [--json]                                  # move
 **Artifact versions (pinned shares).** `--artifact <id|new>` stores the file as the next write-once version, `artifacts/<id>/versions/<n>/<file>` plus a `manifest.json` written last (file sha256 and size, parent, `--note`), in the owner's space. The share is pinned to that version: its delegation covers only that file and never carries `put`. Publishing the same bytes again to a bearer link returns the same version; changed content makes the next one. Publishing never overwrites an earlier version, but the node has no write-once ACL for the owner, so the owner (or anyone holding the owner's session) can overwrite a version file afterwards; the CLI will not, and the writes it makes use `If-None-Match: *`. Only addressed artifact shares detect such an overwrite (see Pin below); a bearer artifact share carries no digest and would deliver the new bytes. An addressed share stores ciphertext under a fresh random key each time, so every addressed publish is a new version, and `manifest.json` records only the sha256 of the stored ciphertext, never of the plaintext (an unsalted plaintext hash next to the ciphertext would let a reader of the space confirm a guess). `--artifact new` mints an id. JSON output adds `artifactId`, `version` and `mode` (`pinned`). `--action edit` on an artifact share is refused (a pinned version is read-only). An artifact share takes one file. Every artifact share pins one version; shares that follow later versions are not available yet. Profiles signed in before this feature need `auth login --manifest builtin:share-publishing` again, because the manifest now includes `artifacts/`.
 
 ```bash
-tinycloud share publish ./report.md --artifact new --to domain:example.com --json   # v1, pinned
-cat report-v2.md | tinycloud share publish - --name report.md --artifact art_0123456789abcdef --to domain:example.com --note "second draft"
+tinycloud share publish ./report.md --artifact new --to email:person@example.com --json   # v1, pinned
+cat report-v2.md | tinycloud share publish - --name report.md --artifact art_0123456789abcdef --to email:person@example.com --note "second draft"
 tinycloud share versions art_0123456789abcdef --json                     # versions and the shares (from local history) pinned to each
 ```
 
@@ -453,7 +441,7 @@ Versions are kept by default and count against the owner's storage. The node doe
 
 **Pin (addressed artifact shares).** The signed envelope of an addressed artifact share carries `artifactPin`: artifact id, version, the sha256 of that version's `manifest.json`, and the sha256 and size of the one stored (encrypted) file the share reads. The owner's signature covers it. The recipient refuses the share unless the pin matches what the share reads, and refuses the fetched bytes unless they hash to the pinned digest. A share that reads `artifacts/` without a valid pin is refused, and a pinned share never carries `put`. The owner is the trusted signer: the node has no write-once ACL, so the owner (or anyone holding the owner's session) can still overwrite a version file afterwards. Recipients then fail closed on the digest mismatch; they cannot tell that apart from a node serving altered bytes. Bearer artifact shares carry no envelope, so they have no pin and no digest yet: they are limited to the one version file by their delegation only, and an owner overwrite of that file reaches bearer recipients undetected. A viewer built before this field exists rejects the envelope (its schema is strict) instead of showing unverified content.
 
-**Bearer vs addressed.** A bearer link (default, `--to anyone`) is `/viewer#tc1=<TinyCloud delegation>`: anyone holding the complete URL can read the file until it expires, and revocation cannot recall copies already received. Addressed links (`--to did:`, `--to domain:`) are `v=4` links, short (`/s/<id>#v=4&k=<key>&c=<cid>`) or full (`/s/full#v=4&k=<key>&r=<signed record>`): the content is encrypted. A DID share opens only for that DID. A domain share opens for anyone who proves an email address at that domain in Share, so one on a public mail provider (gmail.com, outlook.com and the like) is effectively open to anyone: never offer it as private. `tinycloud share receive` returns the bytes of a bearer link; for an addressed link it exits 6 with `CLAIM_REQUIRED` because the recipient claims it in Share. `--notify` requires the `read` action: domain targets need `--notify-to` naming one canonical mailbox at that exact domain and a node reporting version 1.17.3 or later. The CLI refuses unsupported domain invitations before uploading or registering a share. A session-only publisher can deliver its own domain policy when the invoking DID matches its signed owner DID; a different sender DID cannot. `tinycloud share notify <id> --to <mailbox>` can address another mailbox in a domain share under the same node and sender-DID requirements; it refuses stored shares without `read` or on an unsupported node before sending. An invitation email carries only a short link. Until the services that send invitation emails accept short links, `--notify` and `share notify` stop before publishing or sending anything and say so.
+**Bearer vs addressed.** A bearer link (default, `--to anyone`) is `/viewer#tc1=<TinyCloud delegation>`: anyone holding the complete URL can read the file until it expires, and revocation cannot recall copies already received. Email-addressed shares use encrypted `v=4` links, short (`/s/<id>#v=4&k=<key>&c=<cid>`) or full (`/s/full#v=4&k=<key>&r=<signed record>`). `tinycloud share receive` returns the bytes of a bearer link; for an exact-email share it exits 6 (`CLAIM_REQUIRED` in human output), and the recipient opens the link in a browser to claim it. For existing DID and domain shares, a DID share opens only for that DID, and a domain share opens to anyone with a verified address at that domain (effectively anyone for a public mail provider); `share revoke <id>` ends access, while `share unlink <id>` removes only the short link. `--notify` requires the `read` action and sends only a short link. For an existing domain share, `tinycloud share notify <id> --to <mailbox>` requires a mailbox at the exact domain, a matching sender/owner DID, and node 1.17.3 or later; it refuses stored shares without `read` or on an unsupported node before sending.
 
 To receive a bearer link, `share receive` reads the file from the node listed in the published storage settings of the account that owns the shared space. If the registry confirms that the account has published none, it reads from the default node, `https://node.tinycloud.xyz`. If the registry can't be reached, or an account that had storage settings no longer has them, receive refuses and doesn't try the default node.
 
@@ -485,11 +473,10 @@ A node or network failure that no specific Share mapping claims is named by clas
 |------|-------------|---------|
 | `files` | One or more files, or `-` for bounded stdin | required |
 | `--name <filename>` | Safe filename for stdin | `stdin.md` |
-| `--to <target>` | `anyone`, an email address (`person@example.com` or `email:person@example.com`), recipient DID, or `domain:<name>`. A DID or domain target is refused with `UNAVAILABLE` | `anyone` |
+| `--to <target>` | `anyone` (alias: `bearer`) or an exact email address (`person@example.com` or `email:person@example.com`). DID and domain targets are refused with `UNAVAILABLE` | `anyone` |
 | `--credential-descriptor <path>` | Email target only: use this credential descriptor (JSON file) instead of the built-in OpenCredentials issuer. Needs `--issuer-did` and `--issuer-kid` | built-in issuer |
 | `--issuer-did <did>` / `--issuer-kid <kid>` | Email target only: the issuer of `--credential-descriptor` | built-in issuer |
-| `--notify` | Email the recipient's address, or one domain mailbox named with `--notify-to`; requires `read` | off |
-| `--notify-to <email>` | Canonical mailbox at the `--to domain:<name>` target (node 1.17.3+) | required for domain `--notify` |
+| `--notify` | Email the invitation to the addressed recipient; requires `read` | off |
 | `--expires <duration>` | Duration: `1h`, `7d`, `1w`, or ISO date | implicit `7d`, clamped for session-only profiles |
 | `--media-type <type>` | Media type for a single input. `.md` `text/markdown`, `.html` `text/html`, `.jsx` `text/jsx`, `.tsx` `text/tsx` | inferred |
 | `--action <actions...>` | Addressed permission: `read`, `list`, or `edit`. `edit` with `--to anyone` is refused (`INVALID_ARGUMENT`, exit 2): a link only reads | `read` |
@@ -499,7 +486,7 @@ A node or network failure that no specific Share mapping claims is named by clas
 
 ### Artifacts
 
-An artifact is a file an agent publishes for a person to open in the Share viewer. Publish it as a bearer link, the default: HTML renders for link recipients only and an addressed (`--to did:` / `domain:`) HTML file is offered as a download; JSX follows the same rule once the JSX renderer ships, and until then it is shown as source text with a Download action. One file per artifact; folders and multi-file bundles are not supported.
+An artifact is a file an agent publishes for a person to open in the Share viewer. Publish it as a bearer link, the default, to render HTML in the viewer; an email-addressed HTML file is offered as a download. One file per artifact; folders and multi-file bundles are not supported.
 
 | Kind | File | What the viewer does |
 |------|------|----------------------|
@@ -527,7 +514,7 @@ tinycloud --profile publisher share publish ./report-v2.md --to anyone --artifac
 tinycloud --profile publisher share revoke <shareId>
 ```
 
-- Default to `--to anyone` for artifacts unless the person you are working for named a narrower audience. Choose `--expires` deliberately (the default is `7d`). Anyone holding the complete URL can open it until it expires or is revoked, and revoking does not recall copies already received. For content that only one person may read, use `--to did:`; `--to domain:` reaches everyone with a verified address at that domain. Tell the recipient an addressed file downloads rather than renders.
+- Default to `--to anyone` for artifacts unless the person you are working for named a narrower audience. Choose `--expires` deliberately (the default is `7d`). Anyone holding the complete URL can open it until it expires or is revoked, and revoking does not recall copies already received. For content that only one person may read, use their exact email address with `--to`. Tell the recipient that addressed HTML and JSX files download rather than render.
 - `--artifact new` pins: the link reads the one version published, and the CLI never overwrites a version (the next publish writes the next one). Use it whenever the artifact may be revised; `share versions <artifact-id>` lists the versions and the shares pinned to each. A pinned share is read-only, so `--action edit` is refused with it, and `--to anyone --action edit` is refused for every share.
 - Give the person the link from `share show <shareId> --reveal-link` once; do not write it to logs, issue comments or shared files. `share publish --json` never has the link, and `share show --reveal-link` refuses `--json`, so a log of JSON output never holds it.
 - Never put secrets, tokens or private keys in an artifact. The source is stored in the owner's space and its bytes are readable by every link holder.

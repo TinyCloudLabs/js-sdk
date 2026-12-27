@@ -3,6 +3,7 @@ import { decryptColumn, isKeyWrapV2, isKeyWrapV3, openKeyV2, type ColumnFormat }
 import { createServiceContext } from "./recordingServiceContext";
 import { unrecordedFetchOf } from "./recordingRegistry";
 import { MissingSpacesError, signedCompactUcanExpiry } from "./delegation";
+import { DelegationFallback, delegationTiming } from "./delegation-fallback";
 import {
   createResourceRoutingFetch,
   routeResourceRequest,
@@ -1009,6 +1010,11 @@ export interface TinyCloudNodeConfig {
   uri?: string;
   /** Session expiration time in milliseconds (default: 7 days, `EXPIRY.SESSION_MS`) */
   sessionExpirationMs?: number;
+  /**
+   * Prefer the newest covering imported SQL or hook grant and retry once on a node-confirmed revocation.
+   * For imported grants without a signed issuance time, import order decides. Off by default.
+   */
+  preferNewestDelegations?: boolean;
   /** Whether to automatically create space if it doesn't exist (default: false) */
   autoCreateSpace?: boolean;
   /** Custom session storage implementation (default: MemorySessionStorage) */
@@ -1301,6 +1307,7 @@ interface RuntimePermissionGrant {
   delegation: PortableDelegation;
   operations: RuntimePermissionOperation[];
   expiresAt: Date;
+  timing?: ReturnType<typeof delegationTiming>;
   /**
    * Where this grant came from. Drives precedence in
    * {@link TinyCloudNode.findGrantForOperations} (a `"primary"` grant — the
@@ -2165,40 +2172,35 @@ export class TinyCloudNode {
   private readonly invokeWithRuntimePermissions: InvokeFunction = this.invokeSelecting([]);
 
   /** An invoke that signs with the covering grant among the runtime grants and `grants`, else with the caller's session. */
-  private invokeSelecting(grants: readonly RuntimePermissionGrant[]): InvokeFunction {
+  private invokeSelecting(grants: readonly RuntimePermissionGrant[], fallback?: DelegationFallback): InvokeFunction {
     return (session, service, path, action, facts) => {
-      const operation: RuntimePermissionOperation = {
-        spaceId: session.spaceId,
-        service: this.invocationServiceName(service),
-        path,
-        action,
-      };
+      const operation = { spaceId: session.spaceId, service: this.invocationServiceName(service), path, action };
       const grant = this.findGrantForOperation(operation, { grants });
-      const grantedOperation = grant?.operations.find((candidate) =>
-        this.operationCovers(candidate, operation),
-      );
-      const invocationSession = !grant || grant.provenance === "primary"
-        ? session
-        : this.grantSessionForSpace(grant, session.spaceId);
-
-      // The legacy single-capability binding has no caveat parameter.  Calling
-      // it for a restored caveated grant would silently broaden the authority,
-      // so mint the equivalent one-entry aggregate invocation instead.
-      if ((grantedOperation?.caveats?.length ?? 0) > 0) {
-        if (!this.wasmBindings.invokeAny) {
-          throw new Error("WASM binding does not support caveat-preserving invocation");
-        }
-        return this.wasmBindings.invokeAny(invocationSession, [{
-          spaceId: invocationSession.spaceId,
-          service,
-          path,
-          action,
-          caveats: cloneRecapCaveats(grantedOperation!.caveats),
-        }], facts);
-      }
-
-      return this.wasmBindings.invoke(invocationSession, service, path, action, facts);
+      const signed = this.mintSelectedInvocation(session, service, operation, facts, grant);
+      if (!fallback || grant?.provenance !== "delegated" || (operation.service !== "sql" && operation.service !== "hooks")) return signed;
+      return fallback.track(signed, grant.delegation.cid, () => {
+        const next = this.findGrantForOperation(operation, { grants });
+        return next?.provenance === "delegated" && next.delegation.cid !== grant.delegation.cid
+          ? this.mintSelectedInvocation(session, service, operation, facts, next) : undefined;
+      });
     };
+  }
+
+  private mintSelectedInvocation(
+    session: ServiceSession, service: string, operation: RuntimePermissionOperation, facts: Parameters<InvokeFunction>[4],
+    grant: RuntimePermissionGrant | undefined,
+  ) {
+    const { path, action } = operation;
+    const caveats = grant?.operations.find(candidate => this.operationCovers(candidate, operation))?.caveats;
+    const invocationSession = !grant || grant.provenance === "primary" ? session : this.grantSessionForSpace(grant, session.spaceId);
+    // The single-capability binding cannot carry caveats.
+    if (caveats?.length) {
+      if (!this.wasmBindings.invokeAny) throw new Error("WASM binding does not support caveat-preserving invocation");
+      return this.wasmBindings.invokeAny(invocationSession, [{
+        spaceId: invocationSession.spaceId, service, path, action, caveats: cloneRecapCaveats(caveats),
+      }], facts);
+    }
+    return this.wasmBindings.invoke(invocationSession, service, path, action, facts);
   }
 
   /**
@@ -2238,7 +2240,7 @@ export class TinyCloudNode {
   private readonly invokeAnyWithRuntimePermissions: InvokeAnyFunction = this.invokeAnySelecting([]);
 
   /** The invokeAny counterpart of {@link invokeSelecting}. */
-  private invokeAnySelecting(grants: readonly RuntimePermissionGrant[]): InvokeAnyFunction {
+  private invokeAnySelecting(grants: readonly RuntimePermissionGrant[], fallback?: DelegationFallback): InvokeAnyFunction {
     return (session, entries, facts) => {
       if (!this.wasmBindings.invokeAny) {
         throw new Error("WASM binding does not support invokeAny");
@@ -2246,24 +2248,34 @@ export class TinyCloudNode {
       const routedEntries = entries as Array<typeof entries[number] & {
         revokeAuthorityCid?: string;
       }>;
-      const { session: invocationSession, grant } =
-        this.selectInvokeAnySession(session, entries, grants);
-      const caveatPreservingEntries = routedEntries.map(({ revokeAuthorityCid: _cid, ...entry }) => {
-        const requested = this.operationFromInvokeAnyEntry(entry);
-        const granted = grant && requested && grant.operations.find((candidate) =>
-          this.operationCovers(candidate, requested),
-        );
-        if (!granted?.caveats?.length) {
-          return entry;
-        }
-        if (entry.caveats !== undefined &&
-          !recapCaveatsEqual(entry.caveats, granted.caveats)) {
-          throw new Error("Invocation caveats do not match signed ReCap authority.");
-        }
-        return { ...entry, caveats: cloneRecapCaveats(granted.caveats) };
+      const selected = this.selectInvokeAnySession(session, entries, grants);
+      const signed = this.mintSelectedInvocationAny(selected, routedEntries, facts);
+      const { grant } = selected;
+      if (!fallback || grant?.provenance !== "delegated" || !routedEntries.every(({ service, revokeAuthorityCid }) =>
+        revokeAuthorityCid === undefined && ["sql", "hooks"].includes(this.invocationServiceName(service)))) return signed;
+      return fallback.track(signed, grant.delegation.cid, () => {
+        const next = this.selectInvokeAnySession(session, entries, grants);
+        return next.grant?.provenance === "delegated" && next.grant.delegation.cid !== grant.delegation.cid
+          ? this.mintSelectedInvocationAny(next, routedEntries, facts) : undefined;
       });
-      return this.wasmBindings.invokeAny(invocationSession, caveatPreservingEntries, facts);
     };
+  }
+
+  private mintSelectedInvocationAny(
+    { session, grant }: { session: ServiceSession; grant: RuntimePermissionGrant | undefined },
+    routedEntries: Array<Parameters<InvokeAnyFunction>[1][number] & { revokeAuthorityCid?: string }>,
+    facts: Parameters<InvokeAnyFunction>[2],
+  ) {
+    const caveatPreservingEntries = routedEntries.map(({ revokeAuthorityCid: _cid, ...entry }) => {
+      const requested = this.operationFromInvokeAnyEntry(entry);
+      const granted = grant && requested && grant.operations.find(candidate => this.operationCovers(candidate, requested));
+      if (!granted?.caveats?.length) return entry;
+      if (entry.caveats !== undefined && !recapCaveatsEqual(entry.caveats, granted.caveats)) {
+        throw new Error("Invocation caveats do not match signed ReCap authority.");
+      }
+      return { ...entry, caveats: cloneRecapCaveats(granted.caveats) };
+    });
+    return this.wasmBindings.invokeAny!(session, caveatPreservingEntries, facts);
   }
 
   /**
@@ -2548,10 +2560,14 @@ export class TinyCloudNode {
 
   private createServiceGraphLifetime(session?: ServiceSession): ServiceGraphLifetime {
     const nodeIdentities = createNodeIdentityCache();
+    const routed = this.createRoutedFetch(nodeIdentities, session);
+    const fallback = this.config.preferNewestDelegations ? new DelegationFallback(cid => {
+      this.runtimePermissionGrants = this.runtimePermissionGrants.filter(grant => grant.delegation.cid !== cid);
+    }) : undefined;
     return new ServiceGraphLifetime(
-      this.invokeWithRuntimePermissions,
-      this.invokeAnyWithRuntimePermissions,
-      this.createRoutedFetch(nodeIdentities, session),
+      fallback ? this.invokeSelecting([], fallback) : this.invokeWithRuntimePermissions,
+      fallback ? this.invokeAnySelecting([], fallback) : this.invokeAnyWithRuntimePermissions,
+      fallback ? fallback.wrap(routed) : routed,
       (context) => this.observeServiceContext(context),
       this._requestLog,
       nodeIdentities,
@@ -10068,6 +10084,7 @@ export class TinyCloudNode {
       delegation,
       operations,
       expiresAt: delegation.expiry,
+      timing: this.config.preferNewestDelegations ? delegationTiming(delegation.delegationHeader.Authorization) : undefined,
       provenance: "delegated",
     };
   }
@@ -10091,6 +10108,7 @@ export class TinyCloudNode {
       delegation,
       operations,
       expiresAt,
+      timing: this.config.preferNewestDelegations ? delegationTiming(delegation.delegationHeader.Authorization) : undefined,
       provenance: "delegated",
     });
   }
@@ -10285,28 +10303,24 @@ export class TinyCloudNode {
     const candidates = options?.grants?.length
       ? [...options.grants.filter((grant) => grant.expiresAt.getTime() > now), ...this.runtimePermissionGrants]
       : this.runtimePermissionGrants;
-    const covering = candidates.filter((grant) => {
-      if (options?.excludePrimary && grant.provenance === "primary") {
-        return false;
+    const preferNewest = this.config.preferNewestDelegations &&
+      operations.every(({ service }) => service === "sql" || service === "hooks");
+    let covering: RuntimePermissionGrant | undefined;
+    for (const grant of candidates) {
+      if (options?.excludePrimary && grant.provenance === "primary") continue;
+      if (options?.grantCids !== undefined && !options.grantCids.includes(grant.delegation.cid)) continue;
+      if (preferNewest && grant.timing?.notBefore !== undefined && grant.timing.notBefore * 1000 > now) continue;
+      if (!operations.every(operation => grant.operations.some(granted => this.operationCovers(granted, operation)))) continue;
+      // The wallet/session's own signed capabilities keep precedence.
+      if (grant.provenance === "primary") return grant;
+      if (!covering) covering = grant;
+      else if (preferNewest && covering.provenance === "delegated" && grant.provenance === "delegated") {
+        const previous = covering.timing?.issuedAt;
+        const next = grant.timing?.issuedAt;
+        if (previous === undefined || next === undefined || next >= previous) covering = grant;
       }
-      if (options?.grantCids !== undefined && !options.grantCids.includes(grant.delegation.cid)) {
-        return false;
-      }
-      return operations.every((operation) =>
-        grant.operations.some((granted) =>
-          this.operationCovers(granted, operation),
-        ),
-      );
-    });
-    if (covering.length === 0) {
-      return undefined;
     }
-    // Provenance ranking: the synthetic primary grant (the base session's own
-    // recap) always wins when it covers every op, so a broad bootstrap or
-    // delegated grant can never hijack an operation the primary session itself
-    // authorizes (TC-111). Otherwise fall back to insertion order — the same
-    // semantics as the previous `.find`.
-    return covering.find((grant) => grant.provenance === "primary") ?? covering[0];
+    return covering;
   }
 
   private findGrantForOperation(

@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { readFile } from "node:fs/promises";
+import { readStdin } from "@tinycloud/courier/stdin";
 import type { createNamedKeyClient, NamedKeyEnvelope } from "@tinycloud/node-sdk/encryption-keys";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import { ProfileManager } from "../config/profiles.js";
@@ -8,14 +9,6 @@ import { outputJson, withSpinner } from "../output/formatter.js";
 import { CLIError, handleError } from "../output/errors.js";
 import type { CLIContext, ProfileConfig } from "../config/types.js";
 import { validatePrivateOutput, writePrivateOutput } from "../lib/private-output.js";
-
-async function readStdin(): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  return Buffer.concat(chunks);
-}
 
 async function readInput(file: string | undefined): Promise<Buffer> {
   return file === undefined ? readStdin() : readFile(file);
