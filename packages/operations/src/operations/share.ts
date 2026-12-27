@@ -544,9 +544,12 @@ function artifactReadSpace(context: OperationContext, node: ShareNode): string |
     : node.restorableSession?.spaceId;
 }
 
-/** A node refusal naming a revoked approval keeps its details, from which the hosted server offers a new approval. */
+/**
+ * A hosted call keeps the details of a node refusal that names a revoked approval: from them the hosted server offers
+ * a new approval. Otherwise preserve the retryable node error used for version listing.
+ */
 function artifactReadFailure(error: unknown, action: string): OperationExecutionOutcome<never> {
-  const cause = error instanceof ArtifactError ? error.cause : undefined;
+  const cause = isHostedInvocation() && error instanceof ArtifactError ? error.cause : undefined;
   const revoked = nodeRevocationOf(cause) === undefined ? undefined : authorizationFailure(cause, action);
   return revoked ?? fail("NODE_ERROR", error instanceof Error ? error.message : `Could not ${action}.`, true);
 }
@@ -817,7 +820,7 @@ export async function executeShareOpen(
       let raw: Uint8Array | undefined;
       try { raw = await store.get(key); }
       catch (error) {
-        if (!(error instanceof ArtifactError)) throw error;
+        if (!isHostedInvocation() || !(error instanceof ArtifactError)) throw error;
         return artifactReadFailure(error, "read the artifact file");
       }
       if (raw === undefined) {
