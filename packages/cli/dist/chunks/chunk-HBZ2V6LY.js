@@ -104,7 +104,7 @@ function registerInitCommand(program) {
         return;
       }
       const [{ refreshOpenKeySession }, { ensureSpaceSetup }] = await Promise.all([
-        import("./auth-UCWV27EX.js"),
+        import("./auth-JEQWQFWF.js"),
         import("./space-setup-KA6UOVON.js")
       ]);
       const { delegationData } = await refreshOpenKeySession(profileName, host, {
@@ -132,4 +132,4 @@ export {
   createKeyOnlyProfile,
   registerInitCommand
 };
-//# sourceMappingURL=chunk-MVYZAR4B.js.map
+//# sourceMappingURL=chunk-HBZ2V6LY.js.map

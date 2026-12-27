@@ -1,6 +1,6 @@
 import {
   registerSecretsCommand
-} from "./chunk-TJUXSGP4.js";
+} from "./chunk-Q5UBIBRD.js";
 import {
   validatePrivateOutput,
   writePrivateOutput
@@ -9,12 +9,12 @@ import {
   ensureDelegationAuthority,
   refreshOpenKeySession,
   runAuthRequest
-} from "./chunk-GWGL6Z44.js";
-import "./chunk-MVYZAR4B.js";
+} from "./chunk-A242XVZC.js";
+import "./chunk-HBZ2V6LY.js";
 import {
   readStdin
 } from "./chunk-2R6I2MRS.js";
-import "./chunk-KW4EWSLZ.js";
+import "./chunk-O6AT4RNM.js";
 import "./chunk-5MXS6LX5.js";
 import "./chunk-OB3TSTTI.js";
 import {
@@ -810,9 +810,16 @@ async function ensureSecretsNode(ctx, options, openKeyAcquisition, selectedProfi
       }
       const { completeDeferredLocalDiscovery } = await import("./host-5CMOXDAH.js");
       await completeDeferredLocalDiscovery(ctx);
+      const reason = profile.replication?.prefixes.length ? void 0 : "Sign in so your agent can use your TinyCloud.";
+      if (reason && !ctx.quiet && !shouldOutputJson()) {
+        const space = options.space ? await resolveSecretSpace(options.space, ctx.profile).catch(() => void 0) : void 0;
+        const excludesSecrets = !options.space || space !== void 0 && !space.endsWith(":default");
+        process.stderr.write(`${reason}${excludesSecrets ? " This doesn't include your secrets." : ""}
+`);
+      }
       await withSpinner(
         session ? "Refreshing TinyCloud session..." : "Creating TinyCloud session...",
-        () => refreshOpenKeySession(ctx.profile, ctx.host, { openKeyAcquisition })
+        () => refreshOpenKeySession(ctx.profile, ctx.host, { openKeyAcquisition, reason })
       );
     }
   }
@@ -2496,4 +2503,4 @@ export {
   secretMigratePermissions,
   secretPermissionEntries
 };
-//# sourceMappingURL=secrets-4L34HJUK.js.map
+//# sourceMappingURL=secrets-IAP6BQXA.js.map

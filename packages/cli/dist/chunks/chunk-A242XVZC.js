@@ -1,12 +1,12 @@
 import {
   createKeyOnlyProfile
-} from "./chunk-MVYZAR4B.js";
+} from "./chunk-HBZ2V6LY.js";
 import {
   readStdin
 } from "./chunk-2R6I2MRS.js";
 import {
   noteUnneededYes
-} from "./chunk-KW4EWSLZ.js";
+} from "./chunk-O6AT4RNM.js";
 import {
   readRenewOption
 } from "./chunk-5MXS6LX5.js";
@@ -3491,7 +3491,7 @@ async function refreshOpenKeySession(profileName, host, options = {}) {
       expiry: openKeyExpiry,
       // The plain paste link lets the user pick the lifetime; the signed result has no `--expiry` ceiling.
       ...plainPasteLink ? { expiryChangeable: true } : {},
-      ...permissions && options.reason ? { reason: options.reason } : {},
+      ...options.reason ? { reason: options.reason } : {},
       ...renewalLeaseSeconds === void 0 ? {} : { renewalLeaseSeconds },
       ...renewalPurpose === void 0 ? {} : { renewalPurpose }
     });
@@ -3573,4 +3573,4 @@ export {
   verifyOpenKeyApproval,
   refreshOpenKeySession
 };
-//# sourceMappingURL=chunk-GWGL6Z44.js.map
+//# sourceMappingURL=chunk-A242XVZC.js.map

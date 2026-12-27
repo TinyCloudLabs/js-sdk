@@ -47,11 +47,11 @@ var COMMAND_STUB_NAMES = new Set(
 // src/command-summaries.ts
 var COMMAND_LOADERS = {
   init: async (program) => {
-    const { registerInitCommand } = await import("./init-CUQWFECC.js");
+    const { registerInitCommand } = await import("./init-VGP72QB7.js");
     registerInitCommand(program);
   },
   onboard: async (program) => {
-    const { registerOnboardCommand } = await import("./onboard-EOSAD3LT.js");
+    const { registerOnboardCommand } = await import("./onboard-UIV35V4O.js");
     registerOnboardCommand(program);
   },
   context: async (program) => {
@@ -59,7 +59,7 @@ var COMMAND_LOADERS = {
     registerContextCommand(program);
   },
   auth: async (program) => {
-    const { registerAuthCommand } = await import("./auth-command-I5MDYKAU.js");
+    const { registerAuthCommand } = await import("./auth-command-PI3DIOXN.js");
     registerAuthCommand(program);
   },
   enable: async (program) => {
@@ -79,7 +79,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-QG3AAQ3U.js");
+    const { registerCourierCommand } = await import("./courier-GGQ5BVQB.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -87,7 +87,7 @@ var COMMAND_LOADERS = {
     registerSpaceCommand(program);
   },
   delegation: async (program) => {
-    const { registerDelegationCommand } = await import("./delegation-3R3I6SWZ.js");
+    const { registerDelegationCommand } = await import("./delegation-I7V3G3FA.js");
     registerDelegationCommand(program);
   },
   share: async (program) => {
@@ -119,7 +119,7 @@ var COMMAND_LOADERS = {
     registerVaultCommand(program);
   },
   secrets: async (program) => {
-    const { registerSecretsCommand } = await import("./secrets-command-EPZXSWGI.js");
+    const { registerSecretsCommand } = await import("./secrets-command-SBNNFCBD.js");
     registerSecretsCommand(program);
   },
   vars: async (program) => {
@@ -135,7 +135,7 @@ var COMMAND_LOADERS = {
     registerSqlCommand(program);
   },
   feed: async (program) => {
-    const { registerFeedCommand } = await import("./feed-command-4BCWHWS5.js");
+    const { registerFeedCommand } = await import("./feed-command-PQZPY6EH.js");
     registerFeedCommand(program);
   },
   duckdb: async (program) => {
@@ -211,4 +211,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-OCQ2BLJX.js.map
+//# sourceMappingURL=chunk-TI4NPC5H.js.map

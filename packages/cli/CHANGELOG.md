@@ -1,5 +1,13 @@
 # @tinycloud/cli
 
+## 1.33.6
+
+### Patch Changes
+
+- 69da117: Explain why TinyCloud sign-in comes before a separate secret approval.
+
+  Details: TC-4897
+
 ## 1.33.5
 
 ### Patch Changes
