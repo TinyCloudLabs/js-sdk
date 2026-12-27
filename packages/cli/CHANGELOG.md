@@ -1,5 +1,12 @@
 # @tinycloud/cli
 
+## 1.33.5
+
+### Patch Changes
+
+- Updated dependencies [228fd9d]
+  - @tinycloud/operations@0.17.10
+
 ## 1.33.4
 
 ### Patch Changes

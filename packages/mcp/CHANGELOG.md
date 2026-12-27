@@ -1,5 +1,16 @@
 # @tinycloud/mcp
 
+## 0.21.11
+
+### Patch Changes
+
+- 228fd9d: On the hosted server, `open_share` with an `artifactId` and `manage_shares` with `versions` read artifacts from the default space, which the owner approved, and return a new approval link after an approval was withdrawn. Local servers and profiles keep reading their session's own space and keep their errors. What approvals ask for and how long they last are unchanged.
+
+  Details: TC-1469
+
+- Updated dependencies [228fd9d]
+  - @tinycloud/operations@0.17.10
+
 ## 0.21.10
 
 ### Patch Changes

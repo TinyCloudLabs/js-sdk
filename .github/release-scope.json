@@ -26,13 +26,13 @@
     "@tinycloud/bootstrap": "2.13.0",
     "@tinycloud/web-sdk": "3.41.0",
     "@tinycloud/courier": "0.17.10",
-    "@tinycloud/cli": "1.33.4",
-    "@tinycloud/operations": "0.17.9",
+    "@tinycloud/cli": "1.33.5",
+    "@tinycloud/operations": "0.17.10",
     "@tinycloud/share-envelope": "1.8.0",
     "@tinycloud/share-sdk": "1.9.1",
     "@tinycloud/web-sdk-wasm": "2.0.1",
     "@tinycloud/node-sdk-wasm": "2.0.0",
-    "@tinycloud/mcp": "0.21.10",
+    "@tinycloud/mcp": "0.21.11",
     "@tinycloud/vfs": "0.2.26"
   },
   "expect": {}
