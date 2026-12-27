@@ -10,6 +10,7 @@ on:
       - "packages/sdk-rs/**"
       - "packages/operations/src/operations/knowledge*"
       - "packages/cli/src/commands/knowledge*"
+      - "packages/cli/src/feed/disconnect*"
       - "packages/cli/src/lib/apps-agent-preset*"
       - "packages/cli/src/commands/agent-grant-openkey*"
       - "packages/cli/src/commands/onboard*"
@@ -147,6 +148,11 @@ jobs:
         env:
           TC_REPLICATION_E2E_NODE_BIN: ${{ runner.temp }}/tinycloud
         run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test --max-concurrency=1 packages/cli/src/commands/knowledge.e2e.test.ts
+
+      - name: Run Feed disconnect e2e
+        env:
+          TC_REPLICATION_E2E_NODE_BIN: ${{ runner.temp }}/tinycloud
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test --max-concurrency=1 packages/cli/src/feed/disconnect.local-node.test.ts
 
       # The approval suites below pipe their output through redact-approval-links.mjs, so a failure
       # diff or a dumped child stdout/stderr never puts an approval link, its fragment or a request

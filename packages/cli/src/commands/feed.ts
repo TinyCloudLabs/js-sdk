@@ -34,7 +34,7 @@ import {
 } from "../feed/service.js";
 import { deliverFeedWebhook, resolveFeedWebhookConfig } from "../feed/webhook.js";
 import { connectFeedAgent, feedAgentPermissions, FEED_PREFIX, FEED_REGISTRY } from "../feed/connection.js";
-import { disconnectFeedAgent } from "../feed/disconnect.js";
+import { disconnectFeedAgent, formatFeedDisconnect, readFeedGrantIssuer } from "../feed/disconnect.js";
 import { revokeIssuedDelegation } from "./delegation.js";
 import { exportFeedRawSnapshot } from "../feed/export.js";
 import { importFeedPreparedBundle } from "../feed/import.js";
@@ -49,10 +49,10 @@ function value<T>(result: Result<T>): T {
   return result.data;
 }
 
-async function context(command: Command) {
+async function context(command: Command, preferNewestDelegations = true) {
   const opts = command.optsWithGlobals();
   const profile = await ProfileManager.resolveContext(opts);
-  const node = await ensureAuthenticated(profile);
+  const node = await ensureAuthenticated(profile, { preferNewestDelegations });
   const space = await resolveFeedSpace(node.spaceId, opts.space ?? "applications", profile.profile);
   if (!space) throw new Error("Feed requires an explicit owner space");
   const resources = value(feedResourceNames(FEED_PREFIX, opts.agent));
@@ -110,7 +110,7 @@ export async function runFeedImport(options: { space: string; file: string }, co
 
 export async function runFeedConnect(options: { agent: string; to: string; label: string; expiry: string }, command: Command): Promise<void> {
       try {
-        const { node, space, sql, resources, output, responses } = await context(command);
+        const { node, space, sql, resources, output, responses } = await context(command, false);
         const did = options.to.split("#")[0];
         const source: FeedSource = {
           sourceId: options.agent, agentDid: did, label: options.label,
@@ -123,7 +123,8 @@ export async function runFeedConnect(options: { agent: string; to: string; label
           await copyCardMdToAgent(sql.db(CARD_MD_RESOURCE), responses);
           const expiry = parseExpiry(options.expiry).getTime() - Date.now();
           const { delegation } = await node.delegateTo(did, feedAgentPermissions(space, resources), { expiry, requireActivation: true });
-          return delegation;
+          const { issuer } = readFeedGrantIssuer(delegation.cid, delegation.delegationHeader.Authorization);
+          return { ...delegation, delegatorDID: issuer };
         });
         outputJson({ source, delegation });
       } catch (error) { return handleError(error); }
@@ -131,10 +132,20 @@ export async function runFeedConnect(options: { agent: string; to: string; label
 
 export async function runFeedDisconnect(options: { agent: string }, command: Command): Promise<void> {
       try {
-        const { node, sql, profile } = await context(command);
-        outputJson(await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, async (cid) => {
-          await revokeIssuedDelegation(node, profile, cid);
-        }));
+        const { node, sql, profile, space } = await context(command, false);
+        const accountList = [node.accountSpaceId, node.spaceId].some((spaceId) => spaceId !== undefined &&
+          node.hasRuntimePermissions([{ service: "tinycloud.delegation", space: spaceId, path: "", actions: ["tinycloud.delegation/list"] }]));
+        const { result, failure } = await disconnectFeedAgent(sql.db(FEED_REGISTRY), options.agent, node.sessionDid, {
+          space, accountList,
+          query: (options) => node.delegationManager.query(options),
+          revoke: async (cid) => { await revokeIssuedDelegation(node, profile, cid); },
+        });
+        output(result, () => formatFeedDisconnect(result));
+        if (failure) {
+          // Flush the partial receipt before the error handler exits (Node 20 has no Promise.withResolvers).
+          await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+          return handleError(failure);
+        }
       } catch (error) { return handleError(error); }
 }
 

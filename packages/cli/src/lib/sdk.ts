@@ -239,6 +239,7 @@ export async function createSDKInstance(
   ctx: CLIContext,
   options?: {
     privateKey?: string;
+    preferNewestDelegations?: boolean;
     pendingRemoteLogout?: { marker: ProfileReplicaLogoutPending; ownerDid: string; sessionCid: string };
   },
 ): Promise<TinyCloudNode> {
@@ -295,6 +296,7 @@ export async function createSDKInstance(
       ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
       host: ctx.host,
       privateKey: effectivePrivateKey,
+      preferNewestDelegations: options?.preferNewestDelegations,
       // The local owner key signs for every action on its own default space.
       ...ownerFullAccess(),
       sessionExpirationMs: CLI_DEFAULT_SESSION_EXPIRY_MS,
@@ -347,6 +349,7 @@ export async function createSDKInstance(
     ...(tinycloudRegistryUrl === undefined ? {} : { tinycloudRegistryUrl }),
     host: ctx.host,
     privateKey: options?.privateKey,
+    preferNewestDelegations: options?.preferNewestDelegations,
     ...(options?.privateKey ? ownerFullAccess() : {}),
     sessionExpirationMs: CLI_DEFAULT_SESSION_EXPIRY_MS,
     ...(replication ? { replication } : {}),
@@ -576,6 +579,7 @@ export async function ensureAuthenticated(
   ctx: CLIContext,
   options?: {
     privateKey?: string;
+    preferNewestDelegations?: boolean;
     pendingRemoteLogout?: { marker: ProfileReplicaLogoutPending; ownerDid: string; sessionCid: string };
   },
 ): Promise<TinyCloudNode> {
