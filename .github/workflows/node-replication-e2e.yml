@@ -302,8 +302,8 @@ jobs:
         run: |
           set -o pipefail
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun test --max-concurrency=1 packages/cli/src/commands/secrets-per-secret-keys.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/named-keys-cli.log"
-          if grep -Eq '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/named-keys-cli.log" || ! grep -Eq '^ *6 pass' "$RUNNER_TEMP/named-keys-cli.log" || grep -Eq '^ *[1-9][0-9]* fail' "$RUNNER_TEMP/named-keys-cli.log"; then
-            echo "::error title=named-keys CLI e2e::tests were skipped, failed, or fewer than 6 passed"
+          if grep -Eq '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/named-keys-cli.log" || ! grep -Eq '^ *7 pass' "$RUNNER_TEMP/named-keys-cli.log" || grep -Eq '^ *[1-9][0-9]* fail' "$RUNNER_TEMP/named-keys-cli.log"; then
+            echo "::error title=named-keys CLI e2e::tests were skipped, failed, or fewer than 7 passed"
             exit 1
           fi
 

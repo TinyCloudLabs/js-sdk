@@ -150,7 +150,7 @@ import {
   type PermissionRequestArtifact,
 } from "../lib/permissions.js";
 import { approvalNotices } from "../lib/approval-notices.js";
-import { manifestBroadSecretDecryptNotice } from "../lib/manifest-secret-hints.js";
+import { broadSecretDecryptNotice } from "../lib/manifest-secret-hints.js";
 import {
   APPS_AGENT_EXPIRY,
   APPS_AGENT_EXPIRY_DAYS,
@@ -690,11 +690,11 @@ export async function runAuthLogin(options: Record<string, any>, cmd: Command): 
           ? await loadManifestPermissions(options.manifest, ctx.profile, { allowLogicalSpaces: true, ownerDid: owner, device: options.device === true, secrets: "exclude" })
           : undefined;
         if (options.manifest && await manifestDeclaresSecrets(options.manifest)) {
-          process.stderr.write("Sign-in skips the secrets field. For agent access, request explicit vault reads and decrypt on each secret's own key. The CLI app_id secrets shorthand adds network-wide decrypt.\n");
+          process.stderr.write("Sign-in skips the secrets field. To read a secret at sign-in, request explicit vault reads and decrypt on each secret's own key.\n");
         }
-        if (options.manifest) {
-          const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
-          if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
+        if (permissions !== undefined) {
+          const notice = broadSecretDecryptNotice(permissions);
+          if (notice !== undefined) process.stderr.write(`${notice}\n`);
         }
         const profileConfig = await ProfileManager.getProfile(ctx.profile).catch((error: unknown) => {
           if (error instanceof CLIError && error.code === "PROFILE_NOT_FOUND") return undefined;
@@ -1019,10 +1019,8 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
         const requested = secret?.requested ?? (preset === undefined
           ? await collectRequestedPermissions(options, ctx.profile, resolutionOptions)
           : await resolvePermissionSpaces(appsAgentPermissions(preset.mode, preset.appIds), ctx.profile, resolutionOptions));
-        if (preset === undefined && options.manifest && !options.secretsOnly) {
-          const broadDecryptNotice = await manifestBroadSecretDecryptNotice(options.manifest);
-          if (broadDecryptNotice !== undefined) process.stderr.write(`${broadDecryptNotice}\n`);
-        }
+        const notice = broadSecretDecryptNotice(requested);
+        if (notice !== undefined) process.stderr.write(`${notice}\n`);
         // Secrets (TC-4600): 1h unless --expiry names longer, at most the 7-day secret grant cap. Any encryption entry
         // (`sensitive`) keeps renewal off by default and short, and is never standing access.
         const sensitive = renewalIsSensitive(requested);
@@ -1265,6 +1263,14 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
               pending: { ...pending, approvalUrl },
             }));
           }
+        }
+        if (!secret && error instanceof CLIError && error.code === "OWNER_DID_UNKNOWN") {
+          return handleError(new CLIError(error.code,
+            "Cannot determine the secrets owner for this profile. For a named read, use explicit manifest permissions: " +
+            "get on `vault/secrets/<NAME>` (set `skipPrefix: true`) and decrypt on that secret's own key. " +
+            `Then run \`${CLI_NAME} auth login --method openkey --manifest <file> --owner <did>\` on this profile. ` +
+            "Sign-in skips the `secrets` field.",
+            error.exitCode, error.metadata));
         }
         return handleError(error);
       }
@@ -1594,7 +1600,7 @@ export async function runAuthRetry(requestId: string | undefined, options: Recor
               ? `No stored permission requests exist for profile "${ctx.profile}".`
               : "Provide a requestId or use --last."} `
               + "A stopped `auth request ... --grant` is not stored here: run the same command again (same flags, same profile) "
-              + "and it resumes the saved approval request instead of starting over.",
+              + "to resume the saved approval request if the requested access is unchanged.",
             ExitCode.NOT_FOUND,
           );
         }

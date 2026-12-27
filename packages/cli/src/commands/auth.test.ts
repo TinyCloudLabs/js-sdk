@@ -572,14 +572,14 @@ async function runAuthCommand(args: string[]): Promise<void> {
   });
 }
 
-test("auth help distinguishes named secret reads from the compatibility shorthand", () => {
+test("auth help distinguishes explicit sign-in permissions from the secrets request", () => {
   const program = new Command();
   registerAuthCommand(program);
   const auth = program.commands.find(command => command.name() === "auth")!;
   const help = (name: string) => auth.commands.find(command => command.name() === name)!.helpInformation().replace(/\s+/g, " ");
-  expect(help("login")).toContain("decrypt on each secret's own key, not the app_id shorthand (network-wide decrypt)");
+  expect(help("login")).toContain("Sign-in skips the `secrets` field");
   expect(help("login")).not.toContain("--secrets-only");
-  expect(help("request")).toMatch(/--secrets-only[^\n]*network-wide decrypt[^\n]*Do not use it for named agent reads/);
+  expect(help("request")).toMatch(/--secrets-only.*secrets field from --manifest; --cap and --permission still apply.*the vault record and decrypt on the secret's own key/);
 });
 
 describe("CLI auth rotate command", () => {

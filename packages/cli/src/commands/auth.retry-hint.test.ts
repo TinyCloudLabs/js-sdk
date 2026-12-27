@@ -57,8 +57,7 @@ describe("auth retry with nothing stored", () => {
     expect(recordedErrors).toEqual([expect.objectContaining({
       code: "REQUEST_NOT_FOUND",
       exitCode: 4,
-      message: expect.stringContaining("run the same command again"),
+      message: expect.stringMatching(/auth request \.\.\. --grant.*run the same command again.*if the requested access is unchanged/),
     })]);
-    expect(String((recordedErrors[0] as { message: string }).message)).toContain("auth request ... --grant");
   });
 });

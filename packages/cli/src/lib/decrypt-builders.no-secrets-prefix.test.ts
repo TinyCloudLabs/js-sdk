@@ -61,7 +61,7 @@ describe("decrypt builders never yield a secrets/ prefix", () => {
     ]);
   });
 
-  test("a manifest secrets block (cli/src/lib/permissions.ts secretPermissionsFromAppManifest): exact keys plus the network root", async () => {
+  test("a manifest secrets block never requests a secrets key prefix", async () => {
     expectNoSecretsPrefix(await loadManifestPermissions(
       base64({ app_id: "xyz.tinycloud.agent", secrets: { OPENAI_API_KEY: true, ELEVENLABS_API_KEY: ["get"] } }),
       "agent", { allowLogicalSpaces: true },
@@ -104,7 +104,8 @@ const DECRYPT_BUILDERS: Record<string, string> = {
   "cli/src/auth/scoped-login.ts": "checks signed grants: network, share/, one share key or one exact secret key (rawEncryptionOwnerMatches)",
   "cli/src/commands/replica.ts": "warning text only",
   "cli/src/commands/secrets.ts": "secretPermissionEntries (exact key, network root for a non-default network), secretMigratePermissions (network root), secretMigrateKeyPermissions (exact keys), `secrets network grant` (network root)",
-  "cli/src/lib/permissions.ts": "secretPermissionsFromAppManifest (exact keys + network root), appManifestEntry and resolvePermissionSpaces (refuse secrets/ prefixes), share/ prefix (Share, not secrets), device default network root",
+  "cli/src/lib/manifest-secret-hints.ts": "warning only: detects existing whole-network decrypt alongside a named read",
+  "cli/src/lib/permissions.ts": "secretPermissionsFromAppManifest (exact keys), appManifestEntry and resolvePermissionSpaces (refuse secrets/ prefixes), share/ prefix (Share, not secrets), device default network root",
   "cli/src/lib/raw-encryption.ts": "matchers for the share/ prefix, the device default network root and one exact secret key (decrypt, key.create)",
   "cli/src/output/errors.ts": "static allowlist copy of grantable capability names for error-hint parsing (parity tested in errors.test.ts)",
   "cli/src/share/adapters.ts": "runtime check on the network root",

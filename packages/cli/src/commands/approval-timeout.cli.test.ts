@@ -61,7 +61,7 @@ describe.each(commands)("%s --timeout", (_name, base) => {
     expect(help).toContain("at most 9m");
     expect(help).toContain('{"pending":{"step","of","approvalUrl","expiresAt"}}');
     expect(help).toMatch(/exits 8/i);
-    expect(help).toContain("run the same command again");
+    expect(help).toContain("run the same command with unchanged requested access to resume");
   });
 });
 

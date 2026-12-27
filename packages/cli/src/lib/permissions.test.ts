@@ -396,7 +396,7 @@ function manifestSource(manifest: Record<string, unknown>): string {
 }
 
 describe("loadManifestPermissions", () => {
-  test("adds secret read and default decrypt permissions for app manifests", async () => {
+  test("adds the scoped secret read and its exact decrypt permission for app manifests", async () => {
     const permissions = await loadManifestPermissions(
       manifestSource({
         app_id: "xyz.tinycloud.listen",
@@ -430,7 +430,7 @@ describe("loadManifestPermissions", () => {
         {
           service: "tinycloud.encryption",
           space: "encryption",
-          path: `urn:tinycloud:encryption:${OWNER_DID}:default`,
+          path: `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/scoped/listen/assemblyai_api_key`,
           actions: ["tinycloud.encryption/decrypt"],
         },
       ]),
@@ -485,7 +485,7 @@ describe("loadManifestPermissions", () => {
     activeProfile.ownerDid = `did:pkh:eip155:1:${OWNER_ADDRESS}`;
     const recorded = await loadManifestPermissions(source, "default", { allowLogicalSpaces: true });
     expect(recorded.find((permission) => permission.service === "tinycloud.encryption")?.path)
-      .toBe(`urn:tinycloud:encryption:${OWNER_DID}:default`);
+      .toBe(`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`);
 
     delete activeProfile.ownerDid;
     const explicit = await loadManifestPermissions(source, "default", {
@@ -493,7 +493,7 @@ describe("loadManifestPermissions", () => {
       ownerDid: `did:pkh:eip155:1:${OWNER_ADDRESS}`,
     });
     expect(explicit.find((permission) => permission.service === "tinycloud.encryption")?.path)
-      .toBe(`urn:tinycloud:encryption:${OWNER_DID}:default`);
+      .toBe(`urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`);
   });
 
   test("device manifest with secrets is rejected before resolving an unknown owner", async () => {
@@ -639,7 +639,7 @@ describe("loadManifestPermissions", () => {
     ]);
   });
 
-  test("derives the secrets decrypt network from --owner on a key-only profile, never its session did:key", async () => {
+  test("derives the secret's decrypt key from --owner on a key-only profile, never its session did:key", async () => {
     activeProfile = {
       name: "agent",
       host: "https://node.tinycloud.test",
@@ -660,7 +660,7 @@ describe("loadManifestPermissions", () => {
     expect(permissions.find((permission) => permission.service === "tinycloud.encryption")).toEqual({
       service: "tinycloud.encryption",
       space: "encryption",
-      path: `urn:tinycloud:encryption:${OWNER_DID}:default`,
+      path: `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/openai_api_key`,
       actions: ["tinycloud.encryption/decrypt"],
     });
   });

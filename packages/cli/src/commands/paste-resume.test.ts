@@ -443,7 +443,35 @@ describe("plain --paste stays non-expiring by default and --renew conflicts are 
     expect(links).toBe(0);
   });
 
-  test("manifest sign-in steers named reads away from the network-wide shorthand", async () => {
+  test("a shorthand request without a recorded owner points to explicit named-key sign-in", async () => {
+    await createKeyOnlyProfile(profileName, HOST);
+    const manifest = join(home, `unknown-owner-${profileName}.json`);
+    await writeFile(manifest, JSON.stringify({ app_id: "demo.agent", secrets: { SANDBOX_KEY: true } }));
+
+    await run(registerAuthCommand, "", "auth", "request", "--manifest", manifest, "--emit");
+
+    expect(recordedErrors).toEqual([expect.objectContaining({
+      code: "OWNER_DID_UNKNOWN",
+      exitCode: 3,
+      message: expect.stringMatching(/vault\/secrets\/<NAME>.*decrypt on that secret's own key.*auth login --method openkey --manifest <file> --owner <did>/),
+    })]);
+    expect(links).toBe(0);
+  });
+
+  test("owner-dependent manifest sign-in still tells the caller to pass --owner", async () => {
+    await createKeyOnlyProfile(profileName, HOST);
+
+    await run(registerAuthCommand, "", "auth", "login", "--method", "openkey", "--manifest", "builtin:share-publishing", "--no-popup");
+
+    expect(recordedErrors).toEqual([expect.objectContaining({
+      code: "OWNER_DID_UNKNOWN",
+      exitCode: 3,
+      message: expect.stringContaining("Pass --owner did:pkh:eip155:CHAIN:ADDRESS with --manifest."),
+    })]);
+    expect(links).toBe(0);
+  });
+
+  test("manifest sign-in tells the caller it skips the secrets field even with an explicit owner", async () => {
     await init("");
     await approve("abcd-2345");
     await init("abcd-2345\n");
@@ -455,9 +483,9 @@ describe("plain --paste stays non-expiring by default and --renew conflicts are 
       "--manifest", manifestPath, "--owner", ownerDid,
     );
 
+    expect(stderr).toContain("Sign-in skips the secrets field");
     expect(stderr).toContain("explicit vault reads");
     expect(stderr).toContain("each secret's own key");
-    expect(stderr).toContain("network-wide decrypt");
     expect(stderr).not.toContain("--secrets-only");
   });
 
@@ -486,6 +514,47 @@ describe("plain --paste stays non-expiring by default and --renew conflicts are 
     const [secretReq] = await saved() as Array<Entry & { request: { renewal?: { leaseLifetimeSeconds: number }; resultDelivery?: string } }>;
     expect(secretReq!.request.resultDelivery).toBe("code");
     expect(secretReq!.request.renewal?.leaseLifetimeSeconds).toBe(30 * 86_400);
+    expect(secretReq!.request.permissions.filter(({ service }) => service === "tinycloud.encryption")).toEqual([{
+      service: "tinycloud.encryption", space: "encryption",
+      path: `urn:tinycloud:encryption:${ownerDid}:default/secrets/openai_api_key`, actions: ["tinycloud.encryption/decrypt"],
+    }]);
+  });
+
+  test("warns when any request input adds whole-network decrypt to a named read", async () => {
+    await init("");
+    await approve("abcd-2345");
+    await init("abcd-2345\n");
+    const network = `urn:tinycloud:encryption:${ownerDid}:default`;
+    const decrypt = { service: "tinycloud.encryption", space: "encryption", path: network, actions: ["tinycloud.encryption/decrypt"] };
+    const manifest = join(home, `mixed-${profileName}.json`);
+    const permissions = join(home, `permissions-${profileName}.json`);
+    await writeFile(manifest, JSON.stringify({
+      app_id: "demo.agent", secrets: { SANDBOX_KEY: true }, permissions: [decrypt],
+    }));
+    await writeFile(permissions, JSON.stringify({ permissions: [decrypt] }));
+
+    const savedArgv = process.argv;
+    try {
+      for (const [source, flags] of [
+        ["manifest", []],
+        ["--cap", ["--secrets-only", "--cap", `tinycloud.encryption:encryption:${network}:decrypt`]],
+        ["--permission", ["--secrets-only", "--permission", permissions]],
+        ["filtered manifest", ["--secrets-only"]],
+      ] as const) {
+        const args = ["auth", "request", "--manifest", manifest, "--emit", ...flags];
+        // An emitted artifact captures process.argv, not Command's test arguments.
+        process.argv = [process.execPath, "tinycloud", ...args];
+        const stderr = await run(registerAuthCommand, "", ...args);
+        expect(recordedErrors).toEqual([]);
+        const requested = outputs.at(-1)?.requested as Permission[];
+        const wide = source !== "filtered manifest";
+        expect({ source, rootKept: requested.some(row => row.path === network),
+          warning: stderr.includes("whole-network decrypt alongside a named read") })
+          .toEqual({ source, rootKept: wide, warning: wide });
+      }
+    } finally {
+      process.argv = savedArgv;
+    }
   });
 
   test("combining --renew and --no-renew is refused in either order on init, auth login, and auth rotate", async () => {

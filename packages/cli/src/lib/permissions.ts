@@ -711,13 +711,12 @@ async function secretPermissionsFromAppManifest(
     resource.path.startsWith("vault/secrets/")
   );
 
-  // Each readable secret gets its own key's decrypt. Until the per-secret flip the block also keeps the network
-  // decrypt, so secrets not yet migrated stay readable; the first CLI release after the flip gate drops it.
+  // Shorthand names exact keys only. Owners move older records before a new named grant can read them.
   const reads = permissions.filter((permission) => permission.actions.includes("tinycloud.kv/get"));
   if (reads.length > 0) {
     const network = await defaultSecretsNetworkId(profile, requestedOwner);
     const keys = reads.flatMap((permission) => secretKeyResourceForVaultPath(network, permission.path) ?? []);
-    for (const path of [network, ...new Set(keys)]) {
+    for (const path of new Set(keys)) {
       permissions.push({
         service: ENCRYPTION_PERMISSION_SERVICE,
         space: ENCRYPTION_MANIFEST_SPACE,
