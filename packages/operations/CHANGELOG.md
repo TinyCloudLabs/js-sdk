@@ -1,5 +1,15 @@
 # @tinycloud/operations
 
+## 0.17.11
+
+### Patch Changes
+
+- Updated dependencies [8572fc6]
+  - @tinycloud/sdk-services@3.42.0
+  - @tinycloud/share-sdk@1.9.2
+  - @tinycloud/node-sdk@3.42.0
+  - @tinycloud/sdk-core@3.42.0
+
 ## 0.17.10
 
 ### Patch Changes
