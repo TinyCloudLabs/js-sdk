@@ -1,9 +1,14 @@
 name: Publish hosted MCP image
-run-name: Hosted MCP ${{ inputs.print_requester_dids && 'requester DIDs' || inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
+run-name: Hosted MCP ${{ inputs.closed && 'close' || inputs.print_requester_dids && 'requester DIDs' || inputs.preflight_only && 'credentials preflight' || format('{0}{1}', inputs.package_version, inputs.image_digest) }}
 
 on:
   workflow_dispatch:
     inputs:
+      closed:
+        description: Temporarily close hosted MCP without building an image (master only; no other inputs)
+        required: false
+        type: boolean
+        default: false
       package_version:
         description: Published @tinycloud/mcp version to build and deploy (leave empty when image_digest is set)
         required: false
@@ -48,8 +53,26 @@ jobs:
       print_dids: ${{ steps.pick.outputs.print_dids }}
       version: ${{ steps.pick.outputs.version }}
       stable: ${{ steps.pick.outputs.stable }}
+      closed: ${{ steps.close.outputs.valid }}
     steps:
+      - name: Validate closed dispatch
+        if: inputs.closed
+        id: close
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+          PRINT_REQUESTER_DIDS: ${{ inputs.print_requester_dids }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/master ] || [ -n "$PACKAGE_VERSION$IMAGE_DIGEST" ] ||
+            [ "$PREFLIGHT_ONLY" = "true" ] || [ "$PRINT_REQUESTER_DIDS" = "true" ]; then
+            echo "::error::closed can only be used alone, from master"
+            exit 1
+          fi
+          echo "valid=true" >> "$GITHUB_OUTPUT"
       - name: Pick the image to deploy
+        if: ${{ !inputs.closed }}
         id: pick
         env:
           PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -108,7 +131,7 @@ jobs:
           fi
   preflight:
     # Credentials check before any build or deploy: a stale key must stop the run before anything changes.
-    if: ${{ !inputs.print_requester_dids }}
+    if: ${{ !inputs.closed && !inputs.print_requester_dids }}
     runs-on: ubuntu-latest
     # Read the production secrets without creating a deployment record; the token only reads this repo's guard script.
     environment:
@@ -277,8 +300,13 @@ jobs:
             ${{ needs.resolve.outputs.stable == 'true' && 'ghcr.io/tinycloudlabs/tinycloud-mcp:latest' || '' }}
   deploy:
     needs: [resolve, preflight, image]
-    # A digest redeploy skips the image job; deploy after a successful build or that skip only.
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.deploy == 'true' && needs.preflight.result == 'success' && (needs.image.result == 'success' || (needs.image.result == 'skipped' && needs.resolve.outputs.build == 'false')) }}
+    # Close shares the same production writer and mutex, but never runs the credential preflight or image job.
+    if: >-
+      ${{ !cancelled() && needs.resolve.result == 'success' &&
+      ((inputs.closed && needs.resolve.outputs.closed == 'true' &&
+        needs.preflight.result == 'skipped' && needs.image.result == 'skipped') ||
+       (!inputs.closed && needs.resolve.outputs.deploy == 'true' && needs.preflight.result == 'success' &&
+        (needs.image.result == 'success' || (needs.image.result == 'skipped' && needs.resolve.outputs.build == 'false')))) }}
     runs-on: ubuntu-latest
     environment: production
     concurrency:
@@ -286,8 +314,41 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare and check closed Compose
+        if: inputs.closed
+        timeout-minutes: 2
+        shell: bash
+        run: bash .github/scripts/prepare-mcp-close.sh packages/mcp/docker-compose.phala.yml "$RUNNER_TEMP/mcp-close"
+      - name: Install pinned Phala CLI for close
+        if: inputs.closed
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/mcp-close-tools"
+          mkdir -p "$tools"
+          cp .github/deploy-tools/package.json .github/deploy-tools/package-lock.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Close hosted MCP on the existing CVM
+        if: inputs.closed
+        timeout-minutes: 4
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        shell: bash
+        run: bash .github/scripts/deploy-mcp-close.sh "$RUNNER_TEMP/mcp-close"
+      - name: Verify the closed response
+        if: inputs.closed
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          # Only public GET/POST probes are retried, never the CVM update.
+          for attempt in {1..12}; do
+            if bash .github/scripts/verify-mcp-close.sh https://mcp.tinycloud.xyz; then exit 0; fi
+            if [ "$attempt" -lt 12 ]; then sleep 5; fi
+          done
+          exit 1
       - name: Check the digest is a runnable image index
-        if: needs.resolve.outputs.build == 'false'
+        if: ${{ !inputs.closed && needs.resolve.outputs.build == 'false' }}
         env:
           TINYCLOUD_MCP_IMAGE: ${{ needs.resolve.outputs.image }}
         # Use the index digest (the tag's digest or the build log's "exporting manifest list");
@@ -297,6 +358,7 @@ jobs:
           docker manifest inspect "$TINYCLOUD_MCP_IMAGE" \
             | jq -e 'any(.manifests[]?; .platform.os == "linux" and .platform.architecture == "amd64")' >/dev/null
       - name: Install pinned Phala deploy tools
+        if: ${{ !inputs.closed }}
         shell: bash
         run: |
           tools="$RUNNER_TEMP/mcp-deploy-tools"
@@ -311,6 +373,7 @@ jobs:
       # extra names; never a value, the compose file or a manifest. The allowlist is read with the same credential and
       # client library as the deploy step, and nothing is changed.
       - name: Check the CVM allowlist for names this deploy does not feed
+        if: ${{ !inputs.closed }}
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
           PHALA_CVM_ID: tinycloud-mcp
@@ -319,6 +382,7 @@ jobs:
           set -euo pipefail
           node "$MCP_DEPLOY_TOOLS/mcp-sync-allowed-envs.mjs" check-extras
       - name: Deploy hosted MCP
+        if: ${{ !inputs.closed }}
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -362,12 +426,14 @@ jobs:
       # PHALA_OS_IMAGE here, after the deploy above gave it the new pre-launch script; Phala restarts it on the new image
       # (up to 20 minutes). Any other CVM is left as is for the check below.
       - name: Move the CVM to the pinned OS image
+        if: ${{ !inputs.closed }}
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         shell: bash
         run: bash .github/scripts/phala-os-switch.sh switch tinycloud-mcp
       # Fail closed if the CVM is not on the pinned OS image after deploy (the previous image is no longer accepted).
       - name: Verify the OS image after deploy
+        if: ${{ !inputs.closed }}
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         shell: bash
@@ -378,6 +444,7 @@ jobs:
           fi
           bash .github/scripts/phala-os-guard.sh <<<"$cvm"
       - name: Verify public endpoints
+        if: ${{ !inputs.closed }}
         run: |
           curl --fail --silent --show-error \
             --retry 30 --retry-delay 10 --retry-all-errors \
@@ -386,7 +453,7 @@ jobs:
             https://mcp.tinycloud.xyz/.well-known/oauth-protected-resource/mcp \
             | jq -e '.resource == "https://mcp.tinycloud.xyz/mcp"'
       - name: Verify the Muse challenge
-        if: vars.TC_MCP_MUSE_CHALLENGE != ''
+        if: ${{ !inputs.closed && vars.TC_MCP_MUSE_CHALLENGE != '' }}
         env:
           TC_MCP_MUSE_CHALLENGE: ${{ vars.TC_MCP_MUSE_CHALLENGE }}
         shell: bash
