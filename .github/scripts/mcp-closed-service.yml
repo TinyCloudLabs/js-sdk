@@ -1,0 +1,39 @@
+# Replacement for services.mcp only. Do not start the ingress image's certbot/DNS bootstrap here.
+image: dstacktee/dstack-ingress:20250924@sha256:40429d78060ef3066b5f93676bf3ba7c2e9ac47d4648440febfdda558aed4b32
+entrypoint: ["/bin/sh", "-ec"]
+command:
+  - |
+    cat > /tmp/tc-mcp-closed.conf <<'NGINX'
+    worker_processes 1;
+    pid /tmp/tc-mcp-closed.pid;
+    error_log stderr crit;
+    events { worker_connections 128; }
+    http {
+      access_log off;
+      client_body_temp_path /tmp/tc-client;
+      proxy_temp_path /tmp/tc-proxy;
+      fastcgi_temp_path /tmp/tc-fastcgi;
+      uwsgi_temp_path /tmp/tc-uwsgi;
+      scgi_temp_path /tmp/tc-scgi;
+      server {
+        listen 3000;
+        location = /healthz { default_type application/json; return 200 '{"ok":true,"mode":"closed"}'; }
+        location = /health  { default_type application/json; return 200 '{"ok":true,"mode":"closed"}'; }
+        location / {
+          default_type text/plain;
+          add_header Retry-After 300 always;
+          add_header Cache-Control no-store always;
+          return 503 'TinyCloud MCP is temporarily unavailable.\n';
+        }
+      }
+    }
+    NGINX
+    exec nginx -e stderr -c /tmp/tc-mcp-closed.conf -g 'daemon off;'
+volumes:
+  - type: volume
+    source: mcp-state
+    target: /var/lib/tinycloud-mcp
+    read_only: true
+    volume:
+      nocopy: true
+restart: unless-stopped
