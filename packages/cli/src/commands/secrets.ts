@@ -297,7 +297,7 @@ function resolveProfilesDir(): string {
 
 async function ensureSecretsNode(
   ctx: CLIContext,
-  options: { privateKey?: string },
+  options: { privateKey?: string; space?: string },
   openKeyAcquisition?: OpenKeyAcquisition,
   selectedProfile?: ProfileConfig,
 ): Promise<TinyCloudNode> {
@@ -321,9 +321,19 @@ async function ensureSecretsNode(
       // The refresh replaces the refused session; it targets the node discovery picks.
       const { completeDeferredLocalDiscovery } = await import("../lib/host.js");
       await completeDeferredLocalDiscovery(ctx);
+      // A replica sign-in can restore a different scope. The plain refresh requests only the default space.
+      const reason = profile.replication?.prefixes.length
+        ? undefined
+        : "Sign in so your agent can use your TinyCloud.";
+      if (reason && !ctx.quiet && !shouldOutputJson()) {
+        // An explicit space may need the refreshed session to resolve. If it can't be resolved yet, don't make a scope claim.
+        const space = options.space ? await resolveSecretSpace(options.space, ctx.profile).catch(() => undefined) : undefined;
+        const excludesSecrets = !options.space || (space !== undefined && !space.endsWith(":default"));
+        process.stderr.write(`${reason}${excludesSecrets ? " This doesn't include your secrets." : ""}\n`);
+      }
       await withSpinner(
         session ? "Refreshing TinyCloud session..." : "Creating TinyCloud session...",
-        () => refreshOpenKeySession(ctx.profile, ctx.host, { openKeyAcquisition }),
+        () => refreshOpenKeySession(ctx.profile, ctx.host, { openKeyAcquisition, reason }),
       );
     }
   }

@@ -2866,7 +2866,7 @@ interface OpenKeyLoginOptions {
   /** Record `host` as the profile host (an explicit `--host`). */
   persistHost?: boolean;
   openKeyAcquisition?: OpenKeyAcquisition;
-  /** Scoped login: the reason OpenKey shows the owner. */
+  /** The reason OpenKey shows the owner on a signed approval request. */
   reason?: string;
   /** Bypass the share-history check that guards replacing the stored session key. */
   force?: boolean;
@@ -3291,7 +3291,7 @@ export async function refreshOpenKeySession(
     expiry: openKeyExpiry,
     // The plain paste link lets the user pick the lifetime; the signed result has no `--expiry` ceiling.
     ...(plainPasteLink ? { expiryChangeable: true } : {}),
-    ...(permissions && options.reason ? { reason: options.reason } : {}),
+    ...(options.reason ? { reason: options.reason } : {}),
     ...(renewalLeaseSeconds === undefined ? {} : { renewalLeaseSeconds }),
     ...(renewalPurpose === undefined ? {} : { renewalPurpose }),
   });
