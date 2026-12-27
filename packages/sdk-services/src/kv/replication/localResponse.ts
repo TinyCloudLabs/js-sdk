@@ -31,6 +31,8 @@ export function localGet<T>(result: LocalGetResult, key: string, options: { raw?
       },
     });
   }
-  if (result.status === "absent" || result.status === "deleted") return err(serviceError(ErrorCodes.KV_NOT_FOUND, `Key not found: ${key}`, "kv"));
+  if (result.status === "absent" || result.status === "deleted") {
+    return err(serviceError(ErrorCodes.KV_NOT_FOUND, `Key not found: ${key}`, "kv", { keyAbsent: true }));
+  }
   return err(serviceError(ErrorCodes.NETWORK_ERROR, "Local value is not available", "kv"));
 }

@@ -166,8 +166,13 @@ function compareKeyBytes(a: string, b: string): number {
   return x.length - y.length;
 }
 
-function isNotFound(error: ServiceError): boolean {
-  return error.code === "KV_NOT_FOUND" || error.code === "NOT_FOUND";
+/**
+ * The node has no content for the key right now. Not proof that the key is
+ * gone: the entry is committed without content and asked for again later.
+ */
+function hasNoContent(error: ServiceError): boolean {
+  return error.code === "KV_NOT_FOUND" || error.code === "NOT_FOUND" ||
+    (error.code === "NETWORK_ERROR" && error.meta?.nodeStatus === 404 && error.meta.nodeCode === "kv_value_unavailable");
 }
 
 /** An authority bound: null, or an RFC 3339 instant. Anything else fails closed. */
@@ -255,7 +260,7 @@ export function checkPage(data: KVChangesResponse): SyncPage {
 
 function fetched(key: string, result: Result<KVValue>, request: string): FetchedContent {
   if (!result.ok) {
-    if (isNotFound(result.error)) return { missing: true };
+    if (hasNoContent(result.error)) return { missing: true };
     throw replicaErrorFromService(result.error, `Fetching ${JSON.stringify(key)}`, request);
   }
   if (!(result.data.data instanceof Uint8Array)) {

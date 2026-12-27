@@ -1402,6 +1402,7 @@ describe("KVService 404 classification (unhosted space vs missing key)", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.code).toBe(ErrorCodes.KV_NOT_FOUND);
+        expect(result.error.keyAbsent).toBeUndefined();
         expect(result.error.message).toMatch(/space not found/i);
         expect((result.error.meta as { status?: number } | undefined)?.status).toBe(404);
       }
@@ -1414,8 +1415,86 @@ describe("KVService 404 classification (unhosted space vs missing key)", () => {
         expect(result.error.code).toBe(ErrorCodes.KV_NOT_FOUND);
         expect(result.error.message).toBe("Key not found: k");
         expect(result.error.message).not.toMatch(/space not found/i);
+        expect(result.error.keyAbsent).toBeUndefined();
       }
     });
+  }
+});
+
+test("the node's missing-key code proves absence only on a 404 for a single read", async () => {
+  const body = { code: "kv_key_not_found", error: "Key not found" };
+  const run = (op: "get" | "head" | "delete", status: number, answer: unknown) => {
+    const service = new KVService({});
+    service.initialize(createContext(async () => response(false, status, answer)));
+    return service[op]("k");
+  };
+  const absent = { ok: false, error: { code: ErrorCodes.KV_NOT_FOUND, message: "Key not found: k", meta: undefined, keyAbsent: true } };
+  expect(await run("get", 404, body)).toMatchObject(absent);
+  expect(await run("head", 404, body)).toMatchObject(absent);
+  for (const [op, status, answer, code] of [
+    ["delete", 404, body, ErrorCodes.KV_NOT_FOUND],
+    ["get", 500, body, ErrorCodes.NETWORK_ERROR],
+    ["get", 404, { code: "other", error: "kv_key_not_found" }, ErrorCodes.KV_NOT_FOUND],
+    ["get", 404, { error: { code: "kv_key_not_found" } }, ErrorCodes.KV_NOT_FOUND],
+    ["get", 404, "kv_key_not_found", ErrorCodes.KV_NOT_FOUND],
+  ] as const) {
+    const result = await run(op, status, answer);
+    expect(result).toMatchObject({ ok: false, error: { code } });
+    if (!result.ok) expect(result.error.keyAbsent).toBeUndefined();
+  }
+});
+
+test("a key whose value the node cannot read is not missing", async () => {
+  const service = new KVService({});
+  service.initialize(createContext(async () => response(false, 404, { code: "kv_value_unavailable", error: "Value unavailable" })));
+  const expected = {
+    ok: false,
+    error: {
+      code: ErrorCodes.NETWORK_ERROR,
+      message: "The node has this key but could not read its value.",
+      meta: { nodeStatus: 404, nodeCode: "kv_value_unavailable" },
+    },
+  };
+  expect(await service.get("k")).toMatchObject(expected);
+  expect(await service.head("k")).toMatchObject(expected);
+  expect(await service.batchGet(["k"])).toMatchObject({
+    ok: true, data: { results: [{ key: "k", result: expected }] },
+  });
+});
+
+test.each([
+  "Invocation lifetime exceeds the maximum",
+  "Missing nonce",
+  "delegation-chain-traversal-limit-exceeded",
+  "compute-authority-root-non-transferable",
+])("keeps a node's 401 refusal for single-key operations: %s", async (body) => {
+  const service = new KVService({});
+  service.initialize(createContext(async () => response(false, 401, body, "Unauthorized")));
+  for (const [op, verb] of [["get", "get"], ["head", "get metadata for"], ["delete", "delete"]] as const) {
+    const result = await service[op]("k");
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: ErrorCodes.AUTH_UNAUTHORIZED,
+        message: `Failed to ${verb} key "k": 401 - ${body}`,
+        meta: { status: 401 },
+      },
+    });
+  }
+});
+
+test("only legacy DELETE No Such Key for the exact requested path proves absence", async () => {
+  const path = "vault/notes/a";
+  for (const [action, body, keyAbsent] of [
+    ["delete", `No Such Key: ${path}`, true],
+    ["delete", "No Such Key: vault/notes/b", undefined],
+    ["get", `No Such Key: ${path}`, undefined],
+  ] as const) {
+    const svc = new KVService({ prefix: "vault" });
+    svc.initialize(createContext(async () => response(false, 404, body)));
+    const result = await svc[action]("notes/a");
+    expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.KV_NOT_FOUND } });
+    if (!result.ok) expect(result.error.keyAbsent).toBe(keyAbsent);
   }
 });
 

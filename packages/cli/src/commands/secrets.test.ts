@@ -241,7 +241,7 @@ function makeFakeNode(overrides: {
   networkShowResult?: NetworkDescriptorLike | null;
   networkInitResult?: NetworkDescriptorLike;
   delegateResult?: { delegation: { cid: string; path: string; actions: string[]; expiry?: Date }; prompted: boolean };
-  delegatedKvResult?: { ok: true; data: { data: string } } | { ok: false; error: { code: string; message: string } };
+  delegatedKvResult?: { ok: true; data: { data: string } } | { ok: false; error: { code: string; message: string; meta?: Record<string, unknown>; keyAbsent?: true } };
   decryptResult?: SecretResult<Uint8Array>;
 } = {}): FakeNode {
   const descriptor = overrides.networkInitResult ?? makeDescriptor();
@@ -1085,7 +1085,7 @@ describe("CLI secrets commands", () => {
       expect(recorded.errors).toHaveLength(1);
       return recorded.errors[0] as CLIErrorLike;
     }
-    const missing = { ok: false as const, error: { code: "KV_NOT_FOUND", message: "Key not found" } };
+    const missing = { ok: false as const, error: { code: "KV_NOT_FOUND", message: "Key not found", keyAbsent: true } };
 
     test("a delegate's missing secret in another space has no add link", async () => {
       currentProfile = { ...currentProfile, posture: "delegate-session" };
@@ -2422,7 +2422,7 @@ describe("CLI secrets commands", () => {
 
     test("a missing delegated secret is NOT_FOUND and never decrypts", async () => {
       currentNode = makeFakeNode({
-        delegatedKvResult: { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } },
+        delegatedKvResult: { ok: false, error: { code: "KV_NOT_FOUND", message: "missing", keyAbsent: true } },
       });
 
       const { streams } = await withDelegationFile(
@@ -2435,6 +2435,22 @@ describe("CLI secrets commands", () => {
       expect(firstErrorMessage()).toBe('Secret "ANTHROPIC_API_KEY" not found');
       expect(recorded.outputs).toEqual([]);
       expect(recorded.delegatedKvGets).toEqual([{ path: DELEGATED_PATH, options: { raw: true, prefix: "" } }]);
+      expect(recorded.decryptEnvelopeCalls).toEqual([]);
+      expect(streams).toBe("");
+    });
+
+    test("an unhosted delegated secret does not offer missing-secret recovery", async () => {
+      currentNode = makeFakeNode({
+        delegatedKvResult: { ok: false, error: { code: "KV_NOT_FOUND", message: "Space not found", meta: { status: 404 } } },
+      });
+
+      const { streams } = await withDelegationFile(
+        delegationFixture({ cid: "bafy-unhosted-space" }),
+        (source) => getDelegated(source),
+      );
+
+      expect(recorded.errors).toEqual([expect.objectContaining({ code: "KV_NOT_FOUND", exitCode: 1 })]);
+      expect(firstErrorMessage()).toBe("Space not found");
       expect(recorded.decryptEnvelopeCalls).toEqual([]);
       expect(streams).toBe("");
     });

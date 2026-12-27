@@ -4879,6 +4879,8 @@ describe("TC-2481 cold-device root-only admission", () => {
 });
 
 const offlineReplicaTransportAdmission = () => structuredClone(shipped.tc2481OfflineReplicaTransport!);
+// Pin the accounting inputs to the TC-2481 admission, not to today's release ledger.
+const historicalTc2481 = JSON.parse(readFileSync(resolve(import.meta.dir, "replica-size-tc2481-fixture.json"), "utf8")) as Pick<Ledger, "allowance" | "entries">;
 const finalTransportLedger = () => {
   const ledger = { ...structuredClone(shipped), tc2481OfflineReplicaTransport: offlineReplicaTransportAdmission() };
   removeTc2872RenewalRows(ledger);
@@ -4896,12 +4898,8 @@ const finalTransportLedger = () => {
   delete ledger.tc2773LazyRestoreReplicaWorker;
   delete ledger.tc2234InvitationPolicyRoot;
   delete ledger.tc2773LazyRestoreRoot;
-  ledger.allowance = { "index.mjs": 391, "index.cjs": 861 };
-  ledger.entries = ledger.entries.filter((entry) => entry.pr !== "#873" && entry.pr !== "#1180" && entry.pr !== "#1319" && entry.pr !== "#1332");
-  ledger.entries.push({
-    pr: "#873", ticket: "TC-2481", "index.mjs": 99, "index.cjs": 104,
-    note: "Naomi, TC-2523, 2026-11-08: #873 registry_unavailable refusal plus offline mapping, +99/+104 root (base e21 → 3e0d9322)",
-  });
+  ledger.allowance = { ...historicalTc2481.allowance };
+  ledger.entries = structuredClone(historicalTc2481.entries);
   return ledger;
 };
 

@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import { DataVaultService } from "./DataVaultService";
 import { authorizationVerdictOf, validatedCapabilityOf } from "../errors";
+import { KVService } from "../kv/KVService";
+import type { IServiceContext, Result } from "../types";
 
 const spaceId = "tinycloud:pkh:eip155:1:0xabc:default";
 
@@ -26,6 +28,7 @@ const networkId = "urn:tinycloud:encryption:did:key:z6MkPrincipal:default";
 function createNetworkVault(options?: {
   decryptCapabilityProof?: { proofs: string[] };
   namedKeys?: () => Promise<{ encrypt: any; decrypt: any }>;
+  fetch?: IServiceContext["fetch"];
 }) {
   const store = new Map<string, string>();
   const kv = {
@@ -38,18 +41,18 @@ function createNetworkVault(options?: {
       if (value === undefined) {
         return {
           ok: false as const,
-          error: { code: "NOT_FOUND", service: "kv", message: "missing" },
+          error: { code: "KV_NOT_FOUND", service: "kv", message: "missing", keyAbsent: true },
         };
       }
       return { ok: true as const, data: { data: value } };
     }),
-    delete: mock(async (key: string) => {
+    delete: mock(async (key: string): Promise<Result<void>> => {
       const existed = store.delete(key);
       return existed
         ? { ok: true as const, data: undefined }
         : {
             ok: false as const,
-            error: { code: "NOT_FOUND", service: "kv", message: "missing" },
+            error: { code: "KV_NOT_FOUND", service: "kv", message: "missing", keyAbsent: true },
           };
     }),
     list: mock(async (listOptions?: { prefix?: string; removePrefix?: boolean; limit?: number; cursor?: string }) => {
@@ -133,6 +136,7 @@ function createNetworkVault(options?: {
     }),
   };
 
+  const networkKv = options?.fetch ? new KVService({}) : undefined;
   const vault = new DataVaultService({
     spaceId,
     encryption: {
@@ -145,11 +149,11 @@ function createNetworkVault(options?: {
         ? { namedKeys: options.namedKeys }
         : {}),
     },
-    tc: { kv },
+    tc: { kv: networkKv ?? kv },
   } as any);
-  vault.initialize({
+  const context = {
     hosts: ["https://tinycloud.test"],
-    fetch: fetch as any,
+    fetch: options?.fetch ?? fetch,
     invoke: (() => ({ Authorization: "Bearer test" })) as any,
     emit: mock(() => {}),
     isAuthenticated: true,
@@ -160,8 +164,10 @@ function createNetworkVault(options?: {
       verificationMethod: "did:key:z6MkSession",
       jwk: {},
     },
-  } as any);
-  return { vault, store, encryption, kv };
+  } as unknown as IServiceContext;
+  networkKv?.initialize(context);
+  vault.initialize(context);
+  return { vault, store, encryption, kv, networkKv };
 }
 
 describe("DataVaultService configuration", () => {
@@ -172,6 +178,86 @@ describe("DataVaultService configuration", () => {
     expect(
       () => new DataVaultService({ spaceId, encryption: null, tc: { kv: {} } } as any),
     ).toThrow(TypeError);
+  });
+});
+
+describe("DataVaultService KV failures", () => {
+  test.each([
+    [503, "unavailable_retryable: the data store did not answer", "NODE_BUSY"],
+    [503, "request_timeout: invocation deadline elapsed", "REQUEST_TIMEOUT"],
+    [401, "dispatch failure", "AUTH_UNAUTHORIZED"],
+    [403, "Forbidden", "PERMISSION_DENIED"],
+    [401, "Invocation expired or not yet valid", "AUTH_UNAUTHORIZED"],
+    [401, "delegation-revoked: bafkr4iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "AUTH_UNAUTHORIZED"],
+    [404, "Space not found", "STORAGE_ERROR"],
+  ])("read and delete classify %i %s as %s", async (status, body, code) => {
+    const { vault, networkKv } = createNetworkVault({
+      fetch: async () => new Response(body, { status, headers: { "Retry-After": "1" } }),
+    });
+
+    for (const run of [
+      () => vault.get("a"),
+      () => vault.head("a"),
+      () => vault.delete("a"),
+      () => vault.getShared("did:key:z6MkGrantor", "a", { kv: networkKv! }),
+    ]) {
+      const result = await run();
+      expect(result).toMatchObject({ ok: false, error: { code } });
+      if (code === "NODE_BUSY") {
+        expect(result).toMatchObject({ error: { meta: { retryAfterMs: 1000 } } });
+      }
+      if (code === "NETWORK_ERROR" || code === "TIMEOUT") {
+        expect(authorizationVerdictOf(!result.ok && result.error)).not.toBe("unauthenticated");
+      }
+    }
+    if (status === 404 || code === "TIMEOUT" || code === "NETWORK_ERROR") {
+      expect(await vault.readNetworkEncrypted("a")).toEqual({ status: "read_failed" });
+    }
+  });
+
+  test("vault get and head preserve the node's value-unavailable reason", async () => {
+    const body = JSON.stringify({ code: "kv_value_unavailable" });
+    const { vault } = createNetworkVault({ fetch: async () => new Response(body, { status: 404 }) });
+    for (const result of [await vault.get("a"), await vault.head("a")]) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "NETWORK_ERROR", meta: { nodeStatus: 404, nodeCode: "kv_value_unavailable" } },
+      });
+    }
+  });
+
+  test("an older node's own 404 reads as missing without proof, and proves no delete", async () => {
+    const page = "{\n  \"error\": {\n    \"code\": 404,\n    \"reason\": \"Not Found\",\n    \"description\": \"The requested resource could not be found.\"\n  }\n}";
+    const { vault } = createNetworkVault({ fetch: async () => new Response(page, { status: 404 }) });
+    for (const result of [await vault.get("a"), await vault.head("a"), await vault.delete("a")]) {
+      expect(result).toMatchObject({ ok: false, error: { code: "KEY_NOT_FOUND" } });
+      expect(!result.ok && "keyAbsent" in result.error).toBe(false);
+    }
+    expect(await vault.readNetworkEncrypted("a")).toEqual({ status: "not_found" });
+  });
+
+  test("old-node delete confirms absence of the requested vault key", async () => {
+    const { vault } = createNetworkVault({
+      fetch: async () => new Response("No Such Key: vault/a", { status: 404 }),
+    });
+    expect(await vault.delete("a")).toMatchObject({
+      ok: false, error: { code: "KEY_NOT_FOUND", keyAbsent: true },
+    });
+    const unconfirmed = await vault.delete("b");
+    expect(unconfirmed).toMatchObject({ ok: false, error: { code: "KEY_NOT_FOUND" } });
+    expect(!unconfirmed.ok && "keyAbsent" in unconfirmed.error).toBe(false);
+  });
+
+  test("a failed delete does not report that the stored entry is gone", async () => {
+    const { vault, store, kv } = createNetworkVault();
+    await vault.put("a", "secret");
+    kv.delete.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "NETWORK_ERROR", service: "kv", message: "connection failed" },
+    });
+
+    expect(await vault.delete("a")).toMatchObject({ ok: false, error: { code: "NETWORK_ERROR" } });
+    expect(store.has("vault/a")).toBe(true);
   });
 });
 

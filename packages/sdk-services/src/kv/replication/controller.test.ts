@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { err, ok, type Result } from "../../types";
-import { begin, settle } from "./pendingWrites";
+import { err, ErrorCodes, ok, type Result } from "../../types";
+import { begin, pinnedKeys, settle } from "./pendingWrites";
+import { KVService } from "../KVService";
 import type { KVListOptions, KVResponse } from "../types";
 import { canonicalReplicationIdentity } from "./identity";
 import { createKVReplication } from "./controller";
@@ -146,6 +147,46 @@ function setup({ durable = true, pendingStore, initialEpoch = 0, onSync, statusO
   const controller = createController();
   return { controller, createController, storage, pending, events, peerCommit: (info: { at: number; syncedThroughEpoch: number; changes: number; coverage: "complete" }) => openedSpec?.onPeerCommit?.(info), counters: () => ({ localReads, syncs, opens, installs, networkCalls }), listReads: () => listReads, network: async (): Promise<Result<KVResponse<unknown>>> => { networkCalls++; return ok({ data: "network", headers: { get: () => null } }); }, setNow: (value: number) => { now = value; }, setStatus: (value: LocalReplicaStatus) => { localStatus = value; } };
 }
+
+describe("404 delete with replica pending writes", () => {
+  const unknown = "<html><h1>404 Not Found</h1><hr>proxy</html>";
+  const missing = "No Such Key: notes/a";
+  test.each([
+    { name: "unconditional, unknown", body: unknown, conditional: false, outcome: "ambiguous" },
+    { name: "ifMatch, unknown", body: unknown, conditional: true, outcome: "ambiguous" },
+    { name: "unconditional, confirmed missing", body: missing, conditional: false, outcome: "committed" },
+    { name: "ifMatch, confirmed missing", body: missing, conditional: true, outcome: "failed" },
+  ])("$name", async ({ body, conditional, outcome }) => {
+    const { controller, pending, events } = setup();
+    const kv = new KVService();
+    kv.initialize({
+      session: { delegationHeader: { Authorization: "Bearer d" }, delegationCid: "c", spaceId: identity.space, verificationMethod: "did:key:z#z", jwk: {} },
+      isAuthenticated: true,
+      invoke: () => ({ Authorization: "Bearer i" }),
+      fetch: async () => new Response(body, { status: 404 }),
+      hosts: [identity.host],
+      abortSignal: new AbortController().signal,
+      emit: () => {},
+      on: () => () => {},
+      getService: () => undefined,
+      retryPolicy: { maxAttempts: 1, backoff: "exponential", baseDelayMs: 1, maxDelayMs: 1, retryableErrors: [] },
+    });
+    kv.setReadThrough(controller);
+    try {
+      const result = await kv.delete("notes/a", conditional ? { ifMatch: '"v1"' } : undefined);
+      expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.KV_NOT_FOUND, message: "Key not found: notes/a" } });
+
+      const state = await pending.read();
+      expect(pinnedKeys(state, "notes/", 1_000_000).map(({ key, state: pinState }) => [key, pinState])).toEqual(
+        outcome === "ambiguous" ? [["notes/a", "ambiguous"]] : [],
+      );
+      expect(state.committedEpoch).toBe(outcome === "committed" ? 1 : 0);
+      expect(events).toContainEqual(expect.objectContaining({ type: "replication.write", op: "delete", outcome }));
+    } finally {
+      await controller.close();
+    }
+  });
+});
 
 const readRequest = (network: () => Promise<Result<KVResponse<unknown>>>) => ({ space: identity.space, key: "notes/a", path: "notes/a", options: undefined, signal: new AbortController().signal, network });
 const listRequest = (options: KVListOptions | undefined, network: () => Promise<Result<KVListPage>>) => ({ space: identity.space, listPath: "notes/", options, signal: new AbortController().signal, network });

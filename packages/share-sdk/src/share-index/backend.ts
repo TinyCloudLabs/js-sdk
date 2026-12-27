@@ -63,7 +63,7 @@ export interface VaultNetworkRead {
   readonly entry?: { readonly value: unknown; readonly etag?: string };
 }
 
-type SdkResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: { readonly code: string; readonly message?: string; readonly meta?: Record<string, unknown> } };
+type SdkResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: { readonly code: string; readonly message?: string; readonly meta?: Record<string, unknown>; readonly keyAbsent?: true } };
 
 /** The subset of a TinyCloud client the adapter uses (node-sdk `TinyCloudNode` or the web SDK). */
 export interface TinyCloudShareIndexClient {
@@ -160,7 +160,11 @@ export function createTinyCloudShareIndexBackend(options: TinyCloudShareIndexBac
     async deleteRecord(key) {
       try {
         const result = await client.vault.delete(`${SHARE_RECORDS_VAULT_PREFIX}${key}`);
-        if (result.ok || result.error.code === "KEY_NOT_FOUND" || result.error.code === "KV_NOT_FOUND" || result.error.code === "NOT_FOUND") return { ok: true };
+        // Older vaults also used KEY_NOT_FOUND for failed deletes.
+        if (result.ok ||
+            (result.error.code === "KEY_NOT_FOUND" && result.error.keyAbsent === true)) {
+          return { ok: true };
+        }
         return writeFailure(result.error, undefined);
       } catch {
         return { ok: false, code: "outcome_unknown" };
@@ -185,7 +189,9 @@ export function createTinyCloudShareIndexBackend(options: TinyCloudShareIndexBac
         // body length is checked again here.
         const result = await client.kv.get(`${kvPrefix}${key}`, { prefix: "", raw: true, source: "network", ...(maxBytes === undefined ? {} : { maxResponseBytes: maxBytes }) });
         if (!result.ok) {
-          if (result.error.code === "KV_NOT_FOUND" || result.error.code === "NOT_FOUND") return { status: "not_found" };
+          if (result.error.code === "KV_NOT_FOUND" && result.error.meta?.status === undefined) {
+            return { status: "not_found" };
+          }
           return maxBytes !== undefined && result.error.code === "KV_RESPONSE_TOO_LARGE" ? { status: "too_large" } : { status: "unavailable" };
         }
         const bytes = bytesOf(result.data.data);

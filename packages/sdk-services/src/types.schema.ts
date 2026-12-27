@@ -44,6 +44,8 @@ export const ServiceErrorSchema = z.object({
   cause: z.unknown().optional(),
   /** Additional metadata about the error - passthrough allows any object properties */
   meta: z.object({}).passthrough().optional(),
+  /** The key is confirmed not to exist */
+  keyAbsent: z.literal(true).optional(),
 });
 
 export type ServiceErrorType = z.infer<typeof ServiceErrorSchema>;

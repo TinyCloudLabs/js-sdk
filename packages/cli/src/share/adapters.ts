@@ -1084,8 +1084,9 @@ export function createShareAuthorityAdapters(input: {
               path: resourcePath,
               remove: async () => {
                 const removed = await node.kvForSpace(ownerSpaceId).delete(resourcePath);
-                const code = !removed.ok && typeof removed.error === "object" && removed.error !== null && "code" in removed.error ? removed.error.code : undefined;
-                if (!removed.ok && code !== "KV_NOT_FOUND") throw new Error("uploaded content could not be deleted");
+                if (!removed.ok && (removed.error.code !== "KV_NOT_FOUND" || removed.error.keyAbsent !== true)) {
+                  throw new Error("uploaded content could not be deleted");
+                }
               },
             }
           : { kind: "artifact", id: artifactVersion.artifactId, version: artifactVersion.version },

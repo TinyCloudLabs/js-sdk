@@ -344,6 +344,37 @@ describe("guards the mutation run left uncovered", () => {
     expect(await verifyEnvelopeV3At(tampered as unknown as ShareEnvelopeV3, owner, Date.parse(binding.issuedAt))).toBe(false);
   });
 
+  test.each([
+    ["KEY_NOT_FOUND", { status: 503 }, { ok: false, code: "failed" }],
+    ["KEY_NOT_FOUND", {}, { ok: false, code: "failed" }],
+    ["NODE_BUSY", { status: 503 }, { ok: false, code: "busy" }],
+    ["PERMISSION_DENIED", { status: 403 }, { ok: false, code: "unauthorized" }],
+    ["KEY_NOT_FOUND", undefined, { ok: false, code: "failed" }],
+    ["KEY_NOT_FOUND", undefined, { ok: true }, true],
+  ] as const)("share delete with %s and metadata %j returns %j", async (code, meta, expected, keyAbsent?: true) => {
+    const failure = { ok: false as const, error: { code, meta, keyAbsent } };
+    const client: TinyCloudShareIndexClient = {
+      vault: { readNetworkEncrypted: async () => ({ status: "unavailable" }), put: async () => failure, delete: async () => failure },
+      kv: { get: async () => failure, put: async () => failure, list: async () => failure },
+      encryption: { encryptToNetwork: async () => failure },
+    };
+    const backend = createTinyCloudShareIndexBackend({ client, spaceId: SPACE_ID, ownerNetworkId: NETWORK_ID });
+    expect(await backend.deleteRecord("k")).toEqual(expected);
+  });
+
+  test("the share adapter cannot confirm key absence from an unhosted space", async () => {
+    const unhosted = { ok: false as const, error: { code: "KV_NOT_FOUND", meta: { status: 404 } } };
+    const client: TinyCloudShareIndexClient = {
+      vault: { readNetworkEncrypted: async () => ({ status: "read_failed" }), put: async () => unhosted, delete: async () => unhosted },
+      kv: { get: async () => unhosted, put: async () => unhosted, list: async () => unhosted },
+      encryption: { encryptToNetwork: async () => unhosted },
+    };
+    const backend = createTinyCloudShareIndexBackend({ client, spaceId: SPACE_ID, ownerNetworkId: NETWORK_ID });
+    expect(await backend.readRaw("k")).toEqual({ status: "unavailable" });
+    expect(await backend.readVault("k")).toEqual({ status: "unavailable" });
+    expect(await backend.deleteRecord("k")).toEqual({ ok: false, code: "failed" });
+  });
+
   test("the TinyCloud adapter reports a 400 as a refused ETag only for an ifMatch write", async () => {
     const failure = { ok: false as const, error: { code: "KV_WRITE_FAILED", message: "bad request", meta: { status: 400 } } };
     const client: TinyCloudShareIndexClient = {

@@ -228,6 +228,13 @@ describe("kvSyncTransport.fetchContent", () => {
     expect(contents.get("notes/big")).toEqual({ bytes: bytes("big!"), etag: '"e-big"' });
     expect(singles).toEqual(["notes/big"]);
 
+    // A single-key batch can tell us that a value exists but cannot be read.
+    const unconfirmed = fail("NETWORK_ERROR", "The node could not read the value.", {
+      nodeStatus: 404, nodeCode: "kv_value_unavailable",
+    });
+    const alone = kvSyncTransport(client({ batchGet: async (keys) => ({ ok: true, data: { results: keys.map((key) => ({ key, result: unconfirmed })) } }) }));
+    expect((await alone.fetchContent(["notes/a"])).get("notes/a")).toEqual({ missing: true });
+
     const revoked = kvSyncTransport(
       client({ batchGet: async () => fail("AUTH_UNAUTHORIZED", "Failed to batch read 2 key(s): 401 - delegation-revoked: bafyleaf", { status: 401 }) }),
     );
