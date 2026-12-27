@@ -519,6 +519,7 @@ describe("TC-1469 MCP share operations", () => {
       { who: "an onboarded owner", session: "applications", stored: "applications", granted: [kvGrant("account", "spaces/", "get", "list"), kvGrant("applications", "", "get", "list", "put", "del", "metadata"), approvedDefault] },
       { who: "a profile with another primary space", session: "workbench", stored: "workbench", granted: [kvGrant("workbench", "", "get", "list", "put"), approvedDefault] },
       { who: "an account session that holds artifacts there", session: "account", stored: "account", granted: [kvGrant("account", "artifacts/", "get", "list", "put"), approvedDefault] },
+      { who: "an account session that may only list there", session: "account", stored: "default", granted: [kvGrant("account", "artifacts/", "list"), approvedDefault] },
     ])("$who reads artifacts in the $stored space", async ({ session, stored, granted }) => {
       const h = makeHarness();
       const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
@@ -569,6 +570,27 @@ describe("TC-1469 MCP share operations", () => {
       const outcome = await read[tool]({ ...h.context, runtime: { node, granted: [] } }, "art_0123456789abcdef", h.ports);
       expect(outcome).toMatchObject({ status: "error", error });
     });
+  });
+
+  test.each([
+    { refusal: "a revoked approval", code: "AUTH_UNAUTHORIZED", status: 401, message: `Failed to get key: 401 - delegation-revoked: ${REVOKED_CID}`, error: { code: "AUTH_REQUIRED", retryable: false, details: { reason: "delegation_revoked", revokedCid: REVOKED_CID } } },
+    { refusal: "an unavailable node", code: "KV_READ_FAILED", status: 503, message: "Failed to get key: 503 - Service Unavailable", error: { code: "NODE_ERROR", retryable: true } },
+  ])("open_share reports $refusal at the file read, after the manifest was read, as $error.code", async ({ code, status, message, error }) => {
+    const h = makeHarness();
+    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+    if (published.status !== "ok") throw new Error("publish failed");
+    const node = h.context.runtime!.node as ShareNode;
+    const kv = node.kvForSpace(OWNER_SPACE);
+    const readKeys: string[] = [];
+    const context: OperationContext = { ...h.context, runtime: { granted: [], node: { ...node, kvForSpace: () => ({
+      ...kv,
+      get: async (key: string) => {
+        readKeys.push(key.split("/").at(-1)!);
+        return key.endsWith("/plan.md") ? { ok: false, error: { service: "kv", code, message, meta: { status } } } : kv.get(key);
+      },
+    }) } as unknown as ShareNode } };
+    expect(await executeShareOpen(context, { artifactId: published.output.artifactId }, h.ports)).toMatchObject({ status: "error", error });
+    expect(readKeys).toEqual(["manifest.json", "plan.md"]);
   });
 
   test("email share publishes without leaking link, opens with email-claim notice, and revokes both policy roots", async () => {

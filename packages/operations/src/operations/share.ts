@@ -538,8 +538,8 @@ async function planShareManage(
 
 /**
  * The space to read an artifact from: the session's own, where publishing stores it. A hosted connection's session is
- * for the account space and has no list access to artifacts there, so it can hold none; it reads the default space,
- * which the authority planners asked for.
+ * for the account space and cannot list and read artifacts there; it reads the default space, which the authority
+ * planners asked for.
  */
 function artifactReadSpace(context: OperationContext, node: ShareNode, artifactId: string): string | undefined {
   const own = node.restorableSession?.spaceId;
@@ -547,17 +547,17 @@ function artifactReadSpace(context: OperationContext, node: ShareNode, artifactI
   const runtime = runtimeContext(context);
   const readable = evaluateOperationAuthority(
     runtime.runtime.granted as unknown as PermissionEntry[],
-    [{ service: "tinycloud.kv", space: own, path: artifactVersionsPrefix(artifactId), actions: ["tinycloud.kv/list"] }],
+    [{ service: "tinycloud.kv", space: own, path: artifactVersionsPrefix(artifactId), actions: ["tinycloud.kv/get", "tinycloud.kv/list"] }],
     (space) => resolveSpace(runtime, space),
   ).satisfied;
   return readable ? own : resolveGenericKvSpace(runtime, "default");
 }
 
 /** A node refusal naming a revoked approval keeps its details, from which the hosted server offers a new approval. */
-function artifactListFailure(error: unknown): OperationExecutionOutcome<never> {
+function artifactReadFailure(error: unknown, action: string): OperationExecutionOutcome<never> {
   const cause = error instanceof ArtifactError ? error.cause : undefined;
-  const revoked = nodeRevocationOf(cause) === undefined ? undefined : authorizationFailure(cause, "list artifact versions");
-  return revoked ?? fail("NODE_ERROR", error instanceof Error ? error.message : "Could not list artifact versions.", true);
+  const revoked = nodeRevocationOf(cause) === undefined ? undefined : authorizationFailure(cause, action);
+  return revoked ?? fail("NODE_ERROR", error instanceof Error ? error.message : `Could not ${action}.`, true);
 }
 
 // ============================================================================
@@ -786,7 +786,7 @@ export async function executeShareOpen(
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return artifactListFailure(error);
+      return artifactReadFailure(error, "list artifact versions");
     }
     const complete = summaries.filter((entry) => entry.complete && entry.manifest !== undefined);
     if (complete.length === 0) {
@@ -823,7 +823,9 @@ export async function executeShareOpen(
     const files: ShareOpenArtifactFile[] = [];
     for (const file of manifest.files) {
       const key = artifactVersionFilePath(artifactId, chosen.version, file.path);
-      const raw = await store.get(key);
+      let raw: Uint8Array | undefined;
+      try { raw = await store.get(key); }
+      catch (error) { return artifactReadFailure(error, "read the artifact file"); }
       if (raw === undefined) {
         return fail("KV_NOT_FOUND", `Artifact file ${file.path} is missing from version ${chosen.version}.`);
       }
@@ -1099,7 +1101,7 @@ export async function executeShareManage(
     try {
       summaries = await listArtifactVersions(store, artifactId);
     } catch (error) {
-      return artifactListFailure(error);
+      return artifactReadFailure(error, "list artifact versions");
     }
     let records: readonly SenderShareRecord[] = [];
     try { records = await history.list(); } catch { records = []; }
