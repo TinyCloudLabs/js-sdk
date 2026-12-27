@@ -1,5 +1,12 @@
 # @tinycloud/operations
 
+## 0.17.9
+
+### Patch Changes
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+
 ## 0.17.8
 
 ### Patch Changes
