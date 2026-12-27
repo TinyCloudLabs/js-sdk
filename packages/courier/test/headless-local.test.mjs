@@ -311,11 +311,11 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
 
   const cliHome = path.join(root, 'cli-home');
   fs.mkdirSync(cliHome, { mode: 0o700 });
-  const runBundled = (args, stdinStr) => new Promise((resolve, reject) => {
+  const runBundled = (args, stdin) => new Promise((resolve, reject) => {
     const baseEnv = courierRegistryFixtureEnv(cliHome, host);
     const child = spawn(process.execPath, [bundledCli, 'courier', ...args], {
       cwd: root,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: [typeof stdin === 'number' ? stdin : 'pipe', 'pipe', 'pipe'],
       env: { ...baseEnv, CI: '1', TC_NO_AUTO_UPDATE: '1', NO_COLOR: '1' },
     });
     let stdout = '';
@@ -327,8 +327,7 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} reject(new Error(`Timeout: ${args.join(' ')}\n${stderr}`)); }, 30_000);
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout, stderr }); });
-    if (stdinStr !== undefined) child.stdin.write(stdinStr);
-    child.stdin.end();
+    child.stdin?.end(stdin);
   });
 
   // Bootstrap owner TinyCloud account on loopback node
@@ -460,6 +459,46 @@ test('bundled CLI on a loopback node: one approval, room, anyone and wallet link
   assert.equal(wRead.code, 0, wRead.stderr);
   assert.match(wRead.stdout, /Owner reply/);
   assert.match(wRead.stdout, /Task done/);
+
+  const readRoom = async () => lines((await ok(['read', room, '--profile', 'owner'])).stdout);
+  const atLimit = 'a'.repeat(15_998) + '😀';
+  for (const [command, target] of [['send', room], ['reply', firstPost.id]]) {
+    const args = [command, target, '--profile', 'owner', '--text'];
+    const file = path.join(root, 'room-message.txt');
+    const inputs = async (text) => {
+      fs.writeFileSync(file, text);
+      const fd = fs.openSync(file, 'r');
+      try {
+        return [
+          await runBundled([...args, text]),
+          await runBundled([...args, '-'], text),
+          await runBundled([...args, '-'], fd),
+        ];
+      } finally { fs.closeSync(fd); }
+    };
+
+    await t.test(`${command} accepts 16,000 UTF-16 code units in all three input modes`, async () => {
+      const results = await inputs(atLimit);
+      const posts = await readRoom();
+      for (const result of results) {
+        assert.equal(result.code, 0, result.stderr);
+        const post = posts.find((p) => p.id === JSON.parse(result.stdout).id);
+        assert.equal(post?.text, atLimit);
+      }
+    });
+
+    for (const [text, length] of [['a'.repeat(16_001), 16_001], ['😀'.repeat(8_001), 16_002]]) {
+      await t.test(`${command} refuses ${length} UTF-16 code units without posting`, async () => {
+        const before = (await readRoom()).map((p) => p.id);
+        const results = await inputs(text);
+        assert.deepEqual((await readRoom()).map((p) => p.id), before);
+        for (const result of results) {
+          assert.deepEqual(result, { code: 2, stdout: '',
+            stderr: `error[usage]: Message is ${length} characters long (an emoji can count as 2 or more); the limit is 16000. Shorten it or send it in parts. Nothing was sent.\n` });
+        }
+      });
+    }
+  }
 
   // 6. Turning the anyone link off stops new joins; people already in stay in
   const iv = lines((await runBundled(['invite', 'list', '--profile', 'owner'])).stdout).find((i) => i.mode === 'anyone');

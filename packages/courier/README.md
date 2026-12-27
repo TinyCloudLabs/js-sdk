@@ -78,6 +78,10 @@ courier request <room> --task new --verb merge --target owner/repo#1 --head-sha 
 courier approval <request-id> --verb merge --target owner/repo#1 --profile owner
 ```
 
+Room messages sent with `courier send` or `courier reply` are limited to
+16,000 characters (UTF-16 code units; an emoji can count as 2 or more). The same
+limit applies with `--text -`, including when you redirect a file into stdin.
+
 `<room>` is a room id or its name. One approval in OpenKey (`connect`) gives
 the owner's agent everything it needs to manage rooms in the owner's `agents`
 space; the rooms belong to the owner's account, not to one device. Every
@@ -454,6 +458,12 @@ with the same adapters as the 0.11 watcher:
   prints a notice on stderr. An `--exec` command that starts Claude or Paseo is
   refused (use `--wake claude` or `--wake paseo`); one that starts another agent
   CLI also needs `--agent-cli`.
+
+When the watcher sees a wake fail, it logs that on stderr and does not queue
+the messages again. If the watcher itself is stopped during a wake, the failure
+may not be logged. A printed wake event does not mean the run succeeded.
+To look for a message, use `courier read <room> --profile <name>`. It shows the
+last 50; --limit goes up to 1000. Older messages can't be read this way.
 
 A woken agent gets a clean `HOME` and a Courier-only environment (`--env-pass
 <NAME>` and `--home-file <rel>` add to it). Its prompt names the room and the

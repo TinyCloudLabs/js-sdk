@@ -130,6 +130,10 @@ Options:
   --expiry <duration>     Approval lifetime to ask for, e.g. 12h or 30d (connect; default ${DEFAULT_GRANT_EXPIRY}, at most ${MAX_GRANT_EXPIRY})
   --grant <code|->        Install an OpenKey approval: a short code, or - to read the grant JSON from stdin (connect)
   --reset                 Set up a profile from an older Courier again (connect)
+  --text <text|->         Room messages can have up to ${MAX_TEXT} characters
+                          (UTF-16 code units; an emoji can count as 2 or more).
+                          --text - reads stdin or a redirected file.
+                          The same limit applies.
   --mention <id|name>     Mention a room member (send, reply; repeatable)
   --task-id <id> --task-state <state> --context-id <id>
                           Attach a task update (states: ${TASK_STATES.join(', ')})
@@ -617,7 +621,9 @@ async function readText(flags: Flags, deps: AgentDeps): Promise<string> {
   if (flags.text === undefined) throw new AgentError('usage', '--text is required (use --text - to read standard input).');
   const text = flags.text === '-' ? (await deps.readStdin()).replace(/\n$/, '') : flags.text;
   if (!text.trim()) throw new AgentError('usage', 'The message text is empty.');
-  if (text.length > MAX_TEXT) throw new AgentError('usage', `Messages are at most ${MAX_TEXT} characters.`);
+  if (text.length > MAX_TEXT) {
+    throw new AgentError('usage', `Message is ${text.length} characters long (an emoji can count as 2 or more); the limit is ${MAX_TEXT}. Shorten it or send it in parts. Nothing was sent.`);
+  }
   return text;
 }
 async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string): Promise<string> {
