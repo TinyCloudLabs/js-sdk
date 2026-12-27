@@ -20,6 +20,7 @@ import {
   ownerDid,
   type FakeOpenKey,
 } from "./test-support/openkey-approval.js";
+import { appOf } from "./test-support/mcp-app.js";
 
 // The node answers POST /session/retire at 10 a minute per client IP. These tests run the same shape of limit
 // 150 times faster: a bucket of 10, refilled one request per 6 s / 150, with the store's spacing set to 6.5 s / 150.
@@ -51,7 +52,7 @@ test("a sweep of 33 idle tenants stays under the node's retire limit and removes
   expect(await readdir(join(stateDir, "tenants"))).toEqual([]);
 }, 60_000);
 
-test("the first 429 ends the sweep's retires without retrying; the next sweep finishes the rest", async () => {
+test("the first 429 ends this destination's retires without retrying; the next sweep finishes the rest", async () => {
   // A bucket that does not refill during the test, so an unpaced sweep must hit the limit.
   const bucket = tokenBucket(10, 3_600_000);
   const node = retireNode(bucket.answer);
@@ -75,6 +76,24 @@ test("the first 429 ends the sweep's retires without retrying; the next sweep fi
   expect(await readdir(join(stateDir, "tenants"))).toEqual([]);
 }, 60_000);
 
+test("idle retirement reaches a healthy activation node while the configured node is backed off", async () => {
+  const paused = retireNode(() => new Response(null, { status: 429, headers: { "Retry-After": "600" } }));
+  const healthy = retireNode(() => Response.json({ recorded: true }));
+  const stateDir = await seedIdleTenants(3, paused.origin);
+  const directory = join(stateDir, "tenants");
+  const [, second, third] = await readdir(directory);
+  await writeFile(join(directory, second!, ".tinycloud/profiles/agent/additional-delegations.json"), JSON.stringify([
+    { delegation: { delegationHeader: { Authorization: "synthetic-root" }, host: healthy.origin } },
+  ]));
+  const { store } = await storeWith({ nodeHost: paused.origin, retireSpacingMs: 0, allowPrivateNodeHosts: true }, stateDir);
+
+  expect(await store.sweepIdleTenants()).toBe(0);
+  expect(paused.statuses).toEqual([429]);
+  expect(healthy.statuses).toEqual([200]);
+  // The tenant whose only destination is paused can still be used while it waits.
+  expect(await exists(join(directory, third!, ".tinycloud/retiring"))).toBe(false);
+});
+
 test("a node that holds no live grant for the key (recorded: false) has the tenant removed like a confirmed retirement, with its own event", async () => {
   const requester = await ownerDid(REQUESTER_KEY);
   const node = retireNode(() => Response.json({ recorded: false }));
@@ -89,7 +108,7 @@ test("a node that holds no live grant for the key (recorded: false) has the tena
   expect(diagnostics.lines).toEqual([`${LINE}idle tenant removed nothing live`]);
   expect(await readdir(join(stateDir, "tenants"))).toEqual([]);
   // The next call starts over with a new delegate.
-  expect(await store.connectStatus(subject, [requester])).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
+  expect(await store.connectStatus(appOf(subject), [requester])).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
 }, 30_000);
 
 test("a 503 keeps the tenant and the sweep goes on to the next one", async () => {
@@ -117,7 +136,7 @@ test("a tenant used while the sweep waits for its retire slot is kept", async ()
   const store = await sweepingStore(node.origin, stateDir, 600);
   // The sweep goes through the tenants in this order; the second waits out the spacing after the first's retire.
   const [, second] = await readdir(join(stateDir, "tenants"));
-  const subject = ["openkey-user-0", "openkey-user-1"].find((name) => store.tenantStateRoot(name).endsWith(second!))!;
+  const subject = ["openkey-user-0", "openkey-user-1"].find((name) => store.tenantStateRoot(appOf(name)).endsWith(second!))!;
   const diagnostics = captureDiagnostics();
 
   const sweeping = store.sweepIdleTenants();
@@ -125,7 +144,7 @@ test("a tenant used while the sweep waits for its retire slot is kept", async ()
   // Real time on purpose: the sweep must be inside its wait for the second tenant, which only the clock gets it to.
   await sleep(150);
   // A call succeeds for the waiting tenant before its turn comes.
-  await store.decorateAuthorityResult(subject, [], { status: "ok" }, undefined, true);
+  await store.decorateAuthorityResult(appOf(subject), [], { status: "ok" }, undefined, true);
 
   expect(await sweeping).toBe(1);
   expect(node.statuses).toEqual([200]);
@@ -357,7 +376,7 @@ function tokenBucket(burst: number, initialRefillMs: number): { answer: () => Re
       const now = performance.now();
       tokens = Math.min(burst, tokens + (now - last) / refillMs);
       last = now;
-      if (tokens < 1) return new Response("Rate limit exceeded", { status: 429 });
+      if (tokens < 1) return new Response("Rate limit exceeded", { status: 429, headers: { "Retry-After": "0" } });
       tokens -= 1;
       return Response.json({ recorded: true });
     },
@@ -374,7 +393,7 @@ function tokenBucket(burst: number, initialRefillMs: number): { answer: () => Re
 async function seedIdleTenants(count: number, nodeHost: string): Promise<string> {
   const requester = await ownerDid(REQUESTER_KEY);
   const { store, stateDir } = await storeWith({ nodeHost });
-  for (let index = 0; index < count; index++) await store.connectStatus(`openkey-user-${index}`, [requester]);
+  for (let index = 0; index < count; index++) await store.connectStatus(appOf(`openkey-user-${index}`), [requester]);
   await store.close();
   const old = new Date(Date.now() - TENANT_IDLE_MS - 60_000);
   const tenants = join(stateDir, "tenants");

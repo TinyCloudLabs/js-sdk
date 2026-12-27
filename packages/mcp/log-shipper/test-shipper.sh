@@ -74,7 +74,8 @@ done
 src_approval_lines="$(grep -o '"approval \(dropped\|held\): reason=[a-z_]*"' "${pkgs}/mcp/src/remote-store.ts" | tr -d '"')"
 [ -n "${src_approval_lines}" ] || fail "could not read the approval drop and hold lines from the source"
 same_set "approval drop and hold lines" "${src_approval_lines}" "$(grep -o 'body == "approval \(dropped\|held\): reason=[a-z_]*"' "${work}/vector.yaml" | sed 's/^body == "//; s/"$//')"
-for line in "idle tenant removed" "idle tenant removed nothing live" "idle tenant activity unavailable" "idle sweep failed"; do
+for line in "idle tenant removed" "idle tenant removed nothing live" "idle tenant activity unavailable" "idle sweep failed" \
+            "closed tenant removed" "earlier tenant not closed yet" "closing sweep failed"; do
   grep -qF "writeDiagnostic(\"${line}\")" "${pkgs}/mcp/src/remote-store.ts" || fail "\"${line}\" is no longer written by remote-store.ts"
   grep -qF "body == \"${line}\"" "${work}/vector.yaml" || fail "the shipper does not map \"${line}\""
 done

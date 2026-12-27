@@ -5,6 +5,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Client, fromJsonSchema, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { PrivateKeySigner, serializeDelegation } from "@tinycloud/node-sdk";
 import { TCWSessionManager } from "@tinycloud/node-sdk-wasm";
 import { signLocationRecordV2 } from "@tinycloud/sdk-core";
@@ -230,6 +233,29 @@ test("a native grant for the node the owner's record lists for the space is used
   expect(body.result?.structuredContent).toMatchObject({ status: "ok", output: { value: expect.stringContaining("owner transcript") } });
   expect(personal.paths).toContain("/invoke");
   expect(main.paths).not.toContain("/invoke");
+}, 60_000);
+
+test("native Events polling keeps its owner-scoped cursor without an OAuth authorization", async () => {
+  const { app, fixture, personal, grant } = await recordedNodeApp(true);
+  expect((await grant(personal.host)).status).toBe(201);
+  const client = new Client({ name: "native-events", version: "1" },
+    { extensions: [new EventsClientExtension()], versionNegotiation: { mode: "auto" } });
+  await client.connect(new StreamableHTTPClientTransport(new URL("https://mcp.test/mcp"), {
+    requestInit: { headers: {
+      host: "mcp.test", "x-tinycloud-service-credential": CREDENTIAL, "x-tinycloud-owner-did": fixture.ownerDid,
+    } },
+    fetch: (input, init) => app.fetch(new Request(input instanceof URL ? input.href : input, init)),
+  }));
+  cleanup.push(() => client.close());
+  const output = fromJsonSchema({ type: "object" }, new AjvJsonSchemaValidator());
+  const poll = (cursor?: string) => client.request({ method: "events/poll" as never, params: {
+    name: "tinycloud.record.changed", arguments: { space: "applications", prefix: "xyz.tinycloud.tinychat/connectors/" },
+    ...(cursor === undefined ? {} : { cursor }),
+  } }, output) as Promise<{ events: unknown[]; cursor: string }>;
+  const first = await poll();
+  expect(first.events).toEqual([]);
+  expect(first.cursor).toMatch(/^rec:.+:1$/);
+  expect(await poll(first.cursor)).toMatchObject({ events: [], cursor: first.cursor.replace(/:1$/, ":2") });
 }, 60_000);
 
 test("a native grant for a recorded node that is not a public host is refused without contacting it", async () => {

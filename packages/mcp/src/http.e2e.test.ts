@@ -13,6 +13,9 @@ import { createServer as createPortServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { ownerFullAccess, serializeDelegation, NodeWasmBindings, TinyCloudNode, type TinyCloudSession } from "@tinycloud/node-sdk";
+import { invokeOperation } from "@tinycloud/operations";
+import { createOrReusePermissionRequest } from "@tinycloud/operations/artifacts";
+import { withTinyCloudStateRoot } from "@tinycloud/operations/state";
 
 import { RemoteTenantStore } from "./remote-store.js";
 import { deriveRequesterKey } from "./requester-keys.js";
@@ -537,6 +540,10 @@ test("signed reusable read scope covers future children and digest-bound handoff
   const connect = record((await client.callTool({ name: "connect_account", arguments: {} })).structuredContent);
   await approve(String(connect.approvalUrl), senderRoot, true);
   const scope = { space: "applications", kvPrefixes: ["arbitrary/resources/"], databases: ["inventory"] };
+  const described = await client.callTool({
+    name: "request_read_scope", arguments: { ...scope, description: "Search TinyCloud app records" },
+  });
+  expect(described.isError).toBe(true);
   const required = record((await client.callTool({
     name: "request_read_scope", arguments: scope,
   })).structuredContent);
@@ -1497,6 +1504,129 @@ test.skipIf(!nodeBinary)(`/mcp ${tool} reads the owner's artifact after approval
 }, 60_000);
 }
 
+for (const layout of ["new", "legacy"] as const) {
+  test.skipIf(!nodeBinary)(`${layout} hosted record search grants copy upkeep but not record changes`, async () => {
+    const host = await startLocalNode(nodeBinary!);
+    installMcpRegistryFixture(host);
+    const legacy = layout === "legacy";
+    const space = legacy ? "default" : "applications";
+    const owner = new TinyCloudNode({
+      host, privateKey: REQUESTER_KEY, wasmBindings: new NodeWasmBindings(),
+      domain: "mcp.test", autoCreateSpace: true, enablePublicSpace: false, ...ownerFullAccess(space),
+    });
+    await owner.signIn();
+    const spaceId = await owner.hostOwnedSpace(space);
+    const ownerKv = owner.kvForSpace(spaceId);
+    const legacyRoot = "xyz.tinycloud.agent-data/";
+    const recordRoot = legacy ? `${legacyRoot}books/` : "xyz.tinycloud.tinyapps.books/";
+    const catalog = legacy ? `${legacyRoot}catalog/books` : `${recordRoot}catalog`;
+    const stale = legacy ? `${legacyRoot}index-stale/books/` : `${recordRoot}index-stale/`;
+    const database = legacy ? "xyz.tinycloud.agent-data.index" : `${recordRoot}index`;
+    const key = `${recordRoot}read/2026-12/2026-12-26`;
+    const otherApp = legacy ? `${legacyRoot}films/` : "xyz.tinycloud.tinyapps.films/";
+    const otherKey = `${otherApp}seen/2026-12/2026-12-26`;
+    const date = "2026-12-26";
+    const book = { v: 1, at: date, data: { pages: 10 } };
+    expect((await ownerKv.put(catalog, { app: "books", title: "Books", about: "Books", created: date })).ok).toBe(true);
+    expect((await ownerKv.put(`${catalog}/read`, {
+      app: "books", kind: "read", about: "Reading", shape: "log", per: "day", v: 1, fields: { pages: "number" }, created: date,
+    })).ok).toBe(true);
+    expect((await ownerKv.put(key, book)).ok).toBe(true);
+    expect((await ownerKv.put(otherKey, { data: { minutes: 25 } })).ok).toBe(true);
+
+    const did = await ownerDid(REQUESTER_KEY);
+    const { app, client, stateDir, createClient } = await startHostedMcp({ nodeHost: host, ownerDids: [did] });
+    const call = async (name: string, args: Record<string, unknown> = {}, via = client) =>
+      record((await via.callTool({ name, arguments: args })).structuredContent);
+    const first = await call("connect_account");
+    const tenants = join(stateDir, "tenants");
+    const [tenantId] = await readdir(tenants);
+    const tenantRoot = join(tenants, tenantId!);
+    const profileRoot = join(tenantRoot, ".tinycloud/profiles/agent");
+    const approve = openKeyApprover(app, host, tenantRoot);
+    await approve(String(first.approvalUrl));
+    // Set the local preference without adding discovery grants to this fixture.
+    await writeFile(join(profileRoot, "tc-apps.json"), JSON.stringify({ timezone: "UTC" }), { mode: 0o600 });
+    const query = { layout, kinds: [{ app: "books", kind: "read" }], sql: "SELECT json_extract(data, '$.pages') FROM entries ORDER BY key" };
+    const required = await call("query_app_records", query);
+    const copy = legacy ? "the shared searchable copy for all older TinyCloud apps" : "their searchable copy";
+    const reason = `Lets this MCP app read your records in the "books" TinyCloud app. It can also read and change ${copy}. This approval doesn't let it change or delete your original records.`;
+    expect(required).toMatchObject({ status: "authority_required", approval: { fallback: `Open the approval link and approve the request on OpenKey. ${reason} I'll carry on after you approve.` } });
+    const url = String(record(required.approval).url);
+    const { request: signedQuery } = await fakeOpenKey().requestFor(await openKeyRedirect(app, url));
+    expect(signedQuery.reason).toBe(`${reason} Requested by TinyCloud account ${did}.`);
+    expect(signedQuery.permissions.find(({ path }) => path === stale)).toMatchObject({
+      actions: expect.arrayContaining(["tinycloud.kv/put", "tinycloud.kv/del"]),
+    });
+    const narrow = await approve(url);
+    const rows = (pages: number) => ({ status: "ok", output: { kinds: [{ app: "books", kind: "read", records: 1 }], rows: [[pages]] } });
+    expect(await call("query_app_records", query)).toMatchObject(rows(10)); // Cold copy.
+    expect(await call("query_app_records", query)).toMatchObject(rows(10)); // Warm copy.
+
+    const usage = await ownerKv.put(key, { ...book, data: { pages: 11 } });
+    expect(usage.ok).toBe(true);
+    if (!usage.ok) throw new Error("Could not update the test record.");
+    expect((await ownerKv.put(`${stale}read`, { since: date })).ok).toBe(true);
+    expect(await call("query_app_records", query)).toMatchObject(rows(11)); // Same key and count, now stale.
+
+    // Restore only the query grant to exercise the node's KV authorization, not MCP preflight.
+    const delegate = new TinyCloudNode({ host });
+    await delegate.restoreSession({
+      ...(narrow as unknown as Omit<TinyCloudSession, "jwk">),
+      jwk: JSON.parse(await readFile(join(profileRoot, "key.json"), "utf8")),
+    });
+    const allowed = delegate.kvForSpace(spaceId);
+    expect((await allowed.get(key)).ok).toBe(true);
+    const refused = { ok: false, error: { meta: { status: 401 } } };
+    for (const target of [key, catalog, `${catalog}/read`, otherKey]) {
+      expect(await allowed.put(target, {})).toMatchObject(refused);
+      expect(await allowed.delete(target)).toMatchObject(refused);
+    }
+    expect(await allowed.get(otherKey)).toMatchObject(refused);
+    expect(await allowed.list({ prefix: otherApp })).toMatchObject(refused);
+
+    const saved = { ops: [{ op: "put", key, etag: usage.data.headers.etag, value: { ...book, data: { pages: 12 } } }] };
+    const write = await call("write_app_records", saved);
+    const writeScope = legacy ? legacyRoot : recordRoot;
+    const change = ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/put", "tinycloud.kv/del"];
+    expect(write).toMatchObject({ status: "authority_required", missing: [
+      { service: "tinycloud.kv", path: writeScope, actions: [...change].sort() },
+    ] });
+    await approve(String(record(write.approval).url));
+    expect(await call("write_app_records", saved)).toMatchObject({
+      status: "ok", output: { ops: [{ outcome: "ok", value: { data: { pages: 12 } } }] },
+    });
+    expect(await call("query_app_records", query)).toMatchObject(rows(12));
+
+    // A separate tenant gets only the historical copy grant, via the same import used for stored approvals.
+    const existing = await createClient("existing-copy-approval");
+    const bootstrap = await call("connect_account", {}, existing);
+    const [existingId] = (await readdir(tenants)).filter((id) => id !== tenantId);
+    const existingRoot = join(tenants, existingId!);
+    await openKeyApprover(app, host, existingRoot)(String(bootstrap.approvalUrl));
+    const previous = await openKeyDelegation({
+      tenantStateRoot: existingRoot, privateKey: REQUESTER_KEY, space,
+      abilities: { kv: { [writeScope]: change }, sql: { [database]: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] } },
+    });
+    await activateOnNode(host, previous);
+    const delegation = await siweDelegationFromApproval(previous, existingRoot, host);
+    const request = await withTinyCloudStateRoot(existingRoot, () => createOrReusePermissionRequest({
+      profile: "agent", sessionDid: String(previous.verificationMethod), host, ownerDid: did, spaceId,
+      posture: "delegate-session", operatorType: "agent", granted: [],
+      missing: [
+        { service: "tinycloud.kv", space: spaceId, path: writeScope, actions: change },
+        { service: "tinycloud.sql", space: spaceId, path: database, actions: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] },
+      ],
+    }));
+    if (request.status !== "created") throw new Error("Could not stage the existing approval.");
+    expect(await invokeOperation("tinycloud.auth.import", 1, { profile: "agent", stateRoot: existingRoot }, {
+      kind: "tinycloud.auth.delegation", version: 1, requestId: request.request.requestId,
+      delegationCid: delegation.cid, delegation: JSON.parse(JSON.stringify(delegation)),
+    })).toMatchObject({ status: "ok" });
+    expect(await call("query_app_records", query, existing)).toMatchObject(rows(12));
+  }, 60_000);
+}
+
 test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and restores tool access", async () => {
   const host = await startLocalNode(nodeBinary!);
   const owner = new TinyCloudNode({
@@ -1543,8 +1673,11 @@ test.skipIf(!nodeBinary)("a node revocation starts fresh hosted approval and res
 
 test.skipIf(!nodeBinary)("a local node revocation sequence refuses each stored grant until fresh approval", async () => {
   const host = await startLocalNode(nodeBinary!);
+  installMcpRegistryFixture(host);
   const owner = new TinyCloudNode({
     host,
+    prefix: "applications",
+    defaultActions: { kv: { "agents/demo/profile": ["tinycloud.kv/put"] } },
     privateKey: REQUESTER_KEY,
     wasmBindings: new NodeWasmBindings(),
     domain: "mcp.test",
@@ -1553,7 +1686,8 @@ test.skipIf(!nodeBinary)("a local node revocation sequence refuses each stored g
   });
   await owner.signIn();
   const applicationsSpace = await owner.hostOwnedSpace("applications");
-  expect((await owner.kvForSpace(applicationsSpace).put("agents/demo/profile", { name: "Ada" })).ok).toBe(true);
+  const seeded = await owner.kvForSpace(applicationsSpace).put("agents/demo/profile", { name: "Ada" });
+  expect(seeded).toMatchObject({ ok: true });
   const { app, client, stateDir } = await startHostedMcp({
     nodeHost: host, ownerDids: [await ownerDid(REQUESTER_KEY)],
   });

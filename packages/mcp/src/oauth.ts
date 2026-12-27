@@ -98,7 +98,12 @@ function authInfo(
       "The OpenKey access token is missing the TinyCloud MCP scope.",
     );
   }
-  const clientId = firstString(payload.azp, payload.client_id) ?? "unknown";
+  // OpenKey signs the MCP app's OAuth client as `azp`. Each connected MCP app has its own session key here.
+  const clientId = payload.azp;
+  if (typeof clientId !== "string" || clientId.length === 0 ||
+    (payload.client_id !== undefined && payload.client_id !== clientId)) {
+    throw new OAuthError(OAuthErrorCode.InvalidToken, "The OpenKey access token does not identify its client.");
+  }
   const ownerDids = canonicalOwnerDids(payload[OWNER_DIDS_CLAIM]);
   if (ownerDids === undefined) {
     throw new OAuthError(
@@ -115,6 +120,7 @@ function authInfo(
     extra: {
       subject: payload.sub,
       ownerDids,
+      ...(typeof payload.sid === "string" && payload.sid.length > 0 ? { sessionId: payload.sid } : {}),
     },
   };
 }
@@ -140,8 +146,4 @@ function canonicalOwnerDids(claim: unknown): string[] | undefined {
     }
   }
   return [...new Set(ownerDids)];
-}
-
-function firstString(...values: unknown[]): string | undefined {
-  return values.find((value): value is string => typeof value === "string" && value.length > 0);
 }

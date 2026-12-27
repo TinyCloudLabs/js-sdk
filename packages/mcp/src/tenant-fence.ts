@@ -25,7 +25,7 @@ interface Scope {
   closed: boolean;
 }
 
-const TENANT_ROOT = /^(.*\/(?:native-)?tenants\/[0-9a-f]{64})(?:\/|$)/;
+const TENANT_ROOT = /^(.*\/(?:(?:native-)?tenants\/[0-9a-f]{64}(?:[0-9a-f]{64})?|closed-tenants\/[0-9a-f]{64,128}\.[0-9]{13}\.[0-9a-f]{8}))(?:\/|$)/;
 /** Erased roots remembered; beyond it, older scopes are refused for every root (fail closed). */
 const MAX_REMEMBERED_ERASES = 1024;
 
@@ -120,9 +120,10 @@ export class TenantFence {
 
   /**
    * Refuse new writers to `roots` and wait for the scopes already writing to them. On timeout the fence is
-   * lifted again and the erase must not go on.
+   * lifted again and the erase must not go on. False at once, changing nothing, when another caller holds a root.
    */
   async fence(roots: readonly string[], timeoutMs: number): Promise<boolean> {
+    if (roots.some((root) => this.#fenced.has(root))) return false;
     for (const root of roots) {
       this.#fenced.add(root);
       this.#remember(root);

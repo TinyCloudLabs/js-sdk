@@ -129,15 +129,16 @@ Claude web, iOS, Android and other remote clients connect to
 hosted server adds `tinycloud_connect` and four
 personal-record tools, and omits local-only `tinycloud_secrets_status` and
 `tinycloud_auth_import`.
-`tinycloud_connect` returns a short-lived browser approval URL on first use. Later
+If the connection wasn't approved during sign-in, `tinycloud_connect` returns a
+short-lived browser approval URL. Later
 `authority_required` results include the same one-click approval flow for the
 exact requested operation; approved delegations arrive only through that flow,
-which binds them to the requesting OpenKey account and stored request.
+which binds them to the connected MCP app, OpenKey account and stored request.
 
 Opening an approval URL creates an OpenKey approval request and redirects to its
 OpenKey link. The request is signed by the server's requester key for that
-address, so OpenKey can name who asked; the account's own key is the request's
-target, the key the grant is made to. Each address (`/mcp`, `/chatgpt/mcp`,
+address, so OpenKey can name who asked. The grant is made to the delegate key
+for that account and MCP app at that address. Each address (`/mcp`, `/chatgpt/mcp`,
 `/claude/mcp`, `/grok/mcp`, `/muse/mcp`) has one requester key, derived from
 `TC_MCP_STATE_SECRET`, so it needs no extra secret and survives restarts.
 `tinycloud-mcp-http --print-requester-dids` prints the five public DIDs for the
@@ -232,13 +233,16 @@ move's completed `steps` (`written`, `deleted`): an `ok` envelope can contain
 partial failures. Report partial outcomes rather than replaying the batch.
 `TIMEZONE_REQUIRED` requires setting the owner's timezone before writing.
 
-Production requests 30-day grants and uses 15-minute approval links. The
+Production uses 15-minute approval links. It requests up to 30 days for ordinary
+grants; approvals that reach secrets or decryption last at most one hour and
+are not renewed. The
 connection approval also asks the owner for a 90-day renewal lease. Without
 a lease, the grant ends at its signed expiry. A connection grant that no
-longer renews needs a fresh connection approval. Per-request grants are
-renewed by the owner. To stop renewal directly, open OpenKey Settings, go to
-Renewing permissions and select Stop renewal. Removing the connection does
-not immediately stop renewal.
+longer renews needs a fresh connection approval. To stop renewal directly, open OpenKey Settings, go to
+Renewing permissions and select Stop renewal. When OpenKey confirms that a
+connection ended, the hosted server ends that MCP app's approvals, closes its
+open streams and retires its key in the background. Reconnecting the MCP app
+starts a new set of approvals.
 
 The hosted server checks the account approval with the node when a client
 connects or calls an authenticated tool. Successful checks are cached for up
@@ -248,7 +252,7 @@ renews only that grant. Other node responses keep stored approvals available for
 tool calls. `tinycloud_connect` reports `connected: true` only after a positive
 check; when the node cannot confirm the account, it reports `connected: false`
 without an approval URL and the caller retries shortly.
-The account becomes eligible for retirement six days after the later of its
+The MCP app's delegate key becomes eligible for idle retirement six days after the later of its
 last verified approval and its last authenticated use accepted by the node.
 The sweep starts one minute after startup and runs hourly while the service
 is healthy. If an approval result cannot be recovered, the server retains the
@@ -262,13 +266,13 @@ these paths, under `.tinycloud/profiles/agent/`: `key.json`, `profile.json`,
 `registry-cache.json`, `registry-sequences.json` with the `.metadata.json` file
 beside each store, `delegation-binding-migration.json`, `pending/`, `.lock/` and
 the owner record staged beside it; and under `.tinycloud/`: `native-grant.json`,
-`last-call`, `lease-exposures.json`, `profile-locks/` and the `retiring` fence,
+`connection.json`, `last-call`, `lease-exposures.json`, `profile-locks/` and the `retiring` fence,
 with any atomic-write temporary of these files. The key goes next to last and
 the fence last, so a removal that stops between them is finished by the next
 sweep without asking the node again. Every other file in the account's state
 directory, such as the owner's preference file `tc-apps.json` (the timezone),
-is left as it is and is used again by the account's next delegate; a directory
-that still holds one stays.
+is left in place. After idle retirement the same MCP app can reuse that preference.
+Files left in a closed connection's directory do not move to a new connection.
 The day-seven bound assumes the service and node are available and the sweep
 can process the due holders within its schedule. A refusal, outage or
 excessive backlog can delay confirmation.
@@ -390,9 +394,8 @@ shows the renewal box ticked. The approved lease is checked and admitted at the
 node and stored with the grant in `additional-delegations.json`. A scoped
 approval that reaches secrets or decryption (an encryption entry, or any entry
 in a `secrets` space, such as `tinycloud_secrets_get`) asks for
-`TC_MCP_SECRET_DELEGATION_EXPIRY` (default `1h`, at most `7d`) with no purpose
-and no renewal; a lease its owner adds anyway is refused if longer than 30
-days. A pending approval that was opened with a longer scoped lifetime, or
+`TC_MCP_SECRET_DELEGATION_EXPIRY` (default and maximum `1h`) with no purpose
+and no renewal lease. A pending approval that was opened with a longer scoped lifetime, or
 with an ask that no longer matches (another lease, or another purpose), is not
 served or reused again; the next visit makes a new request. A scoped one is
 also never collected. Standalone default for

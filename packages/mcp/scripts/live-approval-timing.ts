@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RemoteTenantStore } from "../src/remote-store.js";
+import { appOf } from "../src/test-support/mcp-app.js";
 
 const subject = "live-approval-timing";
 const started = performance.now();
@@ -72,7 +73,7 @@ async function main(): Promise<number> {
     delegationExpiry: "1h",
   });
   try {
-    const first = await store.connectStatus(subject, [owner]);
+    const first = await store.connectStatus(appOf(subject), [owner]);
     if (first.connected || first.approvalUrl === undefined) throw new Error("A new account should need an approval.");
     const firstState = new URL(first.approvalUrl).searchParams.get("state")!;
     const link = await store.approvalLink(firstState);
@@ -82,11 +83,11 @@ async function main(): Promise<number> {
     while (!connected && Date.now() < deadline) {
       await sleep(500);
       const begun = performance.now();
-      const status = await store.connectStatus(subject, [owner]);
+      const status = await store.connectStatus(appOf(subject), [owner]);
       const which = status.approvalUrl === undefined
         ? "no-link"
         : new URL(status.approvalUrl).searchParams.get("state") === firstState ? "same-link" : "NEW-LINK";
-      say(`connectStatus ${Math.round(performance.now() - begun)}ms connected=${status.connected} ${which} pending: ${await pendingFiles(store.tenantStateRoot(subject))}`);
+      say(`connectStatus ${Math.round(performance.now() - begun)}ms connected=${status.connected} ${which} pending: ${await pendingFiles(store.tenantStateRoot(appOf(subject)))}`);
       connected = status.connected;
     }
     say(connected ? "connected" : "not connected in 10 minutes");

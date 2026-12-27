@@ -6,16 +6,18 @@ import { join } from "node:path";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { completeSessionSetup, makeSpaceId, prepareSession } from "@tinycloud/node-sdk-wasm";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { createHostedMcpApp } from "./http.js";
 import { MCP_OAUTH_SESSION_KEY_JWT_TYP } from "./oauth-grant.js";
+import { installMcpRegistryFixture, resetMcpRegistryFixture } from "./test-support/registry-fixture.mjs";
 
 const cleanupDirs: string[] = [];
 const cleanupServers: Server[] = [];
 
 afterEach(async () => {
+  resetMcpRegistryFixture();
   while (cleanupServers.length > 0) {
     const srv = cleanupServers.pop()!;
     await new Promise<void>((resolve) => srv.close(() => resolve()));
@@ -69,20 +71,20 @@ async function signBootstrapDelegation(input: {
   for (const perm of input.permissions) {
     const spaceId = perm.space === "account" ? accountSpaceId : appsSpaceId;
     spaceAbilities[spaceId] ??= {};
-    spaceAbilities[spaceId]![perm.service] ??= {};
-    spaceAbilities[spaceId]![perm.service]![perm.path] = [...perm.actions];
+    const service = perm.service.replace(/^tinycloud\./, "");
+    spaceAbilities[spaceId]![service] ??= {};
+    spaceAbilities[spaceId]![service]![perm.path] = [...perm.actions];
   }
   const now = new Date();
-  const abilities = spaceAbilities[accountSpaceId] ?? {};
   const prepared = prepareSession({
-    abilities,
+    abilities: {},
     spaceAbilities,
     address,
     chainId: 1,
     domain: "openkey.so",
     issuedAt: now.toISOString(),
     expirationTime: new Date(now.getTime() + 30 * 86_400 * 1000).toISOString(),
-    spaceId: accountSpaceId,
+    spaceId: appsSpaceId,
     jwk: input.sessionJwk,
   });
   const signature = await account.signMessage({ message: prepared.siwe });
@@ -116,8 +118,22 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
 
     const otherPrivateKey = generatePrivateKey();
 
+    installMcpRegistryFixture();
+    const registry = `${makeSpaceId(ownerAccount.address, 1, "account")}/kv/spaces/`;
+    let probedResource: string | undefined;
+    const nodeHost = await startHttpServer(async (req) => {
+      if (new URL(req.url).pathname !== "/invoke") return new Response(null, { status: 404 });
+      const { att } = decodeJwt(req.headers.get("authorization")!.replace(/^Bearer /i, ""));
+      const [resource, actions] = Object.entries(att as Record<string, Record<string, unknown>>)[0]!;
+      probedResource = resource;
+      return resource === registry && Object.hasOwn(actions, "tinycloud.kv/list")
+        ? Response.json([])
+        : new Response("Unauthorized Action", { status: 401 });
+    });
+
     let grantResponse: { status: number; body: unknown } = { status: 404, body: { error: "not_found" } };
     let introspectActive = true;
+    const approved = new Set<string>();
     const issuer = "https://api.openkey.test/api/auth";
 
     const openkeyOrigin = await startHttpServer(async (req) => {
@@ -135,10 +151,15 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
           ? { active: true, sub: claims.sub, client_id: claims.azp ?? "client-1", aud: claims.aud, scope: claims.scope, exp: claims.exp, iat: claims.iat, iss: issuer }
           : { active: false });
       }
+      if (url.pathname === "/api/oauth/resource/mcp-connection") {
+        const { sub, app_client_id } = Object.fromEntries(new URLSearchParams(await req.text()));
+        const active = app_client_id === "client-1" && sub !== undefined && approved.has(sub);
+        return Response.json({ consent: active ? `consent-${sub}` : null, active });
+      }
       if (url.pathname === "/api/oauth/resource/mcp-grant") {
         return Response.json(grantResponse.body, { status: grantResponse.status });
       }
-      return new Response("Not Found", { status: 404 });
+      return Response.json({ error: "Not found" }, { status: 404 });
     });
 
     let appRef!: ReturnType<typeof createHostedMcpApp>;
@@ -150,7 +171,8 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
       stateDir,
       stateSecret: "single-approval-test-secret-0123456789abcdef",
       publicUrl,
-      nodeHost: "https://node.tinycloud.xyz",
+      nodeHost,
+      allowPrivateNodeHosts: true,
       openkeyHost: "https://openkey.so",
       openkeyApiHost: "https://api.openkey.so",
       delegationExpiry: "30d",
@@ -172,7 +194,7 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
 
     const signSessionKeyJwt = async (aud: string, sub: string, typ: string | undefined = MCP_OAUTH_SESSION_KEY_JWT_TYP) => {
       const iat = Math.floor(Date.now() / 1000);
-      return new SignJWT({ sub, ...(typ ? { typ } : {}) })
+      return new SignJWT({ sub, client_id: "client-1", ...(typ ? { typ } : {}) })
         .setProtectedHeader({ alg: "EdDSA", kid: "ok-1" })
         .setIssuer(issuer)
         .setAudience(aud)
@@ -251,8 +273,9 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
         sessionJwk: rootAsk.sessionJwk,
         permissions: rootAsk.permissions,
       });
-      grantResponse = { status: 200, body: { granted: true, ownerDid: forged.ownerDid, delegation: forged.delegation } };
+      grantResponse = { status: 200, body: { granted: true, sub: "user-1", client_id: "client-1", aud: publicUrl.toString(), ownerDid: forged.ownerDid, delegation: forged.delegation } };
 
+      approved.add("user-1");
       const forgedClient = new Client({ name: "single-approval-test", version: "1.0.0" });
       await forgedClient.connect(new StreamableHTTPClientTransport(publicUrl, {
         requestInit: { headers: { authorization: `Bearer ${normalToken}` } },
@@ -262,13 +285,6 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
       await forgedClient.close();
 
       // 5. Real signed grant for ownerDid is automatically claimed on first tools/list -> connect_account hidden!
-      const genuine = await signBootstrapDelegation({
-        ownerPrivateKey,
-        sessionJwk: rootAsk.sessionJwk,
-        permissions: rootAsk.permissions,
-      });
-      grantResponse = { status: 200, body: { granted: true, ownerDid: genuine.ownerDid, delegation: genuine.delegation } };
-
       const user2Jwt = await signSessionKeyJwt(publicUrl.toString(), "user-2");
       const user2Ask = await (await fetch(`${mcpOrigin}/oauth/session-key`, {
         method: "POST",
@@ -279,8 +295,9 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
         sessionJwk: user2Ask.sessionJwk,
         permissions: user2Ask.permissions,
       });
-      grantResponse = { status: 200, body: { granted: true, ownerDid: genuineUser2.ownerDid, delegation: genuineUser2.delegation } };
+      grantResponse = { status: 200, body: { granted: true, sub: "user-2", client_id: "client-1", aud: publicUrl.toString(), ownerDid: genuineUser2.ownerDid, delegation: genuineUser2.delegation } };
 
+      approved.add("user-2");
       const user2Token = await signAccessToken(publicUrl.toString(), "user-2");
       const client2 = new Client({ name: "single-approval-test", version: "1.0.0" });
       await client2.connect(new StreamableHTTPClientTransport(publicUrl, {
@@ -288,10 +305,14 @@ describe("hosted MCP single-approval OAuth (TC-2170)", () => {
       }));
       const toolsAfterSingleApproval = (await client2.listTools()).tools.map((t) => t.name);
       expect(toolsAfterSingleApproval).not.toContain("connect_account");
+      const connected = await client2.callTool({ name: "connect_account", arguments: {} });
+      expect(probedResource).toBe(registry);
+      expect(connected.structuredContent).toMatchObject({ connected: true });
       await client2.close();
 
       // 6. Fallback when OpenKey returns 404: connect_account stays visible
       grantResponse = { status: 404, body: { error: "not_found" } };
+      approved.add("user-3");
       const user3Token = await signAccessToken(publicUrl.toString(), "user-3");
       const client3 = new Client({ name: "single-approval-test", version: "1.0.0" });
       await client3.connect(new StreamableHTTPClientTransport(publicUrl, {

@@ -122,7 +122,7 @@ async function startHostedEventsFixture() {
 
   const signToken = (sub: string) => new SignJWT({
     scope: "tinycloud:mcp offline_access",
-    client_id: "events-client",
+    azp: "events-client",
     "https://tinycloud.xyz/owner_dids": [hermetic.ownerDid],
   })
     .setProtectedHeader({ alg: "ES256", kid: "events-key" })

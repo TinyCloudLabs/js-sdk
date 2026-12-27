@@ -25,6 +25,7 @@ import {
   openKeyApprovalDelegation,
   type FakeOpenKey,
 } from "./test-support/openkey-approval.js";
+import { appOf } from "./test-support/mcp-app.js";
 
 const run = promisify(execFile);
 const resources: Array<() => Promise<void>> = [];
@@ -67,7 +68,7 @@ interface World {
   keyPath: string;
   otherKeyPath: string;
   hermetic?: HermeticNode;
-  client(subject: string, ownerDids: string[], path: string): Promise<Client>;
+  client(subject: string, ownerDids: string[], path: string, clientId?: string): Promise<Client>;
   /** Every tenant root of a person: the five OAuth surfaces, then native. */
   roots(subject: string, did: string): string[];
 }
@@ -163,11 +164,11 @@ async function world(options: { hermetic?: boolean; erase?: boolean } = {}): Pro
   resources.push(() => close(front));
 
   const store = new RemoteTenantStore(config);
-  const client = async (subject: string, ownerDids: string[], path: string): Promise<Client> => {
+  const client = async (subject: string, ownerDids: string[], path: string, clientId = "claude-test"): Promise<Client> => {
     const resource = new URL(path, ORIGIN);
     const token = await new SignJWT({
       scope: "openid tinycloud:mcp",
-      azp: "claude-test",
+      azp: clientId,
       "https://tinycloud.xyz/owner_dids": ownerDids,
     })
       .setProtectedHeader({ alg: "EdDSA", kid: "test-key" })
@@ -202,7 +203,7 @@ async function world(options: { hermetic?: boolean; erase?: boolean } = {}): Pro
 
 /** The tenant root a subject has on one surface, by the same derivation the server uses. */
 function surfaceStore(stateDir: string, store: RemoteTenantStore, path: string, subject: string): string {
-  const root = store.tenantStateRoot(subject);
+  const root = store.tenantStateRoot(appOf(subject));
   const prefix = path === "/mcp" ? "" : path.split("/")[1]!;
   if (prefix === "") return root;
   // Surface stores differ only in the directory above `tenants`.
@@ -576,6 +577,45 @@ test("a wallet case finds only tenants that record exactly that owner, and leave
   for (const root of w.roots(SUBJECT_B, DID_B).slice(0, PATHS.length)) expect(await present(root)).toBe(true);
   // A wallet case may not carry subjects.
   expect((await call(w, { ...wallet, subjects: [SUBJECT_A] })).status).toBe(400);
+}, 240_000);
+
+test("an erase finds every connected MCP app of a person, and earlier and closed tenants, without knowing any of them", async () => {
+  const w = await world();
+  const tenants = join(w.stateDir, "claude", "tenants");
+  const closed = join(w.stateDir, "claude", "closed-tenants");
+  const suffix = `.${Date.now()}.0123abcd`;
+  for (const [subject, did] of [[SUBJECT_A, DID_A], [SUBJECT_B, DID_B]] as const) {
+    for (const clientId of ["claude-test", "https://client.example/metadata.json"]) {
+      const client = await w.client(subject, [did], "/claude/mcp", clientId);
+      await client.callTool({ name: "tinycloud_connect", arguments: {} });
+    }
+    // The layout before this one: one closed at start, and one that could not be moved.
+    const [person, earlier] = w.store.tenantNamePrefixes(subject);
+    const template = join(tenants, (await readdir(tenants)).find((name) => name.startsWith(person!))!);
+    await mkdir(closed, { recursive: true });
+    for (const root of [join(tenants, earlier!), join(closed, `${earlier}${suffix}`), join(closed, `${person}${"0".repeat(64)}${suffix}`)]) {
+      await cp(template, root, { recursive: true });
+      await rm(join(root, ".tinycloud/connection.json"));
+    }
+  }
+  const kept = async (subject: string): Promise<string[]> => {
+    const prefixes = w.store.tenantNamePrefixes(subject);
+    return (await Promise.all([tenants, closed].map((directory) => readdir(directory)))).flat()
+      .filter((name) => prefixes.some((prefix) => name.startsWith(prefix))).sort();
+  };
+  expect(await kept(SUBJECT_A)).toHaveLength(5);
+  const other = await kept(SUBJECT_B);
+  expect(other).toHaveLength(5);
+
+  // A wallet case names no subject, and finds the same ones.
+  const wallet = await call(w, { mode: "preview", caseRef: "case-4420", identity: "wallet", subjects: [], ownerDids: [DID_A] });
+  expect((wallet.json.totals as Record<string, number>).present).toBe(5);
+  const preview = await call(w, caseFor("preview"));
+  expect((preview.json.totals as Record<string, number>).present).toBe(5);
+  const done = await call(w, caseFor("execute", { planDigest: preview.json.planDigest }));
+  expect(done.json.status).toBe("erased");
+  expect(await kept(SUBJECT_A)).toEqual([]);
+  expect(await kept(SUBJECT_B)).toEqual(other);
 }, 240_000);
 
 test("an approval collection that started before an erase cannot write after it", async () => {

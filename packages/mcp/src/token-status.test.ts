@@ -58,6 +58,9 @@ function stubOpenKey(initial: Answer = "active"): StubOpenKey {
     logs: [],
     fetch: (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const body = new URLSearchParams(String(init?.body));
+      if (new URL(String(input)).pathname.endsWith("/mcp-connection")) {
+        return Response.json({ consent: "approved", active: true });
+      }
       stub.calls.push({ url: String(input), headers: new Headers(init?.headers), body });
       switch (stub.answer) {
         case "down": throw new TypeError("connection refused");
@@ -551,17 +554,19 @@ test("a re-confirmed token is the last to be evicted from the confirmations", as
   const stub = stubOpenKey("active");
   const clock = { now: Date.now() };
   const checker = checkerWith(stub, clock);
-  await checker.tokenStatus("token-a");
-  for (let index = 0; index < 6_000; index += 1) await checker.tokenStatus(`token-first-${index}`);
+  // The status check reads the claims of a token another check has already verified.
+  const named = (jti: string) => `header.${Buffer.from(JSON.stringify({ azp: "mcp-app", jti })).toString("base64url")}.signature`;
+  await checker.tokenStatus(named("a"));
+  for (let index = 0; index < 6_000; index += 1) await checker.tokenStatus(named(`first-${index}`));
   clock.now += 31_000; // asked again, not served from the active window
-  await checker.tokenStatus("token-a");
-  for (let index = 0; index < 6_000; index += 1) await checker.tokenStatus(`token-second-${index}`);
+  await checker.tokenStatus(named("a"));
+  for (let index = 0; index < 6_000; index += 1) await checker.tokenStatus(named(`second-${index}`));
 
   stub.answer = "rate-limited";
   clock.now += 31_000;
-  expect(await checker.tokenStatus("token-a")).toBe("unknown");
-  expect(checker.toleratesUnknown("token-a")).toBe(true);
-  expect(checker.toleratesUnknown("token-first-0")).toBe(false);
+  expect(await checker.tokenStatus(named("a"))).toBe("unknown");
+  expect(checker.toleratesUnknown(named("a"))).toBe(true);
+  expect(checker.toleratesUnknown(named("first-0"))).toBe(false);
 }, 60_000);
 
 test("while OpenKey answers 429, a token it never answered active is refused even after other tokens were answered", async () => {

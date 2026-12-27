@@ -17,6 +17,7 @@ import {
   ownerDid,
   type FakeOpenKey,
 } from "./test-support/openkey-approval.js";
+import { appOf } from "./test-support/mcp-app.js";
 
 const DAY = 86_400;
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -54,7 +55,7 @@ test("the signed connection request is standing, asks for up to 30 days and a 90
   const { store, openkey } = await storeWith({ delegationExpiry: "30d" });
   const requester = await ownerDid(REQUESTER_KEY);
 
-  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const connect = await store.connectStatus(appOf("openkey-user-a"), [requester]);
   const bootstrap = (await openkey.requestFor(await store.approvalLink(stateOf(connect.approvalUrl!)))).request;
   // The request carries the signed maximums. What the owner approves, and whether the lease stays ticked, is OpenKey's screen.
   expect(bootstrap.grantLifetimeSeconds).toBe(30 * DAY);
@@ -65,7 +66,7 @@ test("the signed connection request is standing, asks for up to 30 days and a 90
   expect(bootstrap.permissions.map((permission) => [permission.service, permission.path, ...permission.actions].join(" ")).sort())
     .toEqual(["tinycloud.kv applications/ tinycloud.kv/get tinycloud.kv/list", "tinycloud.kv spaces/ tinycloud.kv/get tinycloud.kv/list"]);
 
-  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SCOPED_AUTHORITY) as {
+  const scoped = await store.decorateAuthorityResult(appOf("openkey-user-a"), [requester], SCOPED_AUTHORITY) as {
     approval: { url: string };
   };
   const task = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
@@ -79,7 +80,7 @@ test("the signed connection request is standing, asks for up to 30 days and a 90
 test("a scoped request that reaches secrets or decryption is 1 hour with no lease and no purpose, however long tasks last", async () => {
   const { store, openkey } = await storeWith({ delegationExpiry: "30d" });
   const requester = await ownerDid(REQUESTER_KEY);
-  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SECRET_AUTHORITY) as {
+  const scoped = await store.decorateAuthorityResult(appOf("openkey-user-a"), [requester], SECRET_AUTHORITY) as {
     approval: { url: string };
   };
   const secret = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
@@ -96,14 +97,14 @@ test("a scoped request that reaches secrets or decryption is 1 hour with no leas
   }
 });
 
-test("a secrets lifetime may be configured up to 7 days and is held as the secrets ceiling", async () => {
-  const { store, openkey } = await storeWith({ delegationExpiry: "30d", secretDelegationExpiry: "24h" });
+test("a secrets lifetime may be configured up to one hour and is held as the secrets ceiling", async () => {
+  const { store, openkey } = await storeWith({ delegationExpiry: "30d", secretDelegationExpiry: "30m" });
   const requester = await ownerDid(REQUESTER_KEY);
-  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SECRET_AUTHORITY) as {
+  const scoped = await store.decorateAuthorityResult(appOf("openkey-user-a"), [requester], SECRET_AUTHORITY) as {
     approval: { url: string };
   };
   expect((await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request.grantLifetimeSeconds)
-    .toBe(DAY);
+    .toBe(1800);
   const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-hosted-mcp-"));
   cleanups.push(() => rm(stateDir, { recursive: true, force: true }));
   expect(() => new RemoteTenantStore({
@@ -116,14 +117,14 @@ test("a secrets lifetime may be configured up to 7 days and is held as the secre
     linksApiOrigin: LINKS_API_ORIGIN,
     approvalTtlSeconds: 300,
     delegationExpiry: "30d",
-    secretDelegationExpiry: "8d",
-  })).toThrow("at most 7 days");
+    secretDelegationExpiry: "2h",
+  })).toThrow("at most one hour");
 });
 
 test("a scoped task lifetime at or beyond the lease asks for no lease", async () => {
   const { store, openkey } = await storeWith({ delegationExpiry: "90d" });
   const requester = await ownerDid(REQUESTER_KEY);
-  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SCOPED_AUTHORITY) as {
+  const scoped = await store.decorateAuthorityResult(appOf("openkey-user-a"), [requester], SCOPED_AUTHORITY) as {
     approval: { url: string };
   };
   const task = (await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request;
@@ -136,10 +137,10 @@ test("the configured connection lifetime changes only the connection request, an
   const { store, openkey } = await storeWith({ delegationExpiry: "2h", bootstrapDelegationExpiry: "7d" });
   const requester = await ownerDid(REQUESTER_KEY);
 
-  const connect = await store.connectStatus("openkey-user-a", [requester]);
+  const connect = await store.connectStatus(appOf("openkey-user-a"), [requester]);
   expect((await openkey.requestFor(await store.approvalLink(stateOf(connect.approvalUrl!)))).request.grantLifetimeSeconds)
     .toBe(7 * DAY);
-  const scoped = await store.decorateAuthorityResult("openkey-user-a", [requester], SCOPED_AUTHORITY) as {
+  const scoped = await store.decorateAuthorityResult(appOf("openkey-user-a"), [requester], SCOPED_AUTHORITY) as {
     approval: { url: string };
   };
   expect((await openkey.requestFor(await store.approvalLink(stateOf(scoped.approval.url)))).request.grantLifetimeSeconds)
@@ -167,14 +168,14 @@ test("a scoped approval opened under a longer task lifetime is not served again,
   const requester = await ownerDid(REQUESTER_KEY);
   const subject = "openkey-user-a";
   const { store: longer, openkey, stateDir } = await storeWith({ delegationExpiry: "30d" });
-  const old = await longer.decorateAuthorityResult(subject, [requester], SCOPED_AUTHORITY) as { approval: { url: string } };
+  const old = await longer.decorateAuthorityResult(appOf(subject), [requester], SCOPED_AUTHORITY) as { approval: { url: string } };
   const oldState = stateOf(old.approval.url);
   const oldLink = await longer.approvalLink(oldState);
   const oldRequest = await openkey.requestFor(oldLink);
   expect(oldRequest.request.grantLifetimeSeconds).toBe(30 * DAY);
   // The owner already approved it, before the server's task lifetime came down to an hour.
   await openkey.approve(oldLink, await openKeyDelegation({
-    tenantStateRoot: longer.tenantStateRoot(subject),
+    tenantStateRoot: longer.tenantStateRoot(appOf(subject)),
     privateKey: REQUESTER_KEY,
     space: "applications",
     abilities: { kv: { "agents/demo": ["tinycloud.kv/get"] } },
@@ -182,16 +183,16 @@ test("a scoped approval opened under a longer task lifetime is not served again,
   await longer.close();
 
   const { store: shorter } = await storeWith({ delegationExpiry: "1h" }, stateDir);
-  const pendingDir = join(shorter.tenantStateRoot(subject), ".tinycloud/profiles/agent/pending");
+  const pendingDir = join(shorter.tenantStateRoot(appOf(subject)), ".tinycloud/profiles/agent/pending");
   const files = await readdir(pendingDir);
   const before = await Promise.all(files.map((name) => readFile(join(pendingDir, name), "utf8")));
   const logged = openkey.diagnostics.length;
 
   // Collection holds it: the result is never fetched, so never admitted or stored, and the file is untouched.
-  await shorter.validateTenant(subject, [requester]);
+  await shorter.validateTenant(appOf(subject), [requester]);
   expect(openkey.fetches(oldRequest.id)).toBe(0);
   expect(openkey.diagnostics.slice(logged)).toContain("[tinycloud-mcp-http] approval held: reason=grant_lifetime_over_ceiling");
-  expect(await exists(join(shorter.tenantStateRoot(subject), ".tinycloud/profiles/agent/additional-delegations.json"))).toBe(false);
+  expect(await exists(join(shorter.tenantStateRoot(appOf(subject)), ".tinycloud/profiles/agent/additional-delegations.json"))).toBe(false);
   expect(await Promise.all((await readdir(pendingDir)).map((name) => readFile(join(pendingDir, name), "utf8")))).toEqual(before);
 
   // The owner's next visit asks again, within the ceiling, and a repeat visit reuses that request.
@@ -206,10 +207,10 @@ test("a connection approval opened with another lease, or without a standing pur
   const requester = await ownerDid(REQUESTER_KEY);
   const subject = "openkey-user-a";
   const { store, openkey } = await storeWith({ delegationExpiry: "1h" });
-  const first = await store.connectStatus(subject, [requester]);
+  const first = await store.connectStatus(appOf(subject), [requester]);
   const firstState = stateOf(first.approvalUrl!);
   const firstLink = await store.approvalLink(firstState);
-  const pendingDir = join(store.tenantStateRoot(subject), ".tinycloud/profiles/agent/pending");
+  const pendingDir = join(store.tenantStateRoot(appOf(subject)), ".tinycloud/profiles/agent/pending");
   const [name] = await readdir(pendingDir);
   const path = join(pendingDir, name!);
   const pending = JSON.parse(await readFile(path, "utf8")) as { openkey: { request: Record<string, unknown> } };
@@ -220,7 +221,7 @@ test("a connection approval opened with another lease, or without a standing pur
   ] as const) {
     await writeFile(path, JSON.stringify({ ...pending, openkey: { ...pending.openkey, request } }));
     // A newly served connection link is a new, compliant request; the older one is not reused.
-    const next = await store.connectStatus(subject, [requester]);
+    const next = await store.connectStatus(appOf(subject), [requester]);
     expect(stateOf(next.approvalUrl!), label).not.toBe(firstState);
     const link = await store.approvalLink(stateOf(next.approvalUrl!));
     expect(link, label).not.toBe(firstLink);
@@ -236,8 +237,8 @@ test("retiring an idle tenant removes exactly its custody and leaves every other
   const subject = "openkey-user-idle";
   const { origin, retirements } = loopbackNode();
   const { store, stateDir } = await storeWith({ delegationExpiry: "1h", nodeHost: origin });
-  const first = await store.connectStatus(subject, [requester]);
-  const root = store.tenantStateRoot(subject);
+  const first = await store.connectStatus(appOf(subject), [requester]);
+  const root = store.tenantStateRoot(appOf(subject));
   const tinycloud = join(root, ".tinycloud");
   const profile = join(tinycloud, "profiles/agent");
   // The owner's timezone preference, a file this server has never heard of, and a directory of the owner's sit beside the custody.
@@ -302,7 +303,7 @@ test("retiring an idle tenant removes exactly its custody and leaves every other
   expect((await readdir(tinycloud)).sort()).toEqual(["owner-note.json", "profiles"]);
 
   // The next call starts a new delegate beside the same files.
-  const second = await restarted.connectStatus(subject, [requester]);
+  const second = await restarted.connectStatus(appOf(subject), [requester]);
   expect(second).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
   expect(second.sessionDid).not.toBe(first.sessionDid);
   for (const [path, content] of owned) expect(await readFile(path, "utf8"), path).toBe(content);
@@ -315,8 +316,8 @@ test.skipIf(process.getuid?.() === 0)("a retirement interrupted after the key wa
   const subject = "openkey-user-idle";
   const { origin, retirements } = loopbackNode();
   const { store, stateDir } = await storeWith({ delegationExpiry: "1h", nodeHost: origin });
-  const first = await store.connectStatus(subject, [requester]);
-  const root = store.tenantStateRoot(subject);
+  const first = await store.connectStatus(appOf(subject), [requester]);
+  const root = store.tenantStateRoot(appOf(subject));
   const tinycloud = join(root, ".tinycloud");
   const profile = join(tinycloud, "profiles/agent");
   const preference = `{"timezone":"Europe/Paris"}\n`;
@@ -347,7 +348,7 @@ test.skipIf(process.getuid?.() === 0)("a retirement interrupted after the key wa
   expect(await exists(join(profile, "pending"))).toBe(false);
   expect(await readFile(join(profile, "tc-apps.json"), "utf8")).toBe(preference);
 
-  const second = await restarted.connectStatus(subject, [requester]);
+  const second = await restarted.connectStatus(appOf(subject), [requester]);
   expect(second).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
   expect(second.sessionDid).not.toBe(first.sessionDid);
 });

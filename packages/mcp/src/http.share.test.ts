@@ -58,7 +58,7 @@ async function startHostedShareClient() {
 
   const token = await new SignJWT({
     scope: "tinycloud:mcp offline_access",
-    client_id: "claude-desktop-test",
+    azp: "claude-desktop-test",
     "https://tinycloud.xyz/owner_dids": ["did:pkh:eip155:1:0x1111111111111111111111111111111111111111"],
   })
     .setProtectedHeader({ alg: "ES256", kid: "share-key" })

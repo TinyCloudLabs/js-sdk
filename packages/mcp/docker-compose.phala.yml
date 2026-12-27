@@ -268,7 +268,7 @@ services:
                 details = ["state_missing", "state_invalid", "state_expired", "state_not_pending", "tenant_missing", "none"]
                 connect_reasons = ["state_missing", "state_invalid", "state_expired", "state_not_pending", "tenant_missing", "openkey_unavailable", "unknown"]
                 delegation_reasons = ["host_mismatch", "expired", "cid_mismatch", "authority_invalid", "proof_missing", "proof_invalid", "owner_mismatch", "audience_mismatch", "resources_mismatch", "unsupported", "activation_rejected", "activation_unavailable", "activation_unauthenticated", "unknown"]
-                retire_failures = ["unreachable", "refused", "unsupported", "rate_limited", "unavailable", "client_error", "server_error", "bad_response", "failed", "local_state"]
+                retire_failures = ["unreachable", "refused", "unsupported", "rate_limited", "unavailable", "client_error", "server_error", "bad_response", "failed", "unfinished_work", "local_state"]
                 codes = append(append(append(append(stable_codes, status_codes), client_codes), detail_codes), approval_codes)
                 out = {"reason": "unclassified"}
                 if length(msg) > 2048 {
@@ -306,6 +306,16 @@ services:
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_dropped", "svc": "mcp", "reason": "request_ask_changed"}
                   } else if body == "approval held: reason=grant_lifetime_over_ceiling" {
                     out = {"ts": ts, "level": "warn", "event": "mcp_approval_held", "svc": "mcp", "reason": "grant_lifetime_over_ceiling"}
+                  } else if body == "closed tenant removed" {
+                    out = {"ts": ts, "level": "info", "event": "mcp_closed_tenant_removed", "svc": "mcp"}
+                  } else if body == "earlier tenant not closed yet" {
+                    out = {"ts": ts, "level": "warn", "event": "mcp_tenant_close_deferred", "svc": "mcp"}
+                  } else if body == "closing sweep failed" {
+                    out = {"ts": ts, "level": "error", "event": "mcp_closing_sweep_failed", "svc": "mcp"}
+                  } else if match(body, r'^closed tenant retirement not confirmed: reason=[a-z_]{1,32}\z') {
+                    reason = replace(body, "closed tenant retirement not confirmed: reason=", "")
+                    if !includes(retire_failures, reason) { reason = "other" }
+                    out = {"ts": ts, "level": "warn", "event": "mcp_closed_retirement_unconfirmed", "svc": "mcp", "reason": reason}
                   } else if body == "idle tenant removed" {
                     out = {"ts": ts, "level": "info", "event": "mcp_idle_tenant_removed", "svc": "mcp"}
                   } else if body == "idle tenant removed nothing live" {

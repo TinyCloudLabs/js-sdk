@@ -20,6 +20,7 @@ import {
 } from "./test-support/openkey-approval.js";
 import { MCP_VERSION } from "./version.js";
 import { MCP_SERVER_NAME } from "./server.js";
+import { appOf } from "./test-support/mcp-app.js";
 
 const CANARY = "callback-secret-canary";
 
@@ -615,16 +616,16 @@ test("approval GET refusals log reason codes and pathnames without approval stat
   const app = await testApp(stateDir);
   const store = siblingStore(stateDir);
   const stateFor = async (subject: string, ttlStore = store) =>
-    new URL((await ttlStore.connectStatus(subject, [await ownerDid(REQUESTER_KEY)])).approvalUrl!).searchParams.get("state")!;
+    new URL((await ttlStore.connectStatus(appOf(subject), [await ownerDid(REQUESTER_KEY)])).approvalUrl!).searchParams.get("state")!;
   const valid = await stateFor("approval-get-valid");
   const expired = await stateFor("approval-get-expired", siblingStore(stateDir, 0));
   const used = await stateFor("approval-get-used");
-  await rm(join(store.tenantStateRoot("approval-get-used"), ".tinycloud/profiles/agent/pending", `${used.split(".")[1]}.json`));
+  await rm(join(store.tenantStateRoot(appOf("approval-get-used")), ".tinycloud/profiles/agent/pending", `${used.split(".")[1]}.json`));
   const orphaned = await stateFor("approval-get-orphaned");
-  await rm(join(store.tenantStateRoot("approval-get-orphaned"), ".tinycloud/profiles/agent/key.json"));
+  await rm(join(store.tenantStateRoot(appOf("approval-get-orphaned")), ".tinycloud/profiles/agent/key.json"));
   const corrupt = await stateFor("approval-get-corrupt");
   await writeFile(
-    join(store.tenantStateRoot("approval-get-corrupt"), ".tinycloud/profiles/agent/pending", `${corrupt.split(".")[1]}.json`),
+    join(store.tenantStateRoot(appOf("approval-get-corrupt")), ".tinycloud/profiles/agent/pending", `${corrupt.split(".")[1]}.json`),
     `{"untrusted":"${CANARY}"`,
   );
   const [tenantId, nonce] = valid.split(".");
@@ -679,10 +680,10 @@ test("a refused approval names its stage and code without echoing the approval",
   const app = await testApp(stateDir);
   const store = siblingStore(stateDir);
   const requester = await ownerDid(REQUESTER_KEY);
-  const status = await store.connectStatus("openkey-user-a", [requester]);
+  const status = await store.connectStatus(appOf("openkey-user-a"), [requester]);
   const state = encodeURIComponent(new URL(status.approvalUrl!).searchParams.get("state")!);
   const signed = await openKeyDelegation({
-    tenantStateRoot: store.tenantStateRoot("openkey-user-a"),
+    tenantStateRoot: store.tenantStateRoot(appOf("openkey-user-a")),
     privateKey: REQUESTER_KEY,
     space: "account",
     abilities: { kv: { "spaces/": ["tinycloud.kv/get", "tinycloud.kv/list"] } },
@@ -711,7 +712,7 @@ test("a refused approval names its stage and code without echoing the approval",
     expect(opened.status).toBe(302);
     const { id } = await openkey.approve(opened.headers.get("location")!, delegation, { ownerDid: requester });
     outcomes.push(await openkey.delivery(id));
-    await expect(access(join(store.tenantStateRoot("openkey-user-a"), ".tinycloud/profiles/agent/session.json")))
+    await expect(access(join(store.tenantStateRoot(appOf("openkey-user-a")), ".tinycloud/profiles/agent/session.json")))
       .rejects.toThrow();
     expect(openkey.acknowledged(id)).toBe(false);
     expect(openkey.fetches(id)).toBe(1);
@@ -727,7 +728,7 @@ test("a refused approval names its stage and code without echoing the approval",
     "[tinycloud-mcp-http] approval result rejected: stage=restore_approval code=CALLBACK_INCOMPLETE detail=none",
     "[tinycloud-mcp-http] approval result rejected: stage=collect code=RESULT_INVALID",
   ]);
-  const connected = JSON.stringify(await store.connectStatus("openkey-user-a", [requester]));
+  const connected = JSON.stringify(await store.connectStatus(appOf("openkey-user-a"), [requester]));
   for (const secret of secrets.slice(0, -1)) expect(connected).not.toContain(secret);
   for (const secret of secrets) expect(openkey.diagnostics.join("\n")).not.toContain(secret);
 }, 20_000);
@@ -736,7 +737,7 @@ test("an approval link OpenKey cannot open says so and opens on a later visit", 
   const openkey = fakeOpenKey();
   const stateDir = await mkdtemp(join(tmpdir(), "tinycloud-hosted-http-"));
   const app = await testApp(stateDir);
-  const status = await siblingStore(stateDir).connectStatus("openkey-user-a", [await ownerDid(REQUESTER_KEY)]);
+  const status = await siblingStore(stateDir).connectStatus(appOf("openkey-user-a"), [await ownerDid(REQUESTER_KEY)]);
   const state = encodeURIComponent(new URL(status.approvalUrl!).searchParams.get("state")!);
   openkey.linksStatus = 503;
   const page = await app.fetch(request(`/connect?state=${state}`, { headers: { accept: "text/html" } }));
@@ -758,16 +759,16 @@ test("pre-collection refusals log a distinct detail behind one uniform response"
   const app = await testApp(stateDir);
   const store = siblingStore(stateDir);
   const stateFor = async (subject: string, ttlStore = store) =>
-    new URL((await ttlStore.connectStatus(subject, [await ownerDid(REQUESTER_KEY)])).approvalUrl!).searchParams.get("state")!;
+    new URL((await ttlStore.connectStatus(appOf(subject), [await ownerDid(REQUESTER_KEY)])).approvalUrl!).searchParams.get("state")!;
   const valid = await stateFor("openkey-user-a");
   const expired = await stateFor("openkey-user-expired", siblingStore(stateDir, 0));
   const used = await stateFor("openkey-user-used");
-  await rm(join(store.tenantStateRoot("openkey-user-used"), ".tinycloud/profiles/agent/pending", `${used.split(".")[1]}.json`));
+  await rm(join(store.tenantStateRoot(appOf("openkey-user-used")), ".tinycloud/profiles/agent/pending", `${used.split(".")[1]}.json`));
   const orphaned = await stateFor("openkey-user-orphaned");
-  await rm(join(store.tenantStateRoot("openkey-user-orphaned"), ".tinycloud/profiles/agent/key.json"));
+  await rm(join(store.tenantStateRoot(appOf("openkey-user-orphaned")), ".tinycloud/profiles/agent/key.json"));
   // A reset state volume: the whole tenant directory, pending file included, is gone.
   const wiped = await stateFor("openkey-user-wiped");
-  await rm(store.tenantStateRoot("openkey-user-wiped"), { recursive: true });
+  await rm(store.tenantStateRoot(appOf("openkey-user-wiped")), { recursive: true });
   const [tenantId, nonce] = valid.split(".");
   const cases: Array<{ state?: string; detail: string }> = [
     { detail: "state_missing" },

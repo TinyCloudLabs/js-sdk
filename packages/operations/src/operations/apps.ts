@@ -2,14 +2,14 @@ import { z } from "zod";
 import type { PermissionEntry } from "@tinycloud/sdk-core";
 import { evaluateOperationAuthority } from "../authority.js";
 import { operationSpaceResolver } from "../secrets.js";
-import { TC_APPS_CATALOG_READ_ACTIONS } from "../tc-apps.js";
+import { TC_APPS_CATALOG_READ_ACTIONS, TC_APPS_RECORDS_ACTIONS, TC_APPS_SEARCH_MARKER_ACTIONS } from "../tc-apps.js";
 import type { OperationContext, OperationDefinition, OperationExecutionOutcome, OperationExposure, RuntimeOperationContext, TinyCloudPosture } from "../contract.js";
 import { OPERATION_ERROR_CODES, operationError } from "../errors.js";
 import { TC_APPS_RULES } from "../tc-apps/rules.generated.js";
 import { appsDatabase, checkCopyKinds, copyPermission, hasCopyAuthority, queryCopy, syncCopyRows, type CopyRow } from "../tc-apps/copy.js";
 import { decodeSqlInputValue, isSingleReadQuery, SqlOutputValueSchema, SqlParamsSchema } from "./sql.js";
 import { appDiscoveryPermission, appRecordsPermission, type AppsPermission, type ReadRecord, appsFailure, appsKv, appsSpace, discoveryPermission, hasDiscoveryAccess, jsonBytes, listAppsKeys, markAppsKindStale, readAppsRecords, type AppsKv } from "../tc-apps/kv.js";
-import { appRoot, catalogKey, catalogPrefix, copyKey, discoveryKey, legacyApp, newApp, parseKey, parsePrefix, recordPrefix, TC_APPS_DISCOVERY_ROOT, TC_APPS_LEGACY_ROOT, type KeyParts, type Layout } from "../tc-apps/layout.js";
+import { appRoot, catalogKey, catalogPrefix, copyKey, discoveryKey, legacyApp, newApp, parseKey, parsePrefix, recordPrefix, stalePrefix, TC_APPS_DISCOVERY_ROOT, TC_APPS_LEGACY_ROOT, type KeyParts, type Layout } from "../tc-apps/layout.js";
 import { appsCopyState, appsNow, appsTimezone, validTimezone, withLocalOffset } from "../tc-apps/state.js";
 import { catalogChangeAllowed, isObject, keyParts, KeySchema, newRecordFits, ObjectSchema, PrefixSchema, recordParts, recordWarnings, WriteInputSchema, type JsonObject, type WriteInput, type WriteOp } from "../tc-apps/records.js";
 
@@ -186,7 +186,19 @@ const writeAuthority = async (context: RuntimeOperationContext, input: WriteInpu
 };
 const queryAuthority = async (context: RuntimeOperationContext, input: QueryInput) => {
   const app = input.kinds[0]!.app;
-  return [appRecordsPermission(context, app, undefined, input.layout), copyPermission(context, app, input.layout)];
+  const { layout } = input;
+  const records = appRecordsPermission(context, app, TC_APPS_CATALOG_READ_ACTIONS, layout);
+  if (layout === "legacy") records.path = `${TC_APPS_LEGACY_ROOT}${app}/`;
+  return [
+    records,
+    {
+      ...records,
+      path: stalePrefix(app, layout),
+      // A folder approval includes list. In the legacy layout the record folder doesn't cover marker reads.
+      actions: [...(layout === "legacy" ? TC_APPS_RECORDS_ACTIONS : TC_APPS_SEARCH_MARKER_ACTIONS)],
+    },
+    copyPermission(context, app, layout),
+  ];
 };
 
 /** A readable discovery entry takes precedence, just as in the CLI; otherwise retain an existing legacy catalog. */
@@ -222,7 +234,7 @@ const writeDefinition: OperationDefinition<WriteInput, WriteOutput> = {
   sensitivity: { input: ["/ops"], output: ["/ops"] }, authority: writeAuthority, execute: executeWrite,
 };
 const queryDefinition: OperationDefinition<QueryInput, QueryOutput> = {
-  id: "tinycloud.apps.query", version: 1, title: "Query personal records", description: "Answer the user's question over one app's personal records using an optional searchable copy. Requires separate copy approval. Name the app and every kind covered; the server writes or replaces the app's derived SQL copy before running one SELECT or WITH query with bound params. It refreshes a derived copy; never changes records. COPY_PARTIAL means the answer is incomplete; continue with the remaining kinds before answering.",
+  id: "tinycloud.apps.query", version: 1, title: "Query personal records", description: "Answer the user's question over one app's personal records using an optional searchable copy. Approval covers reading records and maintaining the copy and its status markers, not changing records. Name the app and every kind covered. The server refreshes the derived SQL copy as needed before running one SELECT or WITH query with bound params. COPY_PARTIAL means the answer is incomplete; continue with the remaining kinds before answering.",
   input: QueryInputSchema, output: QueryOutputSchema, effects: ["read", "write"], runtime: "authenticated", postures: POSTURES, exposure: EXPOSURE,
   sensitivity: { input: ["/kinds", "/sql", "/params"], output: ["/kinds", "/rows", "/remaining"] }, authority: queryAuthority, execute: executeQuery,
 };
