@@ -14,6 +14,7 @@ import {
 } from "@tinycloud/share-sdk";
 
 import type { CapabilityRequirement, OperationContext, RuntimeOperationContext } from "../contract.js";
+import { withTinyCloudStateRoot } from "../state.js";
 import {
   executeShareManage,
   executeShareOpen,
@@ -498,10 +499,9 @@ describe("TC-1469 MCP share operations", () => {
     }
   });
 
-  const kvGrant = (space: string, path: string, ...actions: string[]): CapabilityRequirement => ({
-    service: "tinycloud.kv", space: OWNER_SPACE.replace(/:default$/, `:${space}`), path, actions: actions.map((action) => `tinycloud.kv/${action}`),
-  });
-  const approvedDefault = kvGrant("default", "artifacts/", "get", "list", "metadata");
+  const approvedDefault: CapabilityRequirement = {
+    service: "tinycloud.kv", space: OWNER_SPACE, path: "artifacts/", actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/metadata"],
+  };
 
   const read = {
     open_share: (context: OperationContext, artifactId: string, ports: SharePorts) => executeShareOpen(context, { artifactId }, ports),
@@ -515,12 +515,10 @@ describe("TC-1469 MCP share operations", () => {
 
   describe.each(["open_share", "manage_shares versions"] as const)("%s", (tool) => {
     test.each([
-      { who: "a hosted connection", session: "account", stored: "default", granted: [kvGrant("account", "spaces/", "get", "list"), kvGrant("account", "applications/", "get", "list"), approvedDefault] },
-      { who: "an onboarded owner", session: "applications", stored: "applications", granted: [kvGrant("account", "spaces/", "get", "list"), kvGrant("applications", "", "get", "list", "put", "del", "metadata"), approvedDefault] },
-      { who: "a profile with another primary space", session: "workbench", stored: "workbench", granted: [kvGrant("workbench", "", "get", "list", "put"), approvedDefault] },
-      { who: "an account session that holds artifacts there", session: "account", stored: "account", granted: [kvGrant("account", "artifacts/", "get", "list", "put"), approvedDefault] },
-      { who: "an account session that may only list there", session: "account", stored: "default", granted: [kvGrant("account", "artifacts/", "list"), approvedDefault] },
-    ])("$who reads artifacts in the $stored space", async ({ session, stored, granted }) => {
+      { who: "a hosted connection", stateRoot: "/tenants/one", session: "account", stored: "default" },
+      { who: "a local account session", stateRoot: undefined, session: "account", stored: "account" },
+      { who: "a local session for another space", stateRoot: undefined, session: "applications", stored: "applications" },
+    ])("$who with the default space approved reads artifacts in the $stored space", async ({ stateRoot, session, stored }) => {
       const h = makeHarness();
       const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
       if (published.status !== "ok") throw new Error("publish failed");
@@ -532,7 +530,7 @@ describe("TC-1469 MCP share operations", () => {
       const context: OperationContext = {
         summary: { ...h.context.summary, space: sessionSpace },
         runtime: {
-          granted,
+          granted: [approvedDefault],
           node: {
             ...node,
             spaceId: sessionSpace,
@@ -545,7 +543,8 @@ describe("TC-1469 MCP share operations", () => {
         },
       };
 
-      expect(await read[tool](context, artifactId, h.ports)).toMatchObject({ status: "ok", output: { artifactId, ...readOutput[tool] } });
+      expect(await withTinyCloudStateRoot<unknown>(stateRoot, () => read[tool](context, artifactId, h.ports)))
+        .toMatchObject({ status: "ok", output: { artifactId, ...readOutput[tool] } });
       expect([...spacesRead]).toEqual([stored]);
     });
 
@@ -591,6 +590,20 @@ describe("TC-1469 MCP share operations", () => {
     }) } as unknown as ShareNode } };
     expect(await executeShareOpen(context, { artifactId: published.output.artifactId }, h.ports)).toMatchObject({ status: "error", error });
     expect(readKeys).toEqual(["manifest.json", "plan.md"]);
+  });
+
+  test("open_share does not turn an unexpected failure at the file read into a node error", async () => {
+    const h = makeHarness();
+    const published = await executeSharePublish(h.context, { content: "# Plan", filename: "plan.md", artifactId: "new" }, h.ports);
+    if (published.status !== "ok") throw new Error("publish failed");
+    const node = h.context.runtime!.node as ShareNode;
+    const kv = node.kvForSpace(OWNER_SPACE);
+    const failure = new TypeError("private detail");
+    const context: OperationContext = { ...h.context, runtime: { granted: [], node: { ...node, kvForSpace: () => ({
+      ...kv,
+      get: async (key: string) => { if (key.endsWith("/plan.md")) throw failure; return kv.get(key); },
+    }) } as unknown as ShareNode } };
+    await expect(executeShareOpen(context, { artifactId: published.output.artifactId }, h.ports)).rejects.toBe(failure);
   });
 
   test("email share publishes without leaking link, opens with email-claim notice, and revokes both policy roots", async () => {

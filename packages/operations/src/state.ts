@@ -455,6 +455,14 @@ export function withTinyCloudStateRoot<T>(
   return invocationStateRoot.run(resolve(stateRoot), action);
 }
 
+/**
+ * Whether this invocation comes through the hosted server, the only caller that sets `InvocationTarget.stateRoot`.
+ * Local callers keep their state in TC_HOME or the home directory, which does not count.
+ */
+export function isHostedInvocation(): boolean {
+  return invocationStateRoot.getStore() !== undefined;
+}
+
 /** Whether a node address may be contacted; see withNodeDestinationCheck. */
 export type NodeDestinationCheck = (url: string) => boolean | Promise<boolean>;
 
