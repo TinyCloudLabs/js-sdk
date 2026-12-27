@@ -1,5 +1,27 @@
 # @tinycloud/cli
 
+## 1.33.3
+
+### Patch Changes
+
+- b311bc1: `tinycloud feed disconnect` cancels all of an agent's Feed connection grants that it finds and that this profile's sign-in key can cancel. It leaves separate grants in place. If it finds Feed access that remains, including from a separate grant, it reports it with the expiry date, if known. It exits with an error if such access remains or a check can't finish. Access given with a sign-in key that has since been replaced may not appear.
+
+  The Node SDK's opt-in `preferNewestDelegations` option uses the newest covering imported SQL or hook grant and tries one alternative if the node confirms that grant was cancelled. The CLI uses this option when it publishes to or reads from the Feed, and for `tinycloud watch --agent`.
+
+  Details: TC-3150
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+  - @tinycloud/operations@0.17.9
+
+## 1.33.2
+
+### Patch Changes
+
+- b85e2a6: Preserve bytes from redirected stdin files when running under Bun. Empty input remains valid for commands that accept it.
+
+  Details: TC-4887
+
 ## 1.33.1
 
 ### Patch Changes

@@ -23769,12 +23769,12 @@ async function maintainPeerSet(node, target2, collect = false, strict = false, o
   if (canRequestApproval && owner.requestDue) {
     let authenticated = false;
     try {
-      let read3 = await node.kv.get(stateKeys(loadProfile().courierDid).watch, { prefix: "" });
-      if (!read3.ok && isInvocationTimeRefusal(read3.error)) {
-        read3 = await node.kv.get(stateKeys(loadProfile().courierDid).watch, { prefix: "" });
+      let read4 = await node.kv.get(stateKeys(loadProfile().courierDid).watch, { prefix: "" });
+      if (!read4.ok && isInvocationTimeRefusal(read4.error)) {
+        read4 = await node.kv.get(stateKeys(loadProfile().courierDid).watch, { prefix: "" });
       }
-      if (!read3.ok && !isNotFoundError(read3.error))
-        throw read3.error;
+      if (!read4.ok && !isNotFoundError(read4.error))
+        throw read4.error;
       authenticated = true;
     } catch (error) {
       if (isAuthorizationRefusal(error) && !isInvocationTimeRefusal(error)) {
@@ -38958,6 +38958,38 @@ import { parseArgs as parseArgs2 } from "util";
 import { existsSync, renameSync as renameSync2 } from "fs";
 import { homedir as homedir2 } from "os";
 import { join as join5 } from "path";
+
+// ../courier/dist/stdin.js
+import { fstatSync, read as read3 } from "fs";
+async function* stdinChunks() {
+  if (fstatSync(0).isFile()) {
+    for (; ; ) {
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      const bytesRead = await new Promise((resolve2, reject) => {
+        read3(0, buffer, 0, buffer.length, null, (error, bytesRead2) => {
+          if (error)
+            reject(error);
+          else
+            resolve2(bytesRead2);
+        });
+      });
+      if (bytesRead === 0)
+        return;
+      yield buffer.subarray(0, bytesRead);
+    }
+  }
+  for await (const chunk2 of process.stdin) {
+    yield typeof chunk2 === "string" ? Buffer.from(chunk2) : chunk2;
+  }
+}
+async function readStdin2() {
+  const chunks = [];
+  for await (const chunk2 of stdinChunks())
+    chunks.push(chunk2);
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+}
+
+// ../courier/dist/mls/v2/cli.js
 import { emailProofRequirement as emailProofRequirement3, verifyStoredEmailProof as verifyStoredEmailProof3 } from "@tinycloud/node-sdk/credentials";
 import { credentialRequirementDigest as credentialRequirementDigest3 } from "@tinycloud/sdk-core";
 
@@ -42428,7 +42460,7 @@ function notifyConfig(args, wake, platform = process.platform) {
 }
 function watcherProfileId() {
   const file = path33.join(profileDir(), "watcher-id");
-  const read3 = () => {
+  const read4 = () => {
     try {
       const existing2 = JSON.parse(fs31.readFileSync(file, "utf8"));
       return typeof existing2.id === "string" && /^[0-9a-f]{32}$/.test(existing2.id) ? existing2.id : void 0;
@@ -42436,7 +42468,7 @@ function watcherProfileId() {
       return void 0;
     }
   };
-  const existing = read3();
+  const existing = read4();
   if (existing)
     return existing;
   const id = randomBytes16(16).toString("hex");
@@ -42448,7 +42480,7 @@ function watcherProfileId() {
     if (error.code !== "EEXIST")
       throw error;
     for (let i = 0; i < 20; i++) {
-      const winner = read3();
+      const winner = read4();
       if (winner)
         return winner;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
@@ -42888,7 +42920,7 @@ function mlsRunner(base3, extra) {
 }
 function fileSessions(dir) {
   const file = join4(dir, "sessions.json");
-  const read3 = () => {
+  const read4 = () => {
     try {
       return JSON.parse(readPrivate(file) ?? "{}").threads ?? {};
     } catch {
@@ -42896,8 +42928,8 @@ function fileSessions(dir) {
     }
   };
   return {
-    get: (key) => read3()[key],
-    set: (key, sessionId) => writePrivate(file, JSON.stringify({ v: 1, threads: { ...read3(), [key]: sessionId } }))
+    get: (key) => read4()[key],
+    set: (key, sessionId) => writePrivate(file, JSON.stringify({ v: 1, threads: { ...read4(), [key]: sessionId } }))
   };
 }
 function readSecretFile(file, platform = process.platform) {
@@ -45037,7 +45069,7 @@ async function resolveInviteLink(from3, opts) {
   } catch {
     return unreachable2();
   }
-  const read3 = async (key) => {
+  const read4 = async (key) => {
     let r;
     try {
       r = await kv2.get(key, { prefix: "", timeout: 8e3, raw: true, maxResponseBytes: MAX_BYTES });
@@ -45054,10 +45086,10 @@ async function resolveInviteLink(from3, opts) {
       return damaged();
     return unreachable2();
   };
-  const sealed = await read3(inviteBundleKey(stub.inviteId));
+  const sealed = await read4(inviteBundleKey(stub.inviteId));
   if (sealed !== void 0)
     return openInviteBundle(stub, sealed);
-  throw new InviteLinkProblem("inactive", isOffStatus(await read3(inviteStatusKey(stub.inviteId))) ? INVITE_OFF_MESSAGE : void 0);
+  throw new InviteLinkProblem("inactive", isOffStatus(await read4(inviteStatusKey(stub.inviteId))) ? INVITE_OFF_MESSAGE : void 0);
 }
 
 // ../courier/dist/mls/v2/workspace.js
@@ -52587,9 +52619,9 @@ async function readOldLink(url) {
 async function upgradeVault(old) {
   const links = {}, rooms = {}, unread = /* @__PURE__ */ new Set();
   for (const [id, url] of Object.entries(isObj4(old.links) ? old.links : {})) {
-    const read3 = await readOldLink(url);
-    if (read3?.inviteId === id)
-      links[id] = { url, ticketCid: read3.ticketCid };
+    const read4 = await readOldLink(url);
+    if (read4?.inviteId === id)
+      links[id] = { url, ticketCid: read4.ticketCid };
     else
       unread.add(id);
   }
@@ -54621,7 +54653,7 @@ async function openRooms(o) {
       delete r.unused;
     return { changed, ...failed ? { failed } : {} };
   }
-  async function read3(r) {
+  async function read4(r) {
     const before = r.client.state.epoch;
     const got = await sync(await nodeOf(r), r.client, recipients);
     const answer = await receive(r, got);
@@ -54803,7 +54835,7 @@ async function openRooms(o) {
         if (r.removed)
           continue;
         try {
-          changed = await read3(r) || changed;
+          changed = await read4(r) || changed;
           delete problems[id];
         } catch (e) {
           problems[id] = trouble(e);
@@ -54926,7 +54958,7 @@ async function openRooms(o) {
         const node = await nodeOf(r);
         if (!(await listInvites(node, r.client)).some((i) => i.policy.inviteId === id))
           continue;
-        await read3(r);
+        await read4(r);
         const cid = ticketOf(r, id);
         const guests = (r.client.invited[id] ?? []).filter((d) => d !== me3 && r.client.state.members.includes(d));
         const waiting = guests.filter((d) => !(r.upgraded ?? []).includes(d));
@@ -54956,7 +54988,7 @@ async function openRooms(o) {
       const r = entry(room);
       if (r.via !== "account")
         throw new CourierError("not-allowed", "Only the people who manage this room can remove someone.");
-      await read3(r);
+      await read4(r);
       const devices = r.client.state.members.filter((d) => d !== me3 && personOf(r, d).id === member);
       if (!devices.length)
         throw new CourierError("no-member", "That member is not in the room.");
@@ -56197,12 +56229,7 @@ function defaultDeps() {
     stderr: (line) => {
       console.error(line);
     },
-    readStdin: async () => {
-      const chunks = [];
-      for await (const c of process.stdin)
-        chunks.push(c);
-      return Buffer.concat(chunks).toString("utf8");
-    },
+    readStdin: async () => (await readStdin2()).toString("utf8"),
     fetch: globalThis.fetch,
     nodeFactory: defaultNodeFactory,
     now: () => Date.now(),

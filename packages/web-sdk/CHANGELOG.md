@@ -1,5 +1,12 @@
 # @tinycloudlabs/web-sdk
 
+## 3.41.0
+
+### Patch Changes
+
+- Updated dependencies [b311bc1]
+  - @tinycloud/node-sdk@3.41.0
+
 ## 3.40.4
 
 ### Patch Changes

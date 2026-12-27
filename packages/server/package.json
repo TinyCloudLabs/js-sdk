@@ -28,7 +28,7 @@
     "test": "bun test src/"
   },
   "dependencies": {
-    "@tinycloud/node-sdk": "3.40.4",
+    "@tinycloud/node-sdk": "3.41.0",
     "@tinycloud/sdk-core": "3.40.4",
     "viem": "^2.21.53"
   },

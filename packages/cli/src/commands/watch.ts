@@ -294,7 +294,7 @@ an installed feed watch service for the same agent should be uninstalled to avoi
           if (!cachedNode) {
             cachedNode = (async () => {
               const ctx = await ProfileManager.resolveContext(globals);
-              return ensureAuthenticated(ctx);
+              return ensureAuthenticated(ctx, { preferNewestDelegations: options.agent !== undefined });
             })();
           }
           return cachedNode;

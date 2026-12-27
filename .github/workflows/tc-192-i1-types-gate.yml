@@ -105,11 +105,12 @@ jobs:
           command -v python3 && command -v nsenter
 
       # The operations tests spawn the CLI from source (auth-import lock
-      # contention), which imports @tinycloud/replica.
+      # contention), which imports @tinycloud/replica and @tinycloud/courier/stdin.
       - name: Build, test, and verify the operations catalog
         run: |
           bun run --cwd packages/operations build
           bun run --cwd packages/replica build
+          bun run --cwd packages/courier build
           bash "$GITHUB_WORKSPACE/.github/scripts/run-private-tests.sh" bun run --cwd packages/operations test
           bun run --cwd packages/operations check:generated
 
