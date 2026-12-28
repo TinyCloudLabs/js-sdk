@@ -2,6 +2,6 @@
 "@tinycloud/courier": patch
 ---
 
-Courier room commands can safely resume on the same profile after a command stops unexpectedly.
+Improve recovery when a Courier room command is interrupted on the same machine and profile.
 
 Details: TC-4932

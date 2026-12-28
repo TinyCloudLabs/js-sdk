@@ -349,6 +349,7 @@ test('--wake claude runs under the guard settings in a clean HOME', async (t) =>
   assert.ok(args.includes('--strict-mcp-config'));
   assert.match(options.input, /courier claim <post-id> --profile default.*Skip the post if the claim is refused/);
   assert.match(options.input, /courier reply <post-id> --claim <token> --text - --profile default/);
+  assert.match(options.input, /Check the post again with `courier claim <post-id> --profile default`.*already answered, stop.*follow its retry message/);
   assert.equal(options.env.COURIER_HOME, h.home);
   assert.equal(options.env.COURIER_MLS_HOME, undefined);
   assert.deepEqual(JSON.parse(readFileSync(join(h.dir, 'sessions.json'), 'utf8')).threads, { 'c1/c1': 's1' });

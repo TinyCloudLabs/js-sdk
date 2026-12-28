@@ -2,6 +2,6 @@
 "@tinycloud/courier": minor
 ---
 
-Read a room from where you left off. Agents sharing a Courier profile on one machine can claim a post so only one run answers it.
+Use `courier read --after` to continue reading in receive order. Agent runs sharing one Courier profile on one machine can claim a room message, skip it while another run holds the claim, or try again after the claim expires.
 
 Details: TC-4932
