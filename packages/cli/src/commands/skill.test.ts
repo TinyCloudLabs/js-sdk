@@ -27,9 +27,16 @@ function fixture() {
     NO_COLOR: "1",
     TC_APPS_STATE: path(".local/state/tc-apps"),
     SLOW_SAVE: "0",
+    TEST_NEW_CLIENT_BEFORE_ANSWER: "",
+  };
+  const ptyRun = (argv: string[], answer: string) => {
+    const result = spawnSync("python3", [pty, answer, ...argv], { env, cwd: HOME, encoding: "utf8", timeout: 10_000 });
+    const { status, output } = JSON.parse(result.stdout) as { status: number; output: string };
+    return { status, output: output.replaceAll("\r\n", "\n"), stdout: "", stderr: "" };
   };
   return {
     path, env,
+    terminal: (...args: string[]) => ptyRun([process.execPath, "--no-env-file", entry, ...args], ""),
     put(file: string, text: string | Buffer) {
       mkdirSync(dirname(path(file)), { recursive: true });
       writeFileSync(path(file), text);
@@ -43,9 +50,7 @@ function fixture() {
         const { status, stdout, stderr } = spawnSync(cli[0]!, cli.slice(1), { ...opts, input: "yes\n" });
         return { status, stdout, stderr, output: stderr };
       }
-      const result = spawnSync("python3", [pty, ttyAnswer, ...cli], opts);
-      const { status, output } = JSON.parse(result.stdout) as { status: number; output: string };
-      return { status, output: output.replaceAll("\r\n", "\n"), stdout: "", stderr: "" };
+      return ptyRun(cli, ttyAnswer);
     },
   };
 }
@@ -98,11 +103,18 @@ test("decline before sign-in records no and save changes that decision", () => {
   const state = ".local/state/tc-apps/session-check";
   const declined = f.run("skill", "decline");
   expect(declined.status).toBe(0);
+  expect(f.terminal("skill", "decline").output).toBe(
+    "No setup saved. Answer remembered.\nTo save later: tinycloud skill save\n",
+  );
   expect(f.read(state)).toBe("no\n");
   expect(existsSync(f.path(claudeSkill))).toBe(false);
   expect(existsSync(f.path(".claude/CLAUDE.md"))).toBe(false);
   expect(existsSync(f.path("tc", ".tinycloud", "profiles"))).toBe(false);
-  expect(f.run("skill", "save").status).toBe(0);
+  expect(JSON.parse(f.run("skill", "save", "--check").stdout).clearsDecline).toBe(true);
+  expect(f.read(state)).toBe("no\n");
+  const saved = f.terminal("skill", "save");
+  expect(saved.status).toBe(0);
+  expect(saved.output).toContain("Your earlier No was cleared.");
   expect(existsSync(f.path(state))).toBe(false);
   expect(existsSync(f.path(claudeSkill))).toBe(true);
 });
@@ -157,13 +169,19 @@ test("keeps the existing legacy line instead of adding a second or claiming it o
   const original = `Read my old TinyCloud context. ${marker}\r\nKeep this too.`;
   f.put(".claude/CLAUDE.md", original);
   for (let run = 0; run < 2; run += 1) {
-    const saved = f.run("skill", "save");
+    const saved = f.terminal("skill", "save");
     expect(saved.status).toBe(0);
-    expect(saved.stderr).toBe("Claude Code: left the existing TinyCloud reminder in place.\n");
+    expect(saved.output).toContain(run === 0 ? "Skill: saved." : "Skill: already present.");
+    expect(saved.output).toContain("Instructions: existing reminder kept.");
     expect(existsSync(f.path(claudeSkill))).toBe(true);
     expect(f.read(".claude/CLAUDE.md")).toBe(original);
   }
-  expect(f.run("skill", "remove").status).toBe(0);
+  const removed = f.terminal("skill", "remove");
+  expect(removed.status).toBe(0);
+  expect(removed.output).toContain("Skill: removed.");
+  expect(removed.output).toContain("Claude Code: kept your existing TinyCloud reminder.");
+  expect(removed.output).toContain("OpenKey access unchanged.");
+  expect(removed.output).not.toContain("Removed the TinyCloud skill setup.");
   expect(existsSync(f.path(claudeSkill))).toBe(false);
   expect(f.read(".claude/CLAUDE.md")).toBe(original);
 });
@@ -198,17 +216,15 @@ test("explicit running client joins detected clients and skill-only clients repo
   const result = f.run("skill", "save", "--agent", "claude-code", "--json");
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout).saved).toEqual([f.path(claudeSkill), f.path(sharedSkill)]);
-  expect(result.stderr).toContain("Cursor: saved the skill only");
+  expect(JSON.parse(result.stdout).clients).toEqual([
+    { label: "Claude Code", skills: [{ path: f.path(claudeSkill), outcome: "saved" }], instructions: { path: f.path(".claude/CLAUDE.md"), outcome: "added" } },
+    { label: "Cursor", skills: [{ path: f.path(sharedSkill), outcome: "saved" }], instructions: { outcome: "not-supported" } },
+  ]);
   expect(f.read(".claude/CLAUDE.md")).toContain(marker);
 });
 
-const next = "Next: resume the owner's original task first. When it won't get in the way, ask whether to save TinyCloud setup for future agent sessions. Run `tinycloud skill save` only if they say yes, or `tinycloud skill decline` if they say no.";
-const prompt = [
-  "Save TinyCloud setup for future", "agent sessions?", "",
-  "This saves the TinyCloud skill on", "this machine and adds a reminder to",
-  "your agent’s instructions where", "supported. OpenKey access stays", "the same.", "",
-  " y      Yes, save setup", " n      No, remember my answer", " Enter  Not now", "", "Choice:",
-].join("\n");
+const next = "Next: resume the owner's original task first. When it won't get in the way, run `tinycloud skill save --check` and ask whether to save the listed setup, naming each client and its changes. On yes, run `tinycloud skill save --expect <plan-id>` with the returned planId; on no, run `tinycloud skill decline`.";
+const choices = " y      Yes, save setup\n n      No, remember my answer\n Enter  Not now\n\nChoice:";
 const interactive = ["--skill-offer", "interactive"];
 
 test("onboard with redirected streams has one nonblocking Next on stderr and valid JSON on stdout", () => {
@@ -240,9 +256,16 @@ test("explicit human offer in a narrow PTY saves only on yes and names the undo 
   mkdirSync(f.path(".cursor"));
   const run = f.onboard(interactive, "yes\n");
   expect(run.status).toBe(0);
-  expect(run.output).toContain(prompt);
-  expect(run.output).toContain("`tinycloud skill remove`");
-  expect(run.output).toContain("Cursor: saved the skill only");
+  const before = run.output.split("Save TinyCloud setup for future")[1]!.split("Choice:")[0]!;
+  expect(before).toContain("Claude Code:\n  Save the skill.\n  Add a default reminder.");
+  expect(before).toContain("Cursor:\n  Save the skill only.\n  No known global instructions file.");
+  expect(before.replaceAll("\n", " ")).toContain("default for supported tasks, except where you've chosen another tool.");
+  expect(before).toContain("OpenKey access unchanged.");
+  expect(before).toContain(choices.split("Choice:")[0]!);
+  expect(before.split("\n").every(line => line.length <= 40)).toBe(true);
+  expect(run.output).toContain("\nUndo: tinycloud skill remove\n");
+  expect(run.output).toContain("Claude Code:\n  Skill: saved.\n  Instructions: default reminder added.");
+  expect(run.output).toContain("Cursor:\n  Skill: saved.\n  Instructions: no known global file.");
   expect(f.read(".claude/CLAUDE.md")).toContain(marker);
   expect(existsSync(f.path(claudeSkill))).toBe(true);
   expect(f.onboard().stderr).toBe("");
@@ -253,15 +276,15 @@ test("n/no remembers no; Enter, unrecognized input, cancel and EOF never do", ()
     const f = fixture();
     const run = f.onboard(interactive, answer);
     expect(run.status).toBe(0);
-    expect(run.output).toContain(prompt);
+    expect(run.output).toContain(choices);
     expect(run.output.split("Choice:")).toHaveLength(2);
     expect(existsSync(f.path(sharedSkill))).toBe(false);
     if (answer === "n\n" || answer === "no\n") {
-      expect(run.output).toContain("No setup saved. TinyCloud won't ask again.");
+      expect(run.output).toContain("No setup saved. Answer remembered.\nTo save later: tinycloud skill save\n");
       expect(f.onboard().stderr).toBe("");
     } else {
-      if (answer === "\n") expect(run.output).toContain("Not now. Nothing changed.");
-      if (answer === "\x04") expect(run.output).not.toContain("Nothing changed.");
+      if (answer === "\n" || answer === "later\n") expect(run.output).toContain("Not now. No setup or answer saved.");
+      if (answer === "\x04") expect(run.output).not.toContain("No setup or answer saved.");
       expect(f.onboard().stderr).toBe(next + "\n");
     }
   }
@@ -272,6 +295,11 @@ test("skip is only for this invocation; quiet, remembered No and unsuccessful on
   const skipped = f.onboard(["--skill-offer", "skip"]);
   expect(skipped.status).toBe(0);
   expect(skipped.stderr).toBe("");
+  const skippedPty = f.onboard(["--skill-offer", "skip"], "");
+  expect(skippedPty.status).toBe(0);
+  expect(skippedPty.output).not.toContain("Choice:");
+  expect(skippedPty.output).not.toContain("skill save --check");
+  expect(existsSync(f.path(".local/state/tc-apps/session-check"))).toBe(false);
   expect(f.onboard(["--quiet"]).stderr).toBe("");
   expect(f.onboard().stderr).toBe(next + "\n");
   const invalid = f.onboard(["--expiry", "nonsense"]);
@@ -293,5 +321,77 @@ test.skipIf(process.getuid?.() === 0 || process.platform === "win32")("a failed 
   expect(run.output).toContain(".codex/AGENTS.md");
   expect(f.read(".claude/CLAUDE.md")).toBe("Keep this");
   expect(existsSync(f.path(claudeSkill))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+});
+
+test("check is read-only and an unchanged agent-approved plan applies without prompting again", () => {
+  const f = fixture();
+  f.put(".claude/CLAUDE.md", `Old reminder ${marker}\n`);
+  mkdirSync(f.path(".cursor"));
+  const preview = f.run("skill", "save", "--check");
+  expect(preview.stderr).toBe("");
+  expect(preview.status).toBe(0);
+  const plan = JSON.parse(preview.stdout);
+  expect(plan.planId).toMatch(/^[a-f0-9]{64}$/);
+  expect(plan.openKeyAccess).toBe("unchanged");
+  f.env.TC_HIDE_BANNER = "0";
+  const terminalPreview = f.terminal("skill", "save", "--check");
+  expect(terminalPreview.status).toBe(0);
+  expect(JSON.parse(terminalPreview.output)).toEqual(plan);
+  expect(plan.clients).toEqual([
+    { label: "Claude Code", skills: [{ path: f.path(claudeSkill), action: "save" }], instructions: { path: f.path(".claude/CLAUDE.md"), action: "keep-existing" } },
+    { label: "Cursor", skills: [{ path: f.path(sharedSkill), action: "save" }], instructions: { action: "not-supported" } },
+  ]);
+  expect(existsSync(f.path("tc"))).toBe(false);
+  expect(existsSync(f.path(claudeSkill))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+  const saved = f.run("skill", "save", "--expect", plan.planId);
+  expect(saved.status).toBe(0);
+  expect(JSON.parse(saved.stdout).saved).toEqual([f.path(claudeSkill), f.path(sharedSkill)]);
+  expect(f.read(".claude/CLAUDE.md")).toBe(`Old reminder ${marker}\n`);
+});
+
+test("expect refuses if a new client or a wider instruction action appears after approval", () => {
+  for (const change of ["new-client", "wider-instruction"]) {
+    const f = fixture();
+    f.put(".claude/CLAUDE.md", `Old reminder ${marker}\n`);
+    const preview = f.run("skill", "save", "--check");
+    expect(preview.status).toBe(0);
+    const { planId } = JSON.parse(preview.stdout);
+    if (change === "new-client") mkdirSync(f.path(".codex"));
+    else f.put(".claude/CLAUDE.md", "Owner removed the old reminder.");
+    const saved = f.run("skill", "save", "--expect", planId);
+    expect(saved.status).toBe(1);
+    expect(saved.stderr).toContain("The setup plan changed. Nothing was saved.");
+    expect(existsSync(f.path(claudeSkill))).toBe(false);
+    expect(existsSync(f.path(".codex/AGENTS.md"))).toBe(false);
+    expect(f.read(".claude/CLAUDE.md")).toBe(change === "new-client" ? `Old reminder ${marker}\n` : "Owner removed the old reminder.");
+  }
+});
+
+test("a client discovered while the terminal prompt is open is not touched by Yes", () => {
+  const f = fixture();
+  mkdirSync(f.path(".claude"));
+  f.env.TEST_NEW_CLIENT_BEFORE_ANSWER = f.path(".codex");
+  const run = f.onboard(interactive, "yes\n");
+  expect(run.status).toBe(0);
+  const [disclosed, after] = run.output.split("Choice:");
+  expect(disclosed).toContain("Claude Code:");
+  expect(disclosed).not.toContain("Codex:");
+  expect(after).toContain("The setup plan changed. Nothing was saved.");
+  expect(existsSync(f.path(".codex"))).toBe(true);
+  expect(existsSync(f.path(".codex/AGENTS.md"))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+  expect(existsSync(f.path(claudeSkill))).toBe(false);
+});
+
+test("a failed No never claims the answer was remembered", () => {
+  const f = fixture();
+  f.put(".local/state/tc-apps/session-check", "Other owner's file");
+  const run = f.onboard(interactive, "no\n");
+  expect(run.status).toBe(0);
+  expect(run.output).toContain("No setup saved. Couldn't remember your answer");
+  expect(run.output).not.toContain("Answer remembered.");
+  expect(f.read(".local/state/tc-apps/session-check")).toBe("Other owner's file");
   expect(existsSync(f.path(sharedSkill))).toBe(false);
 });

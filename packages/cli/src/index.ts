@@ -78,7 +78,7 @@ program
 
 program.hook("preAction", async (hookedCommand, actionCommand) => {
   const opts = hookedCommand.optsWithGlobals();
-  setJsonOutputRequested(opts.json === true);
+  setJsonOutputRequested(opts.json === true || isSkillPlan);
   applyNoRetryFlag(opts);
   const parentName = hookedCommand.parent?.name();
   const isShareCommand = parentName === "share" || hookedCommand.name() === "share";
@@ -203,6 +203,8 @@ ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk
 });
 
 const { tokens: [commandToken, subcommandToken], rootShortCircuit } = parseLeadingTokens(argv, 2);
+// The setup preview is JSON-only and does not start a background write or update check.
+const isSkillPlan = commandToken === "skill" && subcommandToken === "save" && argv.includes("--check");
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -213,6 +215,7 @@ setDiagnosticCommandContext({
 // After a command succeeds in a terminal, name a newer release that an earlier background check found. A missing or
 // day-old result starts a detached check, so the command itself never uses the network or waits (TC-2769).
 async function showUpdateNotice(): Promise<void> {
+  if (isSkillPlan) return;
   const autoUpdateEnabled = isAutoUpdateEnabled(process.env);
   const shouldRenderNotice =
     autoUpdateEnabled &&
@@ -295,7 +298,7 @@ const isUnifiedWatchDaemon = commandToken === "watch"
   && !argv.includes("--install-service")
   && !argv.includes("--uninstall-service")
   && !argv.includes("--service-status");
-if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
+if (!isSkillPlan && selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
   writeLease(base.root, { version, courier: argv[0] === "courier" });
 }
 

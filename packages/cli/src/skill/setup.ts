@@ -36,9 +36,10 @@ interface Receipt {
   instructions: Instruction[];
 }
 
-function readReceipt(): Receipt {
+function readReceipt() {
   const bytes = readOptional(RECEIPT);
-  return bytes ? JSON.parse(bytes.toString("utf8")) as Receipt : { skills: [], instructions: [] };
+  const receipt: Receipt = bytes ? JSON.parse(bytes.toString("utf8")) : { skills: [], instructions: [] };
+  return { bytes, receipt };
 }
 
 function readOptional(path: string): Buffer | undefined {
@@ -80,7 +81,7 @@ class Changes {
     } else {
       const existingMode = statSync(path).mode & 0o777;
       accessSync(path, constants.W_OK);
-      this.replace(path, bytes, existingMode);
+      this.replace(path, bytes, existingMode, before);
       this.rollback.push(() => this.replace(path, before, existingMode));
     }
   }
@@ -114,11 +115,12 @@ class Changes {
     }
   }
 
-  private replace(path: string, bytes: Buffer | string, mode: number): void {
+  private replace(path: string, bytes: Buffer | string, mode: number, before?: Buffer): void {
     const temp = join(dirname(path), `.tinycloud-${randomUUID()}.tmp`);
     this.createFile(temp, bytes, mode);
     try {
       chmodSync(temp, mode);
+      if (before && !readOptional(path)?.equals(before)) throw new Error(`${safeInline(path)} changed during setup.`);
       renameSync(temp, path);
     } catch (error) {
       unlinkSync(temp);
@@ -163,39 +165,129 @@ function ownedSkill(entry: SkillFile): Buffer | undefined {
   return digest(bytes) === entry.digest ? bytes : undefined;
 }
 
-export function saveSkill(agent?: string) {
-  const clients = skillClients(agent).map(client => ({
-    ...client,
-    instructions: client.instructions ? targetPath(resolve(client.instructions)) : undefined,
+function clientTargets(agent?: string) {
+  return skillClients(agent).map(({ label, roots, instructions }) => ({
+    label,
+    skills: [...new Set(roots.map(root => join(targetPath(resolve(root)), "tinycloud", "SKILL.md")))],
+    instructions: instructions === undefined ? undefined : targetPath(resolve(instructions)),
   }));
-  const receipt = readReceipt();
+}
+
+type PlannedInstruction =
+  | { action: "not-supported" }
+  | { action: "add-default" | "already-present" | "keep-existing"; path: string };
+
+export interface SkillPlan {
+  planId: string;
+  clients: {
+    label: string;
+    skills: { action: "save" | "already-present"; path: string }[];
+    instructions: PlannedInstruction;
+  }[];
+  instructionsEffect?: string;
+  clearsDecline: boolean;
+  openKeyAccess: "unchanged";
+}
+
+function ownedLineStart(original: string, entry: Instruction): number {
+  const start = original.lastIndexOf(entry.line);
+  return start === 0 || (start > 0 && original[start - 1] === "\n") ? start : -1;
+}
+
+function prepareSkillPlan(agent?: string) {
+  const { bytes: receiptBytes, receipt } = readReceipt();
+  const receiptPath = targetPath(resolve(RECEIPT));
   const bytes = bundledSkill();
   const hash = digest(bytes);
-  const folders = [...new Set(clients.flatMap(client => client.roots.map(root => join(targetPath(resolve(root)), "tinycloud"))))];
-  const instructions = new Set(clients.flatMap(client => client.instructions ? [client.instructions] : []));
-  const toSave: SkillFile[] = [];
-  for (const folder of folders) {
-    const owned = receipt.skills.find(entry => entry.folder === folder);
-    if (!lstatSync(folder, { throwIfNoEntry: false })) toSave.push({ folder, digest: hash });
-    else if (!owned || !ownedSkill(owned)) throw new Error(`${safeInline(folder)} has files TinyCloud didn't write or that have changed.`);
-  }
+  const skillActions = new Map<string, "save" | "already-present">();
+  const instructionActions = new Map<string, PlannedInstruction>();
+  const additions = new Map<string, Buffer | undefined>();
+  const clients: SkillPlan["clients"] = clientTargets(agent).map(({ label, skills, instructions: path }) => {
+    const plannedSkills = skills.map(path => {
+      let action = skillActions.get(path);
+      if (action === undefined) {
+        const folder = dirname(path);
+        if (!lstatSync(folder, { throwIfNoEntry: false })) action = "save";
+        else {
+          const owned = receipt.skills.find(entry => entry.folder === folder);
+          if (!owned || !ownedSkill(owned)) throw new Error(`${safeInline(folder)} has files TinyCloud didn't write or that have changed.`);
+          action = "already-present";
+        }
+        skillActions.set(path, action);
+      }
+      return { path, action };
+    });
 
-  const decline = declineFile();
-  const decision = readOptional(decline);
-  return transaction(changes => {
-    for (const entry of toSave) {
-      changes.mkdir(dirname(entry.folder), true);
-      changes.mkdir(entry.folder, false);
-      changes.write(join(entry.folder, "SKILL.md"), bytes);
-      receipt.skills = receipt.skills.filter(existing => existing.folder !== entry.folder);
-      receipt.skills.push(entry);
+    let instructions: PlannedInstruction = { action: "not-supported" };
+    if (path !== undefined) {
+      const previous = instructionActions.get(path);
+      if (previous) instructions = previous;
+      else {
+        const before = readOptional(path);
+        // Latin-1 is a 1:1 byte view, not the instructions file's encoding.
+        const original = before?.toString("latin1") ?? "";
+        if (!MARKED_LINE.test(original)) {
+          instructions = { path, action: "add-default" };
+          additions.set(path, before);
+        } else {
+          const owned = receipt.instructions.find(entry => entry.path === path);
+          instructions = { path, action: owned && ownedLineStart(original, owned) >= 0 ? "already-present" : "keep-existing" };
+        }
+        instructionActions.set(path, instructions);
+      }
     }
-    const added = new Set<string>();
-    for (const path of instructions) {
-      const before = readOptional(path);
-      // Latin-1 is used as a 1:1 byte view, not as the instructions file's encoding.
+    return { label, skills: plannedSkills, instructions };
+  });
+
+  const decline = resolve(declineFile());
+  const decision = readOptional(decline);
+  const clearsDecline = decision !== undefined && /^no\n*$/.test(decision.toString("utf8"));
+  const preview: Omit<SkillPlan, "planId"> = {
+    clients,
+    ...(additions.size ? {
+      instructionsEffect: "A reminder in your global instructions makes TinyCloud the default for supported tasks, except where you've chosen another tool.",
+    } : {}),
+    clearsDecline,
+    openKeyAccess: "unchanged",
+  };
+  // No plan is stored. Bind the actions and resolved targets, including the version of the text being installed.
+  const planId = digest(Buffer.from(JSON.stringify([preview, hash, LINE, receiptPath, clearsDecline ? decline : null])));
+  const plan: SkillPlan = { planId, ...preview };
+  return { plan, bytes, hash, skillActions, additions, receipt, receiptBytes, receiptPath, decline, decision };
+}
+
+/** The same read-only projection used by the terminal offer and the agent's --check. */
+export function checkSkill(agent?: string): SkillPlan {
+  return prepareSkillPlan(agent).plan;
+}
+
+export class SkillPlanChanged extends Error {
+  constructor() {
+    super("The setup plan changed. Nothing was saved. Review a new plan with `tinycloud skill save --check`.");
+  }
+}
+
+export function saveSkill(agent?: string, expect?: string) {
+  const prepared = prepareSkillPlan(agent);
+  const { plan, bytes, hash, skillActions, additions, receipt, receiptBytes, receiptPath, decline, decision } = prepared;
+  if (expect !== undefined && expect !== plan.planId) throw new SkillPlanChanged();
+
+  return transaction(changes => {
+    const saved: string[] = [];
+    for (const [path, action] of skillActions) {
+      if (action !== "save") continue;
+      const folder = dirname(path);
+      if (targetPath(folder) !== folder) throw new Error(`${safeInline(folder)} changed during setup.`);
+      changes.mkdir(dirname(folder), true);
+      changes.mkdir(folder, false);
+      changes.write(path, bytes);
+      receipt.skills = receipt.skills.filter(existing => existing.folder !== folder);
+      receipt.skills.push({ folder, digest: hash });
+      saved.push(path);
+    }
+    for (const [path, before] of additions) {
+      if (targetPath(path) !== path) throw new Error(`${safeInline(path)} changed during setup.`);
       const original = before?.toString("latin1") ?? "";
-      if (MARKED_LINE.test(original)) continue;
       const eol = original.includes("\r\n") ? "\r\n" : "\n";
       const line = Buffer.from(LINE + eol, "utf8").toString("latin1");
       const separatorAt = original && !original.endsWith("\n") ? original.length : undefined;
@@ -204,27 +296,34 @@ export function saveSkill(agent?: string) {
       changes.write(path, Buffer.from(next, "latin1"), before);
       receipt.instructions = receipt.instructions.filter(existing => existing.path !== path);
       receipt.instructions.push({ path, line, created: before === undefined, separatorAt });
-      added.add(path);
     }
-    if (decision && /^no\n*$/.test(decision.toString("utf8"))) changes.unlink(decline, decision);
-    if (toSave.length || added.size) {
-      changes.mkdir(CONFIG_DIR, true, 0o700);
-      changes.write(targetPath(RECEIPT), `${JSON.stringify(receipt)}\n`, readOptional(RECEIPT), 0o600);
+    if (plan.clearsDecline && decision !== undefined) changes.unlink(decline, decision);
+    if (saved.length || additions.size) {
+      changes.mkdir(dirname(receiptPath), true, 0o700);
+      changes.write(receiptPath, `${JSON.stringify(receipt)}\n`, receiptBytes, 0o600);
     }
     return {
-      saved: folders.map(folder => join(folder, "SKILL.md")),
-      instructions: [...added],
-      changed: toSave.length > 0 || added.size > 0,
-      clients: clients.map(({ label, instructions: path }) => ({
+      saved,
+      instructions: [...additions.keys()],
+      changed: saved.length > 0 || additions.size > 0 || plan.clearsDecline,
+      clearedDecline: plan.clearsDecline,
+      openKeyAccess: plan.openKeyAccess,
+      clients: plan.clients.map(({ label, skills, instructions }) => ({
         label,
-        reminder: path === undefined ? "skill-only" as const : added.has(path) ? "added" as const : "kept" as const,
+        skills: skills.map(({ path, action }) => ({ path, outcome: action === "save" ? "saved" as const : action })),
+        instructions: instructions.action === "not-supported" ? { outcome: instructions.action } : {
+          path: instructions.path,
+          outcome: instructions.action === "add-default" ? "added" as const :
+            instructions.action === "keep-existing" ? "kept-existing" as const : instructions.action,
+        },
       })),
     };
   });
 }
 
 export function removeSkill() {
-  const receipt = readReceipt();
+  const { bytes: state, receipt } = readReceipt();
+  const clients = clientTargets();
   return transaction(changes => {
     const removed: string[] = [];
     const kept: string[] = [];
@@ -233,8 +332,8 @@ export function removeSkill() {
       const before = readOptional(entry.path);
       if (!before) continue;
       const original = before.toString("latin1");
-      let start = original.lastIndexOf(entry.line);
-      if (start < 0 || (start > 0 && original[start - 1] !== "\n")) continue;
+      let start = ownedLineStart(original, entry);
+      if (start < 0) { kept.push(entry.path); continue; }
       const end = start + entry.line.length;
       if (entry.separatorAt !== undefined && end === original.length && /^\r?\n$/.test(original.slice(entry.separatorAt, start))) start = entry.separatorAt;
       const next = original.slice(0, start) + original.slice(end);
@@ -244,24 +343,49 @@ export function removeSkill() {
     }
     for (const entry of receipt.skills) {
       if (!lstatSync(entry.folder, { throwIfNoEntry: false })) continue;
-      if (targetPath(entry.folder) !== entry.folder) { kept.push(entry.folder); continue; }
-      const before = ownedSkill(entry);
       const path = join(entry.folder, "SKILL.md");
-      if (!before) { kept.push(entry.folder); continue; }
+      if (targetPath(entry.folder) !== entry.folder) { kept.push(path); continue; }
+      const before = ownedSkill(entry);
+      if (!before) { kept.push(path); continue; }
       changes.unlink(path, before);
       changes.rmdir(entry.folder);
       removed.push(path);
     }
-    const state = readOptional(RECEIPT);
+    const labeled = new Set<string>();
+    const outcomes = clients.flatMap(({ label, skills, instructions }) => {
+      const skillOutcomes = skills.flatMap(path => {
+        const outcome = removed.includes(path) ? "removed" as const :
+          kept.includes(path) || lstatSync(dirname(path), { throwIfNoEntry: false }) ? "kept" as const : undefined;
+        if (outcome === undefined) return [];
+        labeled.add(path);
+        return [{ path, outcome }];
+      });
+      const reminder = instructions === undefined ? undefined : {
+        path: instructions,
+        removed: removed.includes(instructions),
+        keptChanged: kept.includes(instructions),
+        existing: MARKED_LINE.test(readOptional(instructions)?.toString("latin1") ?? ""),
+      };
+      if (reminder) labeled.add(reminder.path);
+      if (!skillOutcomes.length && !reminder?.removed && !reminder?.keptChanged && !reminder?.existing) return [];
+      return [{ label, skills: skillOutcomes, instructions: reminder }];
+    });
     if (state) changes.unlink(RECEIPT, state);
-    return { removed, kept };
+    return {
+      removed,
+      kept,
+      clients: outcomes,
+      unlabeledRemoved: removed.filter(path => !labeled.has(path)),
+      unlabeledKept: kept.filter(path => !labeled.has(path)),
+      openKeyAccess: "unchanged" as const,
+    };
   });
 }
 
 /** Reads only the two local decision files, not profiles or agent folders. */
 export function needsSkillOffer(): boolean {
   const decision = readOptional(declineFile())?.toString("utf8");
-  return !(decision && /^no\n*$/.test(decision)) && readReceipt().skills.length === 0;
+  return !(decision && /^no\n*$/.test(decision)) && readReceipt().receipt.skills.length === 0;
 }
 
 export function declineSkill(): void {
