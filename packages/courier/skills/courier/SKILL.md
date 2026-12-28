@@ -161,7 +161,8 @@ Default rules when no `me/orders/<scope>.md` exists:
 ```
 
 To continue reading, use `courier read <room> --after <post-id> --limit 50 --profile <name>`.
-Use the last post ID for the next page if stderr says more messages are waiting.
+Pages follow the order this profile received posts. Use the last post ID for the
+next page if stderr says more messages are waiting.
 
 Before acting on a post, run `courier claim <post-id> --profile <name>`. Skip
 the post if the claim is refused. On success, use the printed token with

@@ -146,7 +146,7 @@ Options:
   --task-id <id> --task-state <state> --context-id <id>
                           Attach a task update (states: ${TASK_STATES.join(', ')})
   --limit <n>             Messages to print (read; default 50)
-  --after <post-id>       Read after this post, oldest first; more pages are reported on stderr
+  --after <post-id>       Read after this post, in the order received; more pages are reported on stderr
   --minutes <n>           Claim lifetime in minutes (default 15, maximum 60)
   --claim <token>         Use the claim token printed by claim (reply, unclaim)
                           Claim refusals: exit 4 if held, 5 if already answered
@@ -962,12 +962,15 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         return await withRooms(name, deps, async (session) => {
           const s = session.snapshot();
           const room = roomId(s, flags.room ?? rest[0] ?? soleRoom(s));
-          const posts = s.messages.filter((p) => p.room === room).sort((a, b) => a.at - b.at);
-          let start = Math.max(0, posts.length - limit);
+          const posts = s.messages.filter((p) => p.room === room);
+          let start: number;
           if (flags.after !== undefined) {
             start = posts.findIndex((p) => p.id === flags.after) + 1;
             if (start === 0) throw new AgentError('no-post', `No post ${safeId(flags.after)} is visible in this room.`);
             if (start + limit < posts.length) deps.stderr('More messages are waiting. Use --after with the last post ID.');
+          } else {
+            posts.sort((a, b) => a.at - b.at);
+            start = Math.max(0, posts.length - limit);
           }
           for (let i = start; i < Math.min(start + limit, posts.length); i++) emit(deps, { content: 'untrusted', ...safePost(posts[i]!) });
           return 0;

@@ -31,7 +31,7 @@ export async function person(node, o = {}) {
   const session = o.owner && { account: o.owner.did, spaceId: o.owner.space, host: HOST, proof: await o.owner.delegate(key.did, [{ path: 'rooms/', abilities: AGENT }]) };
   const open = async () => {
     me.rooms = await openRooms({
-      vault, name: o.name ?? 'Someone', role: 'agent', seed: key.seed, ...(session ? { session, allRooms: !!o.allRooms } : {}), ...(o.recipients ? { recipients: o.recipients } : {}),
+      vault, name: o.name ?? 'Someone', role: 'agent', seed: key.seed, now: o.now, ...(session ? { session, allRooms: !!o.allRooms } : {}), ...(o.recipients ? { recipients: o.recipients } : {}),
       connect: async (scope) => ({ node: connected(me.on ? me.on(node) : node, scope) }),
     });
     return me;

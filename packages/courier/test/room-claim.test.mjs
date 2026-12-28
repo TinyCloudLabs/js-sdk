@@ -24,7 +24,7 @@ function rendezvous() {
   return () => { if (++ready === 2) open(); return gate; };
 }
 
-async function fixture(t) {
+async function fixture(t, authorNow) {
   const home = mkdtempSync(join(tmpdir(), 'room-claim-'));
   const node = memoryNode(), children = new Set();
   let owner;
@@ -34,7 +34,7 @@ async function fixture(t) {
     await owner?.rooms.close();
     rmSync(home, { recursive: true, force: true });
   });
-  owner = await person(node, { owner: wallet(), name: 'Observer' });
+  owner = await person(node, { owner: wallet(), name: 'Observer', now: authorNow });
   const room = await owner.rooms.createRoom('Team');
   const invite = await owner.rooms.invite(room);
   const err = [];
@@ -288,26 +288,41 @@ test('unclaim and damaged lease files recover; plain replies honor live claims a
   assert.deepEqual(await x.answers(id), ['Manual', 'Deliberate follow-up']);
 });
 
-test('read --after pages in chronological order without repeating or losing posts', async (t) => {
-  const x = await fixture(t), a = await x.worker();
-  const ids = [];
-  for (let i = 0; i < 6; i++) ids.push(await x.ask(`post ${i}`));
+test('read --after pages in arrival order, including late arrivals on both sides of a page break', async (t) => {
+  const base = Date.now() - minute;
+  let at = base;
+  const x = await fixture(t, () => at), a = x.worker();
+  const send = async (second) => { at = base + second * 1000; return x.ask(`post at ${second}`); };
   const read = async (...args) => {
     const r = await a.run(['read', x.room, ...args]);
     return { ...r, ids: r.out.map(line => JSON.parse(line).id) };
   };
-  assert.deepEqual((await read('--limit', '2')).ids, ids.slice(-2));
-  let after = ids[0], delivered = [];
-  for (const more of [true, true, false]) {
-    const page = await read('--after', after, '--limit', '2');
-    assert.equal(page.code, 0);
-    assert.equal(page.err.some(l => l.includes('More messages')), more);
-    delivered.push(...page.ids);
-    after = page.ids.at(-1);
+  const anchor = await send(32);
+  assert.deepEqual((await read('--limit', '1')).ids, [anchor]);
+  const lateFirst = await send(21), middle = await send(40), queued = await send(50);
+  const first = await read('--after', anchor, '--limit', '2');
+  assert.equal(first.code, 0);
+  assert.deepEqual(first.ids, [lateFirst, middle]);
+  assert.match(first.err.join('\n'), /More messages/);
+
+  const lateSecond = await send(20);
+  const second = await read('--after', middle, '--limit', '2');
+  assert.equal(second.code, 0);
+  assert.deepEqual(second.ids, [queued, lateSecond]);
+  assert.deepEqual(second.err, []);
+  assert.deepEqual((await read('--after', lateSecond)).ids, []);
+  assert.deepEqual((await read('--limit', '2')).ids, [middle, queued], 'plain read still sorts by sender time');
+
+  const path = join(x.dir, 'rooms.json'), vault = JSON.parse(readFileSync(path, 'utf8'));
+  const anchorPost = vault.messages.find(p => p.id === anchor);
+  vault.messages = [anchorPost, ...Array.from({ length: 4_999 }, (_, i) => ({ ...anchorPost, id: `ms_fixture_${i}` }))];
+  writeFileSync(path, JSON.stringify(vault));
+  const retained = await send(51); // The next actual arrival evicts the anchor.
+  for (const missing of [anchor, 'not-in-this-room']) {
+    const page = await read('--after', missing);
+    assert.equal(page.code, 1);
+    assert.match(page.err[0], /^error\[no-post\]/);
+    assert.deepEqual(page.ids, []);
   }
-  assert.deepEqual(delivered, ids.slice(1));
-  assert.deepEqual((await read('--after', after)).ids, []);
-  const unknown = await read('--after', 'not-in-this-room');
-  assert.equal(unknown.code, 1);
-  assert.deepEqual(unknown.ids, []);
+  assert.deepEqual((await read('--after', 'ms_fixture_4998')).ids, [retained]);
 });
