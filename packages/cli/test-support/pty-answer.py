@@ -33,6 +33,8 @@ try:
                 raise
             break
         if answer and not answered and b"Choice:" in output:
+            if target := os.environ.get("TEST_NEW_CLIENT_BEFORE_ANSWER"):
+                os.mkdir(target)
             os.write(master, answer.encode())
             answered = True
 finally:
