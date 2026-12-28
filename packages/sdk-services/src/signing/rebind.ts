@@ -968,6 +968,10 @@ export interface ExpectedWitnessRebindResponse {
   readonly bucketSeconds?: number;
   readonly issuerDid?: string;
   readonly issuerKid?: string;
+  /**
+   * The one issuer key that counts at `nowSeconds`. An issuer may replace its key and keep the kid, so look the key up for each
+   * call instead of keeping it: `credentialsOrgKeyAt` in `@tinycloud/sdk-core`, or pass `verifyCredential`.
+   */
   readonly issuerKey?: WitnessRebindIssuerKeyExpectation;
   readonly verifyCredential?: (sdJwt: string) => VerifiedReboundCredentialSummary;
 }

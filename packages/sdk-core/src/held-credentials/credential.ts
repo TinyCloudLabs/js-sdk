@@ -137,7 +137,7 @@ export function checkHeldCredential(sdJwtText: string, policy: HeldCredentialPol
   if (!acceptedIssuers.some((a) => a.issuerDid === issuerDid && (a.kid === undefined || a.kid === kid))) refuse("issuer-not-accepted", "issuer is not accepted by this policy");
 
   // entry lookup by the exact pair, then the checks that need only `now`
-  const entry: IssuerEntry | undefined = lookupIssuerEntry(issuerSet, issuerDid, kid as string);
+  const entry: IssuerEntry | undefined = lookupIssuerEntry(issuerSet, issuerDid, kid as string, now);
   if (!entry) refuse("unknown-issuer", "no issuer-set entry for this kid");
   if (entry.issuerDid !== issuerDid || entry.kid !== kid) refuse("unknown-issuer", "resolved entry is not the requested (issuerDid, kid)");
   const nowMs = now.getTime();

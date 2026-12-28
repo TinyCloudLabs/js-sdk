@@ -16,6 +16,7 @@ export {
   type VerifyHeldKeyPresentationOptions,
   type VerifyHeldPresentationOptions,
 } from "./verify";
+export { CREDENTIALS_ORG_KEYS } from "../credentials/credentials-org-keys";
 export { ISSUER_SET_FORMAT, IssuerSet, parseIssuerSet, type IssuerEntry, type IssuerSetOptions } from "./issuer-set";
 export {
   ACCOUNT_BINDING_DOMAIN,

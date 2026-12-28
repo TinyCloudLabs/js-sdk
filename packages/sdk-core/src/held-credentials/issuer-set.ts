@@ -24,7 +24,7 @@ export interface IssuerEntry {
 const CONSTRUCT = Symbol("IssuerSet.construct");
 
 /** Module-private read of the private entry map; assigned once by the class's static block. */
-let readEntry: (set: IssuerSet, issuerDid: string, kid: string) => IssuerEntry | undefined;
+let readEntry: (set: IssuerSet, issuerDid: string, kid: string, at: number) => IssuerEntry | undefined;
 
 /** A fresh, frozen entry: the public key is a new copy on every lookup. */
 function copyEntry(entry: IssuerEntry): IssuerEntry {
@@ -39,17 +39,19 @@ function copyEntry(entry: IssuerEntry): IssuerEntry {
  */
 export class IssuerSet {
   readonly version: number;
-  readonly #entries: ReadonlyMap<string, IssuerEntry>;
+  readonly #entries: ReadonlyMap<string, readonly IssuerEntry[]>;
 
   static {
-    readEntry = (set, issuerDid, kid) => {
-      const entry = set.#entries.get(kid);
-      return entry && entry.issuerDid === issuerDid ? copyEntry(entry) : undefined;
+    readEntry = (set, issuerDid, kid, at) => {
+      const entries = set.#entries.get(kid);
+      if (!entries || entries[0]!.issuerDid !== issuerDid || !Number.isFinite(at)) return undefined;
+      // Newest first; before the oldest begins, the oldest is returned and refused as not yet valid.
+      return copyEntry(entries.find((entry) => entry.notBefore <= at) ?? entries[entries.length - 1]!);
     };
   }
 
   /** @internal Use `parseIssuerSet`. */
-  constructor(token: symbol, version: number, entries: ReadonlyMap<string, IssuerEntry>) {
+  constructor(token: symbol, version: number, entries: ReadonlyMap<string, readonly IssuerEntry[]>) {
     if (token !== CONSTRUCT) throw new TypeError("IssuerSet can only be created by parseIssuerSet");
     this.version = version;
     this.#entries = entries;
@@ -65,17 +67,21 @@ export class IssuerSet {
    * The one lookup seam (TC-1132 would plug an allow-listed did:web resolver in here). Returns the
    * FULL entry, never just a key, so vct/profile admission and the validity window come from the
    * same entry. Exact (issuerDid, kid) match only. Every call returns a copy.
+   *
+   * An issuer that replaced its key under one kid has several entries; the one that began last by
+   * `now` is returned. `now` is the verifier's own clock, never a date from the credential. The
+   * caller still checks the entry's own window, as with a single entry.
    */
-  resolveIssuer(issuerDid: string, kid: string): IssuerEntry | undefined {
-    return readEntry(this, issuerDid, kid);
+  resolveIssuer(issuerDid: string, kid: string, now: Date = new Date()): IssuerEntry | undefined {
+    return readEntry(this, issuerDid, kid, now.getTime());
   }
 }
 Object.freeze(IssuerSet.prototype);
 Object.freeze(IssuerSet);
 
 /** What `verifyHeldPresentation` calls. Not exported from the package index. */
-export function lookupIssuerEntry(set: IssuerSet, issuerDid: string, kid: string): IssuerEntry | undefined {
-  return readEntry(set, issuerDid, kid);
+export function lookupIssuerEntry(set: IssuerSet, issuerDid: string, kid: string, now: Date): IssuerEntry | undefined {
+  return readEntry(set, issuerDid, kid, now.getTime());
 }
 
 export interface IssuerSetOptions {
@@ -104,7 +110,8 @@ export function isWellFormedKid(kid: string, issuerDid: string): boolean {
   return kid.startsWith(`${issuerDid}#`) && /^[A-Za-z0-9._-]+$/.test(kid.slice(issuerDid.length + 1));
 }
 
-function parseTime(value: unknown, field: string): number {
+/** A real UTC instant in RFC 3339 form ending in Z. Not exported from the package index. */
+export function parseTime(value: unknown, field: string): number {
   if (typeof value !== "string") return refuse("bad-issuer-set", `${field} must be an RFC 3339 UTC string`);
   const match = RFC3339_Z.exec(value);
   if (!match) return refuse("bad-issuer-set", `${field} must be RFC 3339 UTC ending in Z`);
@@ -133,7 +140,7 @@ export function parseIssuerSet(raw: unknown, options: IssuerSetOptions): IssuerS
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version) || raw.version < 1) refuse("bad-issuer-set", "version must be a positive integer");
   if (!Array.isArray(raw.issuers) || raw.issuers.length === 0) refuse("bad-issuer-set", "issuers must be a non-empty list");
   const rowsForLoad: readonly ProfileRow[] = [...SHIPPED_ROWS, ...(options.rows ?? [])];
-  const entries = new Map<string, IssuerEntry>();
+  const entries = new Map<string, IssuerEntry[]>();
   for (const item of raw.issuers) {
     if (!isObject(item) || Object.keys(item).sort().join() !== ENTRY_KEYS.join()) refuse("bad-issuer-set", "entry has missing or unknown fields");
     const issuerDid = item.issuerDid, kid = item.kid;
@@ -141,7 +148,6 @@ export function parseIssuerSet(raw: unknown, options: IssuerSetOptions): IssuerS
     const method = didMethod(issuerDid as string);
     if (method === null || !options.didMethods.issuer.includes(method)) refuse("did-method-not-allowed", `issuer DID method ${method} is not on the allow-list`);
     if (typeof kid !== "string" || !isWellFormedKid(kid, issuerDid as string)) refuse("bad-issuer-set", "kid must be issuerDid#fragment");
-    if (entries.has(kid as string)) refuse("bad-issuer-set", "duplicate kid");
     if (item.alg !== "EdDSA") refuse("bad-issuer-set", "alg must be EdDSA");
     if (typeof item.publicKey !== "string") refuse("bad-issuer-set", "publicKey must be base64url");
     const publicKey = decodeBase64Url(item.publicKey, "bad-issuer-set");
@@ -149,6 +155,8 @@ export function parseIssuerSet(raw: unknown, options: IssuerSetOptions): IssuerS
     const notBefore = parseTime(item.notBefore, "notBefore");
     const retiredAt = item.retiredAt === null ? null : parseTime(item.retiredAt, "retiredAt");
     const notAfter = item.notAfter === null ? null : parseTime(item.notAfter, "notAfter");
+    if (notAfter !== null && notAfter <= notBefore) refuse("bad-issuer-set", "notAfter must be after notBefore");
+    if (retiredAt !== null && retiredAt < notBefore) refuse("bad-issuer-set", "retiredAt must not be before notBefore");
     if (retiredAt !== null && notAfter !== null && retiredAt > notAfter) refuse("bad-issuer-set", "retiredAt must not be after notAfter");
     const listedProfiles = stringList(item.profiles, "profiles");
     for (const profile of listedProfiles) {
@@ -156,7 +164,7 @@ export function parseIssuerSet(raw: unknown, options: IssuerSetOptions): IssuerS
         if (row.profile === profile && !rowPermitsIssuer(row, issuerDid as string)) refuse("bad-issuer-set", "issuer DID is not permitted for a profile it lists");
       }
     }
-    entries.set(kid as string, Object.freeze({
+    const entry: IssuerEntry = Object.freeze({
       issuerDid: issuerDid as string,
       kid: kid as string,
       alg: "EdDSA",
@@ -166,7 +174,18 @@ export function parseIssuerSet(raw: unknown, options: IssuerSetOptions): IssuerS
       notBefore,
       retiredAt,
       notAfter,
-    }));
+    });
+    const sameKid = entries.get(kid as string);
+    if (sameKid) sameKid.push(entry);
+    else entries.set(kid as string, [entry]);
+  }
+  // One kid may carry one key after another, never two at a time. Kept newest first.
+  for (const sameKid of entries.values()) {
+    sameKid.sort((a, b) => b.notBefore - a.notBefore);
+    for (let i = 1; i < sameKid.length; i += 1) {
+      const { notAfter } = sameKid[i]!;
+      if (notAfter === null || notAfter > sameKid[i - 1]!.notBefore) refuse("bad-issuer-set", "entries of one kid overlap");
+    }
   }
   return new IssuerSet(CONSTRUCT, raw.version as number, entries);
 }

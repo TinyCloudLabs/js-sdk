@@ -590,7 +590,7 @@ test("the pinned issuer key table matches the published issuer identity", async 
   const identity = await Bun.file(new URL("./test-support/issuer-did.json", import.meta.url)).json() as { id: string; verificationMethod: { id: string; publicKeyJwk: { x: string } }[] };
   const method = identity.verificationMethod[0]!;
   expect(EMAIL_PROOF_PINS).toMatchObject({ issuerDid: identity.id, issuerKid: method.id, issuerX: method.publicKeyJwk.x });
-  expect(EMAIL_PROOF_ISSUER_KEYS).toEqual([expect.objectContaining({ kid: method.id, alg: "EdDSA", jwk: { kty: "OKP", crv: "Ed25519", x: method.publicKeyJwk.x } })]);
+  expect(EMAIL_PROOF_ISSUER_KEYS[0]).toMatchObject({ kid: method.id, alg: "EdDSA", jwk: { kty: "OKP", crv: "Ed25519", x: method.publicKeyJwk.x } });
 });
 
 test("public completion refuses a credential signed by a key that is not pinned", async () => {

@@ -144,6 +144,16 @@ async function codeOf(run: () => Promise<unknown>): Promise<string> {
 const getCode = async () => "000000";
 
 describe("held acquisition refusals happen before network and writes", () => {
+  test("a policy that names the pinned issuer with another key than the present one is refused with no request", async () => {
+    const fake = fakeKv();
+    const net = countingFetch();
+    const input = { ...POLICY, kv: fake.kv, address: EMAIL, holder: createAccountHolderSigner(OWNER_A, sign), getCode, fetch: net.fetch, now: () => NOW, allowHeldProfile: true as const };
+    expect(await codeOf(() => acquireHeldCredential(input))).toBe("VERIFICATION_FAILED");
+    expect(net.calls()).toBe(0);
+    // Only the key differs: without the comparison the same policy goes on to the acquisition.
+    const reached = async () => { throw new CredentialError("CANCELED", "reached"); };
+    expect(await codeOf(() => acquireHeldCredentialWith(input, reached))).toBe("CANCELED");
+  });
   test("a did:key holder is refused ACTIVE_SESSION_REQUIRED with no KV read and no network", async () => {
     const fake = fakeKv();
     const net = countingFetch();

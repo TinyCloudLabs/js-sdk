@@ -1,11 +1,12 @@
-import { ACCOUNT_HOLDER_BINDING_DOMAIN } from "@tinycloud/sdk-core";
+import { ACCOUNT_HOLDER_BINDING_DOMAIN, CREDENTIALS_ORG_KEYS } from "@tinycloud/sdk-core";
 
 /** Production pins. Credentials verify only against these values. Tests pin them literally. */
 export const EMAIL_PROOF_PINS = Object.freeze({
   witnessOrigin: "https://witness.credentials.org",
   issuerDid: "did:web:issuer.credentials.org",
   issuerKid: "did:web:issuer.credentials.org#controller",
-  issuerX: "eEJI4xEobto4HtQ7Pg9R1vBOwcpfGRTlXDG5QfqLnGQ",
+  /** The first key of `CREDENTIALS_ORG_KEYS`. To check a credential, ask `credentialsOrgKeyAt` which key counts. */
+  issuerX: CREDENTIALS_ORG_KEYS[0]!.jwk.x,
   descriptorDigest: "1tg-qphmKBVtNwzVg9xyz-xxqt_xtMXAsQyXw46m8S0",
 } as const);
 

@@ -14,6 +14,8 @@ export {
   completeEmailProof,
   createEd25519HolderSigner,
   createMemoryEmailProofPendingStore,
+  CREDENTIALS_ORG_KEYS,
+  credentialsOrgKeyAt,
   EmailProofError,
   requestEmailProofCode,
   verifyStoredEmailProof,

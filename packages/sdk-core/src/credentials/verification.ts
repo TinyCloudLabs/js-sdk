@@ -1,6 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { canonicalDigest, decodeBase64Url, sha256Base64Url } from "./digest";
 import { CredentialError } from "./errors";
+import { issuerKeyAt } from "./issuer-keys";
 import { credentialMatchesRequirement } from "./requirement";
 import { CREDENTIAL_ACQUISITION_PROTOCOL, CREDENTIAL_FORMAT, HOLDER_BINDING_DOMAIN, type CredentialFlowDescriptor, type CredentialIssuerMetadata, type CredentialRequirement, type IssuedCredentialEnvelope, type VerifiedCredential } from "./types";
 
@@ -14,10 +15,9 @@ function exact(value: unknown, keys: readonly string[]): boolean { if (typeof va
 
 function metadataKey(metadata: CredentialIssuerMetadata, descriptor: CredentialFlowDescriptor, now: Date, kid: string): Uint8Array {
   if (!exact(metadata, ["type", "version", "origin", "issuerDid", "keys", "cache"]) || metadata.type !== "OpenCredentialsIssuerMetadata" || metadata.version !== 1 || metadata.origin !== descriptor.issuer.origin || metadata.issuerDid !== descriptor.issuer.did || !Array.isArray(metadata.keys) || metadata.keys.length === 0 || !exact(metadata.cache, ["maxAgeSeconds", "etag"]) || !Number.isSafeInteger(metadata.cache.maxAgeSeconds) || metadata.cache.maxAgeSeconds < 1 || typeof metadata.cache.etag !== "string" || metadata.cache.etag.length === 0) throw new CredentialError("VERIFICATION_FAILED", "Issuer metadata is invalid");
-  for (const candidate of metadata.keys) { const fields = candidate.retiredAt === undefined ? ["kid", "alg", "jwk", "validFrom", "validUntil"] : ["kid", "alg", "jwk", "validFrom", "validUntil", "retiredAt"]; if (!exact(candidate, fields) || !exact(candidate.jwk, ["kty", "crv", "x"]) || !Number.isFinite(Date.parse(candidate.validFrom)) || !Number.isFinite(Date.parse(candidate.validUntil)) || Date.parse(candidate.validUntil) <= Date.parse(candidate.validFrom)) throw new CredentialError("VERIFICATION_FAILED", "Issuer metadata key is invalid"); }
-  const key = metadata.keys.find((candidate) => candidate.kid === kid);
-  if (!key || key.alg !== "EdDSA" || key.jwk.kty !== "OKP" || key.jwk.crv !== "Ed25519" || key.retiredAt !== undefined || now < new Date(key.validFrom) || now >= new Date(key.validUntil)) throw new CredentialError("VERIFICATION_FAILED", "Issuer key is unknown, retired, or outside its validity window");
-  const bytes = decodeBase64Url(key.jwk.x); if (bytes.length !== 32) throw new CredentialError("VERIFICATION_FAILED", "Issuer key is invalid"); return bytes;
+  const key = issuerKeyAt(metadata.keys, kid, now);
+  if (!key) throw new CredentialError("VERIFICATION_FAILED", "Issuer key is unknown, retired, or outside its validity window");
+  return decodeBase64Url(key.jwk.x);
 }
 
 /** Independently verifies the Rust-owned SD-JWT profile contract before storage. */
