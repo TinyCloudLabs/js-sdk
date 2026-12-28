@@ -94,6 +94,13 @@ const spaceHostContext = z.object({
   kind: z.literal("space-host"), version: z.literal(1), payload: spaceHostPayload,
 }).strict();
 const approvalContext = z.discriminatedUnion("kind", [invitationContext, registryPublishContext, spaceHostContext]);
+/**
+ * What the approval is for, sealed into the signed request body. It chooses the words on OpenKey's page and grants
+ * nothing: `public-links` means the requester will make links anyone can open to what `permissions` covers.
+ */
+const approvalIntent = z.object({ kind: z.literal("public-links"), version: z.literal(1) }).strict();
+/** The characters OpenKey accepts in an OAuth client ID. */
+const clientIdSchema = z.string().min(1).max(512).regex(/^[\w.~:/?=&-]+$/);
 const requestSchema = z.object({
   issuer: z.string(), requestVersion: z.literal(1), targetDid: z.string(),
   requesterDid: z.string().optional(),
@@ -114,13 +121,20 @@ const requestSchema = z.object({
    * approver's page shows a short approval code that the requester's user pastes back to collect the same answer.
    */
   resultDelivery: z.literal("code").optional(),
+  intent: approvalIntent.optional(),
+  /** The OAuth client ID of the app the requester asks for, from its verified access token. It names the app; it proves nothing. */
+  clientId: clientIdSchema.optional(),
 }).strict().refine((request) => request.suggestedLifetimeSeconds === undefined || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds)
   .refine((request) => request.context === undefined ? request.permissions.length > 0 : request.permissions.length === 0)
   // One temporary key makes a space-host request and collects its answer, and the request has no words of its own.
   .refine((request) => request.context?.kind !== "space-host" || (request.context.payload.nodeOrigin === request.nodeOrigin &&
     request.requesterDid === undefined && request.reason === undefined && request.suggestedLifetimeSeconds === undefined))
   // A code handoff collects a permission grant; the context requests are answered on their own pages.
-  .refine((request) => request.resultDelivery === undefined || request.context === undefined);
+  .refine((request) => request.resultDelivery === undefined || request.context === undefined)
+  .refine((request) => request.clientId === undefined || request.requesterDid !== undefined)
+  // A request without a context always has permissions, so an intent does too.
+  .refine((request) => request.intent === undefined || (request.requesterDid !== undefined && request.context === undefined &&
+    request.renewal === undefined && request.purpose !== "standing"));
 
 export type OpenKeyApprovalRequestV1 = z.infer<typeof requestSchema>;
 export type ShareInvitationApprovalContext = z.infer<typeof invitationContext>;
@@ -240,6 +254,11 @@ export function parseApprovalRequest(value: unknown, options: { readonly issuer?
   return request;
 }
 
+
+/** Whether an OAuth client ID may be sent as `clientId`. A requester leaves out one that may not; it never shortens it. */
+export function isApprovalClientId(value: string): boolean {
+  return clientIdSchema.safeParse(value).success;
+}
 
 /** Absence means the requester polls for the answer; `"code"` means the approver's page shows an approval code to paste back. */
 export function approvalResultDelivery(request: Pick<OpenKeyApprovalRequestV1, "resultDelivery">): "poll" | "code" {

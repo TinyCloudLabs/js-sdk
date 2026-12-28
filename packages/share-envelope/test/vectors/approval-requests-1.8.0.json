@@ -1,0 +1,112 @@
+{
+  "note": "Signed by the published @tinycloud/share-envelope 1.8.0 with test seeds; no real keys.",
+  "now": 1798459200000,
+  "plain": {
+    "request": {
+      "issuer": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S",
+      "requestVersion": 1,
+      "targetDid": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S",
+      "targetPublicJwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc"
+      },
+      "nodeOrigin": "https://node.example",
+      "permissions": [
+        {
+          "service": "tinycloud.kv",
+          "space": "applications",
+          "path": "",
+          "actions": [
+            "tinycloud.kv/list"
+          ]
+        }
+      ],
+      "reason": "sync notes",
+      "grantLifetimeSeconds": 2592000,
+      "resultEncryptionPublicJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "0OgHreTz-Zdfp0tyUAPyVrMOo0R-wnEsnksE8logVS0",
+        "y": "-H5N_BfD1_AVu1JmXf9P-g1Xw7l6Y9SKCnjUuv99nDs"
+      }
+    },
+    "record": {
+      "header": {
+        "version": 1,
+        "type": "openkey-approval-request",
+        "issuer": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S",
+        "audience": "https://api.tinycloud.xyz",
+        "issuedAt": "2026-12-28T12:00:00.000Z",
+        "expiresAt": "2026-12-28T13:00:00.000Z",
+        "size": 638,
+        "bodyCid": "bafkreid77younpowdf42ml7ryty4j5x6ajlrteho4s7eyy44l5ukxmvnxe",
+        "nonce": "AVXKjmOC_qiRMwUDZM4mnQ"
+      },
+      "signature": {
+        "algorithm": "Ed25519",
+        "value": "fdEElWfzBKOXKZ0q72gkCx3SBTYYOKcVtKKuNIl8GAu547WD66YokBqXKxNv4RlyQbR8wXzYwIyrqt57YY9VCg"
+      },
+      "body": "AcPHAI3_dCNFT7cIR7J6Qm0Epoafh5wOXZfk9E7DT5xQkei7Fdo8VpqgmdKFpiHZfUoQ-0_ALKT-SUGrQF0gslQv7KhDLGI_tX8RkLTguzc917t3z_6MPW6yN_fjMwtX8vH1MwQoLVPbwADsQWcQqDI7cq3Ex74cQZ3A5ZIYckubIyBV7GdcgvFdlhjwV1q8e3fvTV3nux9TUTAf9H5W7rePugfWm_sUMT60Pd6MN6q-1P00bQfA7UWKX-J77jU4FvN6ATw29ClwVYKthk7K6rhyoQpq_tY7byXym1U_G_NDOj-i8efswrfZ_6L4a_c3t-H9TmShDUHC458GKS1AOl_93jwgK4EUlJxes1RD2QgxA2i-kJILYDD2-BYXXM0KJ03qnZH4mfW08YkXQBPXghl5zLAiK_LfmEPgV9xa0q1UQle3IsHHAQmZ5qhzoL9NDGkJQ5ImyOcYPWJX27SSX-pntQ-y_5K6IDtbcJ8sU_bVpHl6vjxp4KEqVNlMvkt9F62W5YcV0U_sIr2-LAVrh1-6zSzh7f3x1WpmyK7JXrpweKin8E9t8Xi5GR6hcB9hkwIC-nk137HUFFBoRGuVJQeQH6RapciDCFg-yiz4fbjHO9jBqGn1_9xeDDzc_RfgW4DW__L84Mwqb2mbjAqaGzaIAcdA7UoI0SHtC6CADe_VTbT5vsW4Lp7bkASx9Y-XpElgjZq-HepcPJzwxl2j86qtvU0vudsrY0G-Pi8oaLGRQBBif4b8dPDiVZlE3vmuebJuK_RpbpWk4vbCL2ALIsivLMDFeWNcsKTq-0gvcnYFiTj4VH7QoxMkaqWiv2tNM0HAx3LFsGYSmwEtc4E"
+    },
+    "key": "CJ1079SYeGH2S-ClHj4aSZpNwIQfqWCTptiHPwsKC2s"
+  },
+  "everyField": {
+    "request": {
+      "issuer": "did:key:z6Mkgd9vC5PoQn4fiePDTQAsha3eT6LgF6tUPzf28iwXLgde",
+      "requestVersion": 1,
+      "targetDid": "did:key:z6MktULudTtAsAhRegYPiZ6631RV3viv12qd4GQF8z1xB22S",
+      "targetPublicJwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc"
+      },
+      "nodeOrigin": "https://node.example",
+      "permissions": [
+        {
+          "service": "tinycloud.kv",
+          "space": "applications",
+          "path": "",
+          "actions": [
+            "tinycloud.kv/list"
+          ]
+        }
+      ],
+      "reason": "sync notes",
+      "grantLifetimeSeconds": 2592000,
+      "resultEncryptionPublicJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "0OgHreTz-Zdfp0tyUAPyVrMOo0R-wnEsnksE8logVS0",
+        "y": "-H5N_BfD1_AVu1JmXf9P-g1Xw7l6Y9SKCnjUuv99nDs"
+      },
+      "requesterDid": "did:key:z6Mkgd9vC5PoQn4fiePDTQAsha3eT6LgF6tUPzf28iwXLgde",
+      "suggestedLifetimeSeconds": 86400,
+      "purpose": "standing",
+      "renewal": {
+        "version": 1,
+        "leaseLifetimeSeconds": 7776000
+      },
+      "resultDelivery": "code"
+    },
+    "record": {
+      "header": {
+        "version": 1,
+        "type": "openkey-approval-request",
+        "issuer": "did:key:z6Mkgd9vC5PoQn4fiePDTQAsha3eT6LgF6tUPzf28iwXLgde",
+        "audience": "https://api.tinycloud.xyz",
+        "issuedAt": "2026-12-28T12:00:00.000Z",
+        "expiresAt": "2026-12-28T13:00:00.000Z",
+        "size": 845,
+        "bodyCid": "bafkreif2zlm2bgxlsbqagrpg2l4euveususalqcg2yjy4ij5u6fa3laqke",
+        "nonce": "KG1_scCgpQoOHGdEpcmZMg"
+      },
+      "signature": {
+        "algorithm": "Ed25519",
+        "value": "1tMKsI_oOpOi3eGhvxY6iO2El8DvavJgnHsoWYt9xCedy0Q7Qmc5f1sYviqSUCVKUmTjAJIfHS26nl-8wySqCA"
+      },
+      "body": "AU7BpiW1rXptREyWlUCI3FlGx0QS8vJ_YTq89tCI6XNYM7yqY_lAFtq9sF9W6i7E_FesWeF28QaiOKSVXYUoK6D3eJU4drbR8fTxXGCajIBqi1F5gK5jcRW9s-yGFZeCbTRp4e7cJqSQycNcI7-gMiULnyrYFlLf9yOedo2Tc9o33Tu9ui2vUJQx4p4Yw_2D4xR6jFCf90gChZGQUwiU8YYTO4SLPlyEsGu48gaf-uXgQjIfhuh6V9dvzziUa1Z5CT935ihNyawwnXTaQXhedEbiSUSMWc2-OVn81o-IklLJXcnbgMG3_MWeYRCPAF6QbNj5bmblyCuWQOxSrILhf7uISZWxSXHjJPAgY3ZsYlVeMEBJzC_aiWXwW4dYXCqs4d0Ycd0vyKRiWCubZijsw4dio5v8QQrnK3ZZF07UJQ-aUvoIjGNRIAl3S2ZeS7oyavGVD2FebRFpuuyVPuKG83OCC_6L1j2B_DH--owywpDiJEeKe-zTkzEDXt53tc1E5e9fc0VqQmrsxHkOZ1LGfA3KmK5SNYoC8lXhbHOGHQlwZmp5IxKI-Mj0DGBItNFUXs-NcN7MFaEjeSyBZ9EFRBTSUAb02xNpNnwDc488PsnRHUcBHdOM8iA63WGY3GMEijAMFyDaM27TYJ66rZOf-IAYlQFFp1OYz6rnQZL5ceDdgk3UhV5M962FTWdAjgEjUpheakzMCN-y6ZPZ5N_wi0pXMRkaQ1Z6_T6weuNfYatklkIffwmC-ek96j-YEeh8WbrX5pT-BLWIAs9QZw07FrGn-Hknz32qv8_Ry_MjeSo0Dy6zYd7PqMeD9DryogtQdASA4fKSF5Cc754ERdZUjR33h8x05U3Br-O_RVGZho_VoxwEcSOQZGEQ_CgD-YCenHdGufZmeV-Uve_Nhbpe0A6ocdyxL-QTcwxeh1EXRdDb99e3RX_FJNWSddFioAom2bd1dBjmDWMwQSjIXhZ96bDodXezfwTe49HbUcqWvxbomWj_Pqvcy_HiuudimuL7Eu2YM1jj1FDM2R6fi9nNidcFQhjaLFczTOvz1kmWuB2bhsUYRCjzNUQRX0bRR5mc577Cz8FRb9JQEp8Y6oF5mrYHwxaXfJLd1kv51F4"
+    },
+    "key": "k6AM7IjnyF1KW1tInwFpZOfIHOqMuD62fS2-uC19J6U"
+  }
+}
