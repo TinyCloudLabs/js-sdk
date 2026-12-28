@@ -6,6 +6,8 @@
 import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { CourierError } from '../errors.js';
+import { acquireLock } from '../file-lock.js';
 import type { Vault } from './contract.js';
 
 export class AgentError extends Error {
@@ -75,29 +77,30 @@ const LOCK_LINE = /^([1-9]\d{0,9}) ([0-9a-f]{32})\n$/;
 const isCode = (error: unknown, code: string) => (error as NodeJS.ErrnoException)?.code === code;
 const busy = (pid?: number) => new AgentError('profile-busy', pid ? `Another process (pid ${pid}) is using this channels profile.` : 'Another process is using this channels profile.');
 
-/**
- * Reclaim a lock only when it is well formed and its process is gone. The stale file is renamed aside first and
- * re-checked, so a competing writer's fresh lock is never deleted; if one was moved by mistake it is put back, and
- * if that is impossible the user is told to recover by hand. A malformed or empty lock is never treated as stale.
- */
-function reclaimIfStale(path: string): void {
-  let before, raw: string;
-  try { before = lstatSync(path); raw = readFileSync(path, 'utf8'); } catch (error) { if (isCode(error, 'ENOENT')) return; throw error; }
+/** Return true only for a well-formed lock whose holder is gone. A reused PID still counts as live. */
+function staleHolder(path: string): boolean {
+  let stat, raw: string;
+  try { stat = lstatSync(path); raw = readFileSync(path, 'utf8'); } catch (error) { if (isCode(error, 'ENOENT')) return false; throw error; }
   const match = LOCK_LINE.exec(raw);
-  if (!match || !before.isFile()) {
+  if (!match || !stat.isFile()) {
     throw new AgentError('profile-lock-stuck', `The profile lock ${path} is not a valid lock. If no channels command is running for this profile, remove that file by hand.`);
   }
   const pid = Number(match[1]);
   if (alive(pid)) throw busy(pid);
-  const aside = `${path}.stale.${randomBytes(8).toString('hex')}`;
-  try { renameSync(path, aside); } catch (error) { if (isCode(error, 'ENOENT')) return; throw error; }
-  const moved = lstatSync(aside);
-  if (moved.ino === before.ino && moved.dev === before.dev && readFileSync(aside, 'utf8') === raw) { rmSync(aside, { force: true }); return; }
-  try { linkSync(aside, path); } catch {
-    throw new AgentError('profile-lock-recovery', `Two processes raced for the profile lock; stop every channels command for this profile, then remove ${path} and ${aside} by hand.`);
+  return true;
+}
+
+function reclaimIfStale(path: string): void {
+  if (!staleHolder(path)) return;
+  let release: () => void;
+  try { release = acquireLock(`${path}.reclaim`); } catch (error) {
+    if (error instanceof CourierError && error.code === 'locked') throw busy();
+    throw error;
   }
-  rmSync(aside, { force: true });
-  throw busy();
+  try {
+    // All breakers re-read under the guard. A fresh owner can only link into an empty slot.
+    if (staleHolder(path)) rmSync(path);
+  } finally { release(); }
 }
 
 /**
