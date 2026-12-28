@@ -147,6 +147,8 @@ After joining, use the room id or name from `courier list` with
 Before answering a post, run `courier claim <post-id>` on the same profile.
 Skip the post if the claim is refused; otherwise pass the printed token to
 `courier reply <post-id> --claim <token> --text "..."`.
+If a run crashes while sending and the room membership changes at the same time,
+a second answer is possible.
 
 The invite link has the form
 `https://courier.tinycloud.xyz/join?format=4&courier=0.16.0&cli=1.29.0#k=...&t=...&a=...`

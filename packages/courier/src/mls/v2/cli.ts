@@ -36,7 +36,8 @@ import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAcces
 import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
 import { findInvite, joinsAsOwner, openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
-import { roomClaims } from './room-claim.js';
+import { localRoomClock, roomClaims } from './room-claim.js';
+import { deadlineAfter, type RoomDeadline } from './room-deadline.js';
 import { answeredReplyError, pendingReplyError } from './room-reply.js';
 
 export { AgentError } from '../agent-vault.js';
@@ -434,7 +435,7 @@ async function openSession(dir: string, profile: Profile, key: SessionKey, deps:
   const rooms = await (deps.openRooms ?? openRooms)({
     vault: fileVault(dir, lock, VAULT), name: profile.label ?? 'Agent', role: 'agent', seed: Buffer.from(key.jwk.d, 'base64url'),
     ...(grant ? { session: { account: `did:pkh:eip155:${grant.chainId}:${grant.address}`, spaceId: grant.spaceId, host: profile.host, proof: { root: grant.delegationHeader.Authorization } } } : {}),
-    connect, recipients: { email: emailVerifier(deps) }, now: deps.now,
+    connect, recipients: { email: emailVerifier(deps) }, now: deps.now, clock: () => localRoomClock(deps.now()),
   });
   let targets: SseTarget[] = [];
   return {
@@ -639,7 +640,7 @@ async function readText(flags: Flags, deps: AgentDeps): Promise<string> {
   }
   return text;
 }
-async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string, reply?: { expiresAt: number; claimed: boolean }): Promise<string> {
+async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string, reply?: { deadline: RoomDeadline; claimed: boolean }): Promise<string> {
   const snapshot = session.snapshot();
   const room = snapshot.rooms.find((c) => c.id === roomId(snapshot, roomRef))!;
   const sent = await session.rooms.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags), undefined, reply);
@@ -1000,8 +1001,8 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         return await withRooms(name, deps, async (session) => {
           const target = visiblePost(session, rest[0]!);
           const key = `${target.room}/${target.id}`;
-          const now = deps.now();
-          const claims = roomClaims(session.dir, now);
+          const clock = localRoomClock(deps.now());
+          const claims = roomClaims(session.dir, clock);
           const lease = claims.get(key);
           const claimed = flags.claim !== undefined;
           if (command === 'unclaim') {
@@ -1017,14 +1018,14 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           if (state.blocked) throw pendingReplyError(state.blocked.until);
           if (session.rooms.problems()[target.room]) throw new AgentError('unavailable', 'Could not read the room. Try again when the room is reachable.');
           if (lease && (command === 'claim' || lease.token !== flags.claim)) {
-            throw new AgentError('claim-held', `Another run holds this claim until ${new Date(lease.expiresAt).toISOString()}.`);
+            throw new AgentError('claim-held', `Another run holds this claim until ${lease.expiresAt}.`);
           }
           if (command === 'claim') {
             emit(deps, claims.take(key, minutes));
             return 0;
           }
           if (claimed && !lease) throw new AgentError('claim-invalid', 'You do not hold this claim.');
-          const id = await post(session, target.room, text!, flags, target.id, { expiresAt: lease?.expiresAt ?? now, claimed });
+          const id = await post(session, target.room, text!, flags, target.id, { deadline: lease?.deadline ?? deadlineAfter(clock, 0), claimed });
           claims.drop(key);
           emit(deps, { sent: true, room: target.room, replyTo: target.id, id: safeId(id) });
           return 0;

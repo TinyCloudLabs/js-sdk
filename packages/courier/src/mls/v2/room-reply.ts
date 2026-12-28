@@ -1,10 +1,11 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { CourierError } from '../../errors.js';
+import { timeLeft, type RoomClock, type RoomDeadline } from './room-deadline.js';
 import type { RoomNode } from './room.js';
 
-export interface Attempt { key: string; epoch: number; hash: string; at: number }
-export interface ReplyDelivery { expiresAt: number; attempts: Attempt[] }
+export interface Attempt { key: string; epoch: number; hash: string; at: number; boot?: string; atUptime?: number }
+export interface ReplyDelivery extends RoomDeadline { attempts: Attempt[] }
 export interface ReplyLog { answeredAt?: number; pending?: ReplyDelivery }
 export type ReplyCheck = { kind: 'free'; row?: string } | { kind: 'answered' } | { kind: 'blocked'; until?: number };
 
@@ -20,8 +21,8 @@ export function answeredReplyError(at: number): CourierError {
   return new CourierError('claim-answered', `This profile had answered by ${new Date(at).toISOString()}. The post is no longer claimable.`);
 }
 
-export async function checkDelivery(node: RoomNode, epoch: number, pending: ReplyDelivery, now: number): Promise<ReplyCheck> {
-  let row: string | undefined, until = 0;
+export async function checkDelivery(node: RoomNode, epoch: number, pending: ReplyDelivery, clock: RoomClock): Promise<ReplyCheck> {
+  let row: string | undefined, wait = 0;
   // Read each exact create-only row once, even if several interrupted runs tried it.
   const hashes = new Map<string, string | undefined>();
   try {
@@ -33,17 +34,20 @@ export async function checkDelivery(node: RoomNode, epoch: number, pending: Repl
       const hash = hashes.get(a.key);
       if (hash === a.hash) return { kind: 'answered' };
       if (hash !== undefined) continue; // Someone else occupied the slot; the old write cannot land.
+      wait = Math.max(wait, timeLeft(pending, clock));
       if (a.epoch === epoch) {
         row = a.key;
-        until = Math.max(until, pending.expiresAt);
       } else {
         // We cannot share an old epoch's slot. This grace period is best effort:
         // it does not prevent an already-submitted write from landing later.
-        until = Math.max(until, pending.expiresAt, a.at + 120_000);
+        wait = Math.max(wait, timeLeft({
+          expiresAt: a.at + 120_000, boot: a.boot,
+          endsAtUptime: a.atUptime === undefined ? undefined : a.atUptime + 120_000,
+        }, clock));
       }
     }
   } catch {
-    return { kind: 'blocked', ...(until > now ? { until } : {}) };
+    return { kind: 'blocked', ...(wait > 0 ? { until: clock.now + wait } : {}) };
   }
-  return until > now ? { kind: 'blocked', until } : { kind: 'free', row };
+  return wait > 0 ? { kind: 'blocked', until: clock.now + wait } : { kind: 'free', row };
 }

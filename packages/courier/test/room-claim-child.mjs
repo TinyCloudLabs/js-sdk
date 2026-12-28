@@ -1,4 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { main } from '../dist/mls/v2/cli.js';
 import { NodeError } from '../dist/mls/v2/node.js';
 
@@ -17,6 +19,16 @@ process.on('message', async (msg) => {
     else p.resolve(msg.result);
     return;
   }
+  const read = fs.readFileSync;
+  fs.readFileSync = (path, ...args) => {
+    if (path === '/proc/sys/kernel/random/boot_id') {
+      if (msg.boot === null) throw Object.assign(new Error('No boot ID'), { code: 'ENOENT' });
+      return msg.boot;
+    }
+    return read(path, ...args);
+  };
+  process.hrtime.bigint = () => BigInt(msg.uptime) * 1_000_000n;
+  syncBuiltinESMExports();
   const out = [], err = [];
   const deps = {
     env: { COURIER_HOME: process.env.COURIER_HOME }, now: () => msg.now,

@@ -109,6 +109,7 @@ function recordBody(record: LockRecord): string {
 function readLock(file: string): LockRead {
   let text: string;
   try {
+    if (!fs.lstatSync(file).isFile()) return { kind: 'corrupt' };
     text = fs.readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
@@ -197,13 +198,17 @@ export type Liveness = 'alive' | 'dead' | 'unknown';
  * pid-only record, or an identity this process cannot read is never judged), and on Linux the same pid namespace as this process: a reader in
  * another pid namespace sees a live holder's pid as absent. Unproven identity and other probe errors are `unknown`, so the lock is kept.
  * A pid that exists is never `dead`, whatever its start time, state or owner, including a crashed holder whose pid was reused.
+ * The explicitly local reclaim guard can also use a matching true boot ID when neither process has a machine ID.
  */
-export function recordLiveness(record: LockRecord, here: { machine?: string; boot?: string } = currentIdentity()): Liveness {
-  if (record.machine === undefined || here.machine === undefined || record.machine !== here.machine) return 'unknown';
+export function recordLiveness(record: LockRecord, here: { machine?: string; boot?: string } = currentIdentity(), localReclaim = false): Liveness {
   if (record.host === undefined || record.host !== os.hostname()) return 'unknown';
   const recordBoot = trueBootIdentity(record.boot);
   const currentBoot = trueBootIdentity(here.boot);
-  if (recordBoot && currentBoot && recordBoot.kind === currentBoot.kind && recordBoot.id !== currentBoot.id) return 'dead';
+  const comparableBoot = recordBoot && currentBoot && recordBoot.kind === currentBoot.kind;
+  const sameMachine = record.machine !== undefined && record.machine === here.machine;
+  if (!sameMachine && !(localReclaim && record.machine === undefined && here.machine === undefined &&
+    comparableBoot && recordBoot.id === currentBoot.id)) return 'unknown';
+  if (sameMachine && comparableBoot && recordBoot.id !== currentBoot.id) return 'dead';
   const ns = pidNamespace();
   if (process.platform === 'linux' ? record.pidns === undefined || ns === undefined || record.pidns !== ns : record.pidns !== undefined && record.pidns !== ns) return 'unknown';
   try {
@@ -234,6 +239,8 @@ export interface LockOptions {
   afterObserve?: () => void;
   /** This machine's identity. Default: `machineIdentity()`. */
   identity?: () => { machine?: string; boot?: string };
+  /** For the MLS reclaim guard only: accept matching host, true boot and PID namespace without machine IDs. */
+  localReclaim?: boolean;
   /** The error message for a refusal. Default: `lockRefusal`, one line naming the lock, its holder and safe next steps. */
   refusal?: (info: LockRefusal) => string;
 }
@@ -279,7 +286,7 @@ export function acquireLock(file: string, opts: LockOptions = {}): () => void {
   const pid = opts.pid ?? process.pid;
   const here = (opts.identity ?? currentIdentity)();
   const self = processIdentityRecord(pid, randomBytes(6).toString('hex'), here);
-  const state = (record: LockRecord): Liveness => (opts.alive ? (opts.alive(record.pid) ? 'alive' : 'dead') : recordLiveness(record, here));
+  const state = (record: LockRecord): Liveness => (opts.alive ? (opts.alive(record.pid) ? 'alive' : 'dead') : recordLiveness(record, here, opts.localReclaim));
   const refuse = (info: Omit<LockRefusal, 'file'>): never => {
     throw new CourierError('locked', (opts.refusal ?? lockRefusal)({ file, ...info }));
   };

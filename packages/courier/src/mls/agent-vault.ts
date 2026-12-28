@@ -7,7 +7,7 @@ import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSy
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { CourierError } from '../errors.js';
-import { acquireLock } from '../file-lock.js';
+import { acquireLock, lockRefusal } from '../file-lock.js';
 import type { Vault } from './contract.js';
 
 export class AgentError extends Error {
@@ -79,10 +79,10 @@ const busy = (pid?: number) => new AgentError('profile-busy', pid ? `Another pro
 
 /** Return true only for a well-formed lock whose holder is gone. A reused PID still counts as live. */
 function staleHolder(path: string): boolean {
-  let stat, raw: string;
-  try { stat = lstatSync(path); raw = readFileSync(path, 'utf8'); } catch (error) { if (isCode(error, 'ENOENT')) return false; throw error; }
-  const match = LOCK_LINE.exec(raw);
-  if (!match || !stat.isFile()) {
+  let raw: string | undefined;
+  try { if (lstatSync(path).isFile()) raw = readFileSync(path, 'utf8'); } catch (error) { if (isCode(error, 'ENOENT')) return false; throw error; }
+  const match = raw === undefined ? null : LOCK_LINE.exec(raw);
+  if (!match) {
     throw new AgentError('profile-lock-stuck', `The profile lock ${path} is not a valid lock. If no channels command is running for this profile, remove that file by hand.`);
   }
   const pid = Number(match[1]);
@@ -93,7 +93,15 @@ function staleHolder(path: string): boolean {
 function reclaimIfStale(path: string): void {
   if (!staleHolder(path)) return;
   let release: () => void;
-  try { release = acquireLock(`${path}.reclaim`); } catch (error) {
+  try {
+    release = acquireLock(`${path}.reclaim`, {
+      localReclaim: true,
+      refusal(info) {
+        if (info.reason === 'corrupt' || info.reason === 'unknown') throw new AgentError('profile-lock-stuck', lockRefusal(info));
+        return lockRefusal(info);
+      },
+    });
+  } catch (error) {
     if (error instanceof CourierError && error.code === 'locked') throw busy();
     throw error;
   }

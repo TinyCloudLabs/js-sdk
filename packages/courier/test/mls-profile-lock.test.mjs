@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -27,6 +27,61 @@ function deadHolder(dir) {
   assert.equal(child.status, 0, child.stderr);
   return child.pid;
 }
+
+const probe = `try { lockProfile(dir).release(); fs.writeSync(1, 'acquired\\n'); }
+catch (error) { fs.writeSync(1, error.code + ' ' + error.message + '\\n'); }`;
+
+test('a non-file profile lock is refused without reading it', { skip: process.platform !== 'linux' }, (t) => {
+  const { dir, file } = fixture(t);
+  for (const kind of ['dangling symlink', 'directory', 'FIFO']) {
+    if (kind === 'dangling symlink') symlinkSync(join(dir, 'missing'), file);
+    else if (kind === 'directory') mkdirSync(file);
+    else assert.equal(spawnSync('mkfifo', [file]).status, 0);
+    try {
+      const result = run(probe, dir);
+      assert.equal(result.status, 0, `${kind} must not hang or throw`);
+      assert.match(result.stdout, /^profile-lock-stuck /, kind);
+      assert.ok(result.stdout.includes(file));
+    } finally { rmSync(file, { recursive: true }); }
+  }
+});
+
+test('a broken or unknown reclaim guard names the stuck file instead of reporting busy', (t) => {
+  const { dir, file } = fixture(t);
+  const pid = deadHolder(dir);
+  const guard = `${file}.reclaim`;
+  for (const record of ['{', `${pid}\n`]) {
+    writeFileSync(guard, record, { mode: 0o600 });
+    const result = run(probe, dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^profile-lock-stuck /);
+    assert.ok(result.stdout.includes(guard));
+    assert.equal(readFileSync(guard, 'utf8'), record);
+  }
+});
+
+test('a killed clearer without a machine ID is reclaimed on the same boot in the same PID namespace', { skip: process.platform !== 'linux' }, (t) => {
+  const { dir } = fixture(t);
+  deadHolder(dir);
+  const hideMachineId = `
+    const read = fs.readFileSync;
+    fs.readFileSync = (file, ...args) => {
+      if (file === '/etc/machine-id' || file === '/var/lib/dbus/machine-id') throw Object.assign(new Error('No machine ID'), { code: 'ENOENT' });
+      return read(file, ...args);
+    };
+  `;
+  const killed = run(`${hideMachineId}
+    const rm = fs.rmSync;
+    fs.rmSync = (path, ...args) => {
+      if (path === lock) process.kill(process.pid, 'SIGKILL');
+      return rm(path, ...args);
+    };
+    syncBuiltinESMExports();
+    lockProfile(dir);
+  `, dir);
+  assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+  assert.equal(run(`${hideMachineId}\nsyncBuiltinESMExports();\n${probe}`, dir).stdout, 'acquired\n');
+});
 
 test('a stale breaker never moves a live replacement lock', { timeout: 5000 }, async (t) => {
   const { dir, file } = fixture(t);

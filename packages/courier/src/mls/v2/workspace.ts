@@ -18,6 +18,7 @@ import * as client from './room.js'
 import {RoomFailure, spentInvites} from './room-mls.js'
 import type {Message, RoomClient, RoomNode} from './room.js'
 import {answeredReplyError, checkDelivery, packetHash, pendingReplyError, type ReplyCheck, type ReplyLog} from './room-reply.js'
+import type {RoomClock, RoomDeadline} from './room-deadline.js'
 
 /** What an account approved for this device: room abilities and the storage the rooms live in. */
 export interface AccountSession{
@@ -45,6 +46,7 @@ export interface RoomsOptions{
   /** Join every room of the account, not only those this device created or was invited to (the web app). */
   allRooms?:boolean
   now?:()=>number
+  clock?:()=>RoomClock
 }
 export interface Rooms{
   /** did:key of this device. */
@@ -122,7 +124,7 @@ interface State{
   replies?:Record<string,ReplyLog>
 }
 interface Entry extends Omit<StoredRoom,'client'>{client:RoomClient;dirty?:boolean}
-interface ReplyOptions{expiresAt:number;claimed:boolean}
+interface ReplyOptions{deadline:RoomDeadline;claimed:boolean}
 
 /** What members send each other inside a room. Every body names its sender. */
 type Body=
@@ -250,6 +252,7 @@ async function loadState(vault:Vault,seed:Uint8Array|undefined):Promise<State>{
 
 export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const now=o.now??Date.now
+  const clock:()=>RoomClock=o.clock??(()=>({now:now(),uptime:0}))
   const from:From={name:label(o.name,'The name'),role:o.role}
   const s=await loadState(o.vault,o.seed)
   const me=s.device.id
@@ -412,7 +415,7 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   }
   async function reconcile(node:RoomNode,epoch:number,log:ReplyLog):Promise<ReplyCheck>{
     if(!log.pending)return {kind:'free'}
-    const result=await checkDelivery(node,epoch,log.pending,now())
+    const result=await checkDelivery(node,epoch,log.pending,clock())
     if(result.kind==='answered'){
       log.answeredAt=now();delete log.pending;await save()
     }
@@ -432,9 +435,10 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
         return result.kind==='free'?result.row:undefined
       },
       async beforeCreate(epoch,key,packet){
-        const pending=log.pending??={expiresAt:reply.expiresAt,attempts:[]}
-        pending.expiresAt=reply.expiresAt
-        pending.attempts.push({key,epoch,hash:packetHash(packet),at:now()})
+        const pending=log.pending??={...reply.deadline,attempts:[]}
+        Object.assign(pending,reply.deadline)
+        const sent=clock()
+        pending.attempts.push({key,epoch,hash:packetHash(packet),at:sent.now,boot:sent.boot,atUptime:sent.uptime})
         await flush() // Save the posts read during catch-up with the state that marks them seen.
         await save() // The sending ratchet and attempt become durable together, before create.
       },

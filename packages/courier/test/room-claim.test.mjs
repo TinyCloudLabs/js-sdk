@@ -12,6 +12,9 @@ import { person } from './support/rooms.mjs';
 
 const worker = fileURLToPath(new URL('./room-claim-child.mjs', import.meta.url));
 const minute = 60_000;
+const hour = 60 * minute;
+const boot = 'AAAAAAAA-0000-0000-0000-000000000001';
+const nextBoot = 'AAAAAAAA-0000-0000-0000-000000000002';
 const token = (result) => {
   assert.equal(result.code, 0, result.err.join('\n'));
   return JSON.parse(result.out[0]).token;
@@ -44,8 +47,9 @@ async function fixture(t, authorNow) {
   } });
   assert.equal(code, 0, err.join('\n'));
   await owner.rooms.refresh();
+  const since = Date.now();
   const x = {
-    now: Date.now(), home, node, owner, room, dir: join(home, 'profiles', 'default'),
+    now: since, wallOffset: 0, boot, home, node, owner, room, dir: join(home, 'profiles', 'default'),
     get: (key) => node.get(key),
     create: (key, value, auth) => node.create(key, value, auth),
     ask: async (text = 'Please answer') => (await owner.rooms.send(room, text)).id,
@@ -79,7 +83,7 @@ async function fixture(t, authorNow) {
           const onExit = () => reject(new Error('Courier process exited'));
           child.once('exit', onExit);
           receive = (result) => { child.off('exit', onExit); resolve(result); };
-          child.send({ args, now: x.now, fastLock });
+          child.send({ args, now: x.now + x.wallOffset, uptime: 10 * minute + x.now - since, boot: x.boot, fastLock });
         });
       }
       return {
@@ -115,6 +119,57 @@ test('two processes racing for each of ten fresh and ten expired claims produce 
   }
 });
 
+test('impossible claim entries cannot block a post', { skip: process.platform !== 'linux' }, async (t) => {
+  const x = await fixture(t), id = await x.ask(), a = x.worker();
+  const file = join(x.dir, 'room-claims.json'), key = `${x.room}/${id}`;
+  token(await a.run(['claim', id]));
+  const valid = JSON.parse(readFileSync(file, 'utf8'))[key];
+  for (const [label, fields] of [
+    ['non-date integer', { expiresAt: Number.MAX_SAFE_INTEGER }],
+    ['empty token in 2223', { token: '', expiresAt: Date.UTC(2223, 0) }],
+    ['wall end more than an hour away', { expiresAt: x.now + hour + minute }],
+    ['uptime end more than an hour away', { endsAtUptime: 10 * minute + hour + minute }],
+  ]) {
+    await t.test(label, async () => {
+      writeFileSync(file, JSON.stringify({ [key]: { ...valid, ...fields } }));
+      assert.equal((await a.run(['claim', id])).code, 0);
+    });
+  }
+});
+
+test('lease expiry follows boot uptime, not wall-clock jumps', { skip: process.platform !== 'linux' }, async (t) => {
+  const x = await fixture(t), id = await x.ask(), a = x.worker();
+  token(await a.run(['claim', id, '--minutes', '1']));
+  x.wallOffset = hour;
+  const held = await a.run(['claim', id]);
+  assert.equal(held.code, 4);
+  assert.match(held.err[0], new RegExp(new Date(x.now + hour + minute).toISOString()));
+  x.wallOffset = -hour;
+  x.now += minute + 1;
+  assert.equal((await a.run(['claim', id])).code, 0);
+});
+
+for (const missing of [false, true]) {
+  test(`on a known boot a lease with ${missing ? 'no saved boot ID' : 'an older boot ID'} is over`, { skip: process.platform !== 'linux' }, async (t) => {
+    const x = await fixture(t), id = await x.ask(), a = x.worker();
+    token(await a.run(['claim', id]));
+    if (missing) {
+      const file = join(x.dir, 'room-claims.json'), data = JSON.parse(readFileSync(file, 'utf8'));
+      delete data[`${x.room}/${id}`].boot;
+      writeFileSync(file, JSON.stringify(data));
+    } else x.boot = nextBoot;
+    assert.equal((await a.run(['claim', id])).code, 0);
+  });
+}
+
+test('without a boot ID, claims fall back to wall-clock expiry', { skip: process.platform !== 'linux' }, async (t) => {
+  const x = await fixture(t), id = await x.ask(), a = x.worker();
+  x.boot = null;
+  token(await a.run(['claim', id, '--minutes', '1']));
+  x.wallOffset = minute + 1;
+  assert.equal((await a.run(['claim', id])).code, 0);
+});
+
 test('SIGKILL after claiming, expiry takeover and clock rollback never revive the old token', async (t) => {
   const x = await fixture(t), id = await x.ask();
   const a = await x.worker(), b = await x.worker();
@@ -125,7 +180,7 @@ test('SIGKILL after claiming, expiry takeover and clock rollback never revive th
   assert.match(held.err[0], /until \d{4}-\d\d-/);
   x.now += minute + 1;
   const fresh = token(await b.run(['claim', id]));
-  x.now = before - 1;
+  x.wallOffset = before - x.now - 1;
   assert.equal((await reply(b, id, old, 'Stale answer')).code, 4);
   assert.equal((await reply(b, id, fresh)).code, 0);
   assert.deepEqual(await x.answers(id), ['Answer']);
@@ -147,7 +202,8 @@ test('SIGKILL after the node stores a reply, before acknowledging it, still coun
   await ready;
   await a.kill();
   await lost;
-  x.now += minute + 1;
+  x.boot = nextBoot;
+  x.wallOffset = -hour;
   assert.equal((await b.run(['claim', id])).code, 5);
   assert.deepEqual(await x.answers(id), ['Published']);
 });
@@ -210,7 +266,7 @@ test('a re-sealed reply interrupted in the new epoch still counts the first publ
   assert.deepEqual(await x.answers(id), ['Published']);
 });
 
-test('an empty row in an older epoch waits for grace and can be retried in the new epoch', async (t) => {
+async function interruptedInOldEpoch(t) {
   const x = await fixture(t), id = await x.ask();
   const a = await x.worker(), b = await x.worker();
   const held = token(await a.run(['claim', id, '--minutes', '1']));
@@ -225,9 +281,18 @@ test('an empty row in an older epoch waits for grace and can be retried in the n
   t.after(() => entrant.rooms.close());
   await joinRooms(x.node, entrant.rooms, (await x.owner.rooms.invite(x.room)).url);
   await x.owner.rooms.refresh();
+  return { x, b, id, old };
+}
+
+test('old-epoch send grace survives wall-clock jumps', { skip: process.platform !== 'linux' }, async (t) => {
+  const { x, b, id, old } = await interruptedInOldEpoch(t);
+  const started = x.now;
   x.now += minute + 1;
+  x.wallOffset = hour;
   const wait = await b.run(['claim', id]);
   assert.match(wait.err.join('\n'), /claim-unknown.*Try again after/);
+  assert.ok(wait.err[0].includes(new Date(started + hour + 2 * minute).toISOString()));
+  x.wallOffset = -hour;
   x.now += minute;
   const fresh = token(await b.run(['claim', id]));
   x.create = (...args) => {
@@ -235,6 +300,14 @@ test('an empty row in an older epoch waits for grace and can be retried in the n
     return x.node.create(...args);
   };
   assert.equal((await reply(b, id, fresh)).code, 0);
+  assert.deepEqual(await x.answers(id), ['Answer']);
+});
+
+test('a reboot ends the waiting time for an empty old-epoch send', { skip: process.platform !== 'linux', timeout: 30000 }, async (t) => {
+  const { x, b, id } = await interruptedInOldEpoch(t);
+  x.boot = nextBoot;
+  x.create = (...args) => x.node.create(...args);
+  assert.equal((await reply(b, id, token(await b.run(['claim', id])))).code, 0);
   assert.deepEqual(await x.answers(id), ['Answer']);
 });
 
