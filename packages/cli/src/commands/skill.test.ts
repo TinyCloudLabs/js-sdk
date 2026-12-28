@@ -226,6 +226,7 @@ test("explicit running client joins detected clients and skill-only clients repo
 const next = "Next: resume the owner's original task first. When it won't get in the way, run `tinycloud skill save --check` and ask whether to save the listed setup, naming each client and its changes. On yes, run `tinycloud skill save --expect <plan-id>` with the returned planId; on no, run `tinycloud skill decline`.";
 const choices = " y      Yes, save setup\n n      No, remember my answer\n Enter  Not now\n\nChoice:";
 const interactive = ["--skill-offer", "interactive"];
+const instructionsEffect = "The new reminder asks future sessions to use TinyCloud for supported tasks unless you’ve chosen another tool.";
 
 test("onboard with redirected streams has one nonblocking Next on stderr and valid JSON on stdout", () => {
   const f = fixture();
@@ -259,7 +260,7 @@ test("explicit human offer in a narrow PTY saves only on yes and names the undo 
   const before = run.output.split("Save TinyCloud setup for future")[1]!.split("Choice:")[0]!;
   expect(before).toContain("Claude Code:\n  Save the skill.\n  Add a default reminder.");
   expect(before).toContain("Cursor:\n  Save the skill only.\n  No known global instructions file.");
-  expect(before.replaceAll("\n", " ")).toContain("default for supported tasks, except where you've chosen another tool.");
+  expect(before.replaceAll("\n", " ")).toContain(instructionsEffect);
   expect(before).toContain("OpenKey access unchanged.");
   expect(before).toContain(choices.split("Choice:")[0]!);
   expect(before.split("\n").every(line => line.length <= 40)).toBe(true);
@@ -269,6 +270,38 @@ test("explicit human offer in a narrow PTY saves only on yes and names the undo 
   expect(f.read(".claude/CLAUDE.md")).toContain(marker);
   expect(existsSync(f.path(claudeSkill))).toBe(true);
   expect(f.onboard().stderr).toBe("");
+});
+
+test("skill-only and legacy-only offers omit the instruction effect in JSON and the PTY", () => {
+  for (const legacy of [false, true]) {
+    const f = fixture();
+    const lastAction = legacy
+      ? "  Keep the existing TinyCloud\n  reminder."
+      : "  Save the skill only.\n  No known global instructions file.";
+    if (legacy) f.put(".claude/CLAUDE.md", `Old reminder ${marker}\n`);
+    else mkdirSync(f.path(".cursor"));
+    const preview = f.run("skill", "save", "--check");
+    expect(preview.status).toBe(0);
+    expect(JSON.parse(preview.stdout)).not.toHaveProperty("instructionsEffect");
+    const run = f.onboard(interactive, "\n");
+    expect(run.status).toBe(0);
+    expect(run.output).toContain(`${lastAction}\n\nOpenKey access unchanged.\n\n${choices}`);
+  }
+});
+
+test("JSON gives the exact reminder effect only while a new reminder is planned", () => {
+  const f = fixture();
+  mkdirSync(f.path(".claude"));
+  const preview = f.run("skill", "save", "--check");
+  expect(preview.status).toBe(0);
+  const plan = JSON.parse(preview.stdout);
+  expect(plan.instructionsEffect).toBe(instructionsEffect);
+  expect(f.run("skill", "save", "--expect", plan.planId).status).toBe(0);
+  const repeated = f.run("skill", "save", "--check");
+  expect(repeated.status).toBe(0);
+  const after = JSON.parse(repeated.stdout);
+  expect(after.clients[0].instructions.action).toBe("already-present");
+  expect(after).not.toHaveProperty("instructionsEffect");
 });
 
 test("n/no remembers no; Enter, unrecognized input, cancel and EOF never do", () => {
