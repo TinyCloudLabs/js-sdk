@@ -30,7 +30,7 @@ export function staleKey(app: string, kind: string, layout: Layout = "new"): str
   return layout === "legacy" ? `${TC_APPS_LEGACY_ROOT}index-stale/${app}/${kind}` : `${appRoot(app)}index-stale/${kind}`;
 }
 export function stalePrefix(app: string, layout: Layout = "new"): string {
-  return layout === "legacy" ? `${TC_APPS_LEGACY_ROOT}index-stale/` : `${appRoot(app)}index-stale/`;
+  return layout === "legacy" ? `${TC_APPS_LEGACY_ROOT}index-stale/${app}/` : `${appRoot(app)}index-stale/`;
 }
 export function indexDatabase(app: string, layout: Layout = "new"): string {
   return layout === "legacy" ? TC_APPS_LEGACY_DATABASE : `${appRoot(app)}index`;

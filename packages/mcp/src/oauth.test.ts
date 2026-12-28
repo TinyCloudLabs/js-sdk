@@ -39,9 +39,21 @@ test("a token with any malformed owner claim is refused", async () => {
   await expect(verify(await sign([]))).rejects.toBeInstanceOf(OAuthError);
 });
 
+test("a token names its client once, as azp, exactly as signed", async () => {
+  const { verify, sign } = await testVerifier();
+  for (const azp of ["Client-1", "https://client.example/a%20b", " client-1 "]) {
+    expect((await verify(await sign([OWNER], { azp }))).clientId).toBe(azp);
+    expect((await verify(await sign([OWNER], { azp, client_id: azp }))).clientId).toBe(azp);
+  }
+  for (const claims of [
+    { azp: undefined }, { azp: "" }, { azp: 7 }, { azp: ["client-1"] }, { azp: undefined, client_id: "client-1" },
+    { client_id: "client-2" }, { client_id: "" }, { client_id: null }, { client_id: "CLIENT-1" },
+  ]) await expect(verify(await sign([OWNER], claims)), JSON.stringify(claims)).rejects.toBeInstanceOf(OAuthError);
+});
+
 async function testVerifier(): Promise<{
   verify: (token: string) => Promise<AuthInfo>;
-  sign: (ownerDids: unknown[]) => Promise<string>;
+  sign: (ownerDids: unknown[], claims?: Record<string, unknown>) => Promise<string>;
 }> {
   const { privateKey, publicKey } = await generateKeyPair("EdDSA");
   const jwk = { ...await exportJWK(publicKey), kid: "test-key", alg: "EdDSA" };
@@ -61,12 +73,12 @@ async function testVerifier(): Promise<{
   });
   return {
     verify: (token) => verifier.verifyAccessToken(token),
-    sign: (ownerDids) => signToken(privateKey, ownerDids),
+    sign: (ownerDids, claims) => signToken(privateKey, ownerDids, claims),
   };
 }
 
-function signToken(privateKey: CryptoKey, ownerDids: unknown[]): Promise<string> {
-  return new SignJWT({ scope: "tinycloud:mcp", "https://tinycloud.xyz/owner_dids": ownerDids })
+function signToken(privateKey: CryptoKey, ownerDids: unknown[], claims: Record<string, unknown> = {}): Promise<string> {
+  return new SignJWT({ azp: "client-1", ...claims, scope: "tinycloud:mcp", "https://tinycloud.xyz/owner_dids": ownerDids })
     .setProtectedHeader({ alg: "EdDSA", kid: "test-key" })
     .setIssuer("https://openkey.test/api/auth")
     .setSubject("openkey-user-1")

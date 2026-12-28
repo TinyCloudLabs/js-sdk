@@ -29,6 +29,8 @@ export interface TokenStatusConfig {
 export interface TokenStatusChecker {
   /** Ask OpenKey whether `token` is still active. Never throws. */
   readonly tokenStatus: (token: string) => Promise<TokenStatus>;
+  /** The same question asked now, whatever was answered before; `unknown` once the token has expired. Never throws. */
+  readonly tokenStatusNow: (token: string) => Promise<TokenStatus>;
   /**
    * Whether an `unknown` status may still be accepted for this token: only a
    * token that OpenKey itself answered active to this process, only while the
@@ -166,6 +168,10 @@ export function createTokenStatusChecker(config: TokenStatusConfig): TokenStatus
   }
 
   return {
+    async tokenStatusNow(token) {
+      if (tokenExpiryMs(token, clock()) <= clock()) return "unknown";
+      return query(createHash("sha256").update(token).digest("hex"), token);
+    },
     async tokenStatus(token) {
       const key = createHash("sha256").update(token).digest("hex");
       const now = clock();
@@ -191,7 +197,7 @@ export function createTokenStatusChecker(config: TokenStatusConfig): TokenStatus
 
 /**
  * An `active` answer must describe the token that was asked about: `sub` and
- * `client_id` equal the claims of the already verified JWT, and `aud` is a
+ * `client_id` equal `sub` and `azp` of the already verified JWT, and `aud` is a
  * non-empty subset of the JWT's audiences that includes `resourceUrl` (OpenKey
  * answers only with the audiences the resource server may know, while the JWT
  * can carry more, e.g. its userinfo endpoint).
@@ -199,8 +205,7 @@ export function createTokenStatusChecker(config: TokenStatusConfig): TokenStatus
 function answerMatchesToken(answer: Record<string, unknown>, token: string, resourceUrl: string): boolean {
   const jwt = claims(token);
   if (typeof jwt.sub === "string" && answer.sub !== jwt.sub) return false;
-  const jwtClient = [jwt.azp, jwt.client_id].find((value) => typeof value === "string" && value.length > 0);
-  if (jwtClient !== undefined && answer.client_id !== jwtClient) return false;
+  if (typeof jwt.azp !== "string" || jwt.azp.length === 0 || answer.client_id !== jwt.azp) return false;
   if (jwt.aud === undefined) return true;
   const answered = audienceList(answer.aud);
   const signed = audienceList(jwt.aud);

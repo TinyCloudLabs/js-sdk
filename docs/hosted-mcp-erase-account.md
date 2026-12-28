@@ -23,7 +23,7 @@ Identifiers (email, subject, address) stay in the ticket. Do not paste them into
 
 All state lives on the `mcp-state` volume (`TC_MCP_STATE_DIR`).
 
-**OAuth tenants (one per OpenKey subject, per surface).** The directory name is `HMAC-SHA256(TC_MCP_STATE_SECRET, "tenant:" + subject)` in hex. The same subject gives the same id on every surface; only the parent directory differs:
+**OAuth tenants (one per connected MCP app and OpenKey subject, per surface).** The server derives a subject prefix and an MCP app-specific suffix for each directory name. The erase checks active tenants and `closed-tenants/` on every surface, including directories from the earlier layout. Active tenants are under:
 
 ```text
 <state>/tenants/<id>            /mcp
@@ -56,7 +56,7 @@ The privacy contact confirms the request came from the account holder, using one
 ## 2. Map the person
 
 - **Email path.** The OpenKey operator returns every OAuth subject (`sub`) OpenKey has issued for the account to any of the five MCP resources, and every owner DID on the account (the `https://tinycloud.xyz/owner_dids` claim). The TinyCloud One operator adds the owner DID of its transcript path if the account used it. Write each owner DID in canonical form (lowercase address). **Every case needs at least one verified owner DID, because the native tenant is found by it: if no DID can be established, stop and resolve it with the OpenKey and TinyCloud One operators first. The service refuses a case without one (`400 erase_request_invalid`), so a case is never reported complete on subjects alone.**
-- **Wallet path.** The case names the verified owner DID (`did:pkh:eip155:<chain id>:<lowercase address>`) and no subjects. The erase finds OAuth tenants whose `profile.json` or pending approvals record exactly that DID, and the native tenant derived from it. A tenant that records that DID together with another, or whose files cannot be read, is left alone and counted as `ambiguous`. A tenant that never completed an approval records no owner and holds only the connector's own key and session identifiers; a wallet cannot find it. The preview reports how many such tenants exist (`withoutOwnerBinding`) so the ticket says plainly what was not reachable.
+- **Wallet path.** The case names the verified owner DID (`did:pkh:eip155:<chain id>:<lowercase address>`) and no subjects. The erase finds OAuth tenants whose `profile.json` or pending approvals record that DID, and the native tenant derived from it. For an OAuth tenant with no recorded owner, the erase uses owner bindings from other tenants with the same subject prefix on the same surface. A tenant with conflicting or unreadable bindings is left alone and counted as `ambiguous`. If no binding is available, the tenant is counted as `withoutOwnerBinding`. This can include a closed tenant that holds only a saved timezone.
 
 Record in the ticket which path was used.
 
@@ -128,7 +128,7 @@ When the reply is `erased`, put it in the ticket, and the privacy contact replie
 
 ## What the erase does not touch
 
-- Parent directories (`tenants/`, `native-tenants/`, the surface directories) and the `mcp-state` volume.
+- Parent directories (`tenants/`, `closed-tenants/`, `native-tenants/`, the surface directories) and the `mcp-state` volume.
 - `<state>/.tinycloud/native-service-key.json`, the connector's shared service identity.
 - Other people's tenants.
 - Logs. The log shipper forwards only allowlisted event names and codes, with no subject, address or path. The erase writes its outcome as counts only.

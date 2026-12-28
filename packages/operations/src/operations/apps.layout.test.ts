@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { evaluateOperationAuthority } from "../authority.js";
+import { evaluateOperationAuthority, validateExactCapabilities } from "../authority.js";
 import type { AppsPermission } from "../tc-apps/kv.js";
 import { additionalDelegationsPath, writeJsonAtomic } from "../state.js";
 import { tcAppsApprovalReason, tcAppsPermissionKind } from "../tc-apps.js";
-import { parseKey, parsePrefix } from "../tc-apps/layout.js";
+import { legacyApp, newApp, parseKey, parsePrefix } from "../tc-apps/layout.js";
+import { checkCopyKinds } from "../tc-apps/copy.js";
 import { definition, DEFAULT_SPACE, type FakeKv, FakeSql, fixture, SPACE, withGrants, withSql, write } from "./apps.fixtures.js";
 
 const ID = "xyz.tinycloud.tinyapps.";
@@ -26,6 +27,39 @@ const createBooks = [
 ];
 
 describe("personal apps key grammar", () => {
+  test("catalog and index-stale are storage folders, never TinyCloud app names", () => {
+    const write = definition("write");
+    const query = definition("query");
+    const etag = `"blake3-${"0".repeat(64)}"`;
+    for (const app of ["catalog", "index-stale"]) {
+      expect(newApp(app)).toBe(false);
+      expect(legacyApp(app)).toBe(false);
+      for (const layout of ["new", "legacy"] as const) {
+        const legacy = layout === "legacy";
+        const folder = legacy ? `${OLDER_ROOT}${app}/` : `${ID}${app}/`;
+        const key = `${folder}read/2026-11/dune`;
+        const catalog = legacy ? `${OLDER_ROOT}catalog/${app}` : `${folder}catalog`;
+        const scope = legacy ? DEFAULT_SPACE : SPACE;
+        expect(parseKey(key)).toBeUndefined();
+        expect(parseKey(catalog)).toBeUndefined();
+        expect(write.input.safeParse({ ops: [{ op: "put", key, value: { data: { title: "Dune" } } }] }).success).toBe(false);
+        for (const match of [{}, { etag }]) {
+          expect(write.input.safeParse({ ops: [{ op: "put", key: catalog, value: { ...booksApp, app }, ...match }] }).success).toBe(false);
+        }
+        expect(query.input.safeParse({ layout, kinds: [{ app, kind: "read" }], sql: "SELECT 1" }).success).toBe(false);
+        expect(tcAppsPermissionKind(kvScope(scope, folder))).toBeUndefined();
+        expect(tcAppsPermissionKind(kvScope(scope, folder, ALL.slice(0, 2)))).toEqual(
+          app === "catalog" ? { kind: legacy ? "legacy-catalog-read" : "discovery" } : undefined,
+        );
+        const marker = legacy ? `${OLDER_ROOT}index-stale/${app}/` : `${folder}index-stale/`;
+        expect(tcAppsPermissionKind(kvScope(scope, marker))).toBeUndefined();
+      }
+      expect(parseKey(`${DISCOVERY}${app}/entry`)).toBeUndefined();
+      expect(tcAppsPermissionKind(kvScope(SPACE, `${DISCOVERY}${app}/entry`, ["tinycloud.kv/get"]))).toBeUndefined();
+      expect(tcAppsPermissionKind({ service: "tinycloud.sql", space: SPACE, path: `${ID}${app}/index`, actions: ["tinycloud.sql/read"] })).toBeUndefined();
+    }
+  });
+
   test("accepts exactly the record, catalog, discovery and stale-marker keys of an app folder", () => {
     expect(parseKey(`${root}catalog`)).toEqual({ layout: "new", area: "catalog", app: "books" });
     expect(parseKey(`${root}catalog/read`)).toEqual({ layout: "new", area: "catalog", app: "books", kind: "read" });
@@ -238,8 +272,6 @@ describe("personal apps approvals", () => {
       expect(await definition("write").authority(context, { ops: [{ op: "put", key: record, etag: `"blake3-${"a".repeat(64)}"`, value: { data: {} } }] } as never)).toEqual([booksRoot]);
       const mixed = { keys: [record], prefixes: [`${DISCOVERY}books/`] } as never;
       expect(await definition("read").authority(context, mixed)).toEqual([discoveryGrant, kvScope(SPACE, root, ALL.slice(0, 2))]);
-      const sql = (path: string) => ({ service: "tinycloud.sql", space: SPACE, path, actions: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] });
-      expect(await definition("query").authority(context, { kinds: [{ app: "books", kind: "read" }], sql: "SELECT 1" } as never)).toEqual([booksRoot, sql(`${root}index`)]);
     });
   });
   test("permission classification rejects anything outside the connector scopes", async () => {
@@ -460,6 +492,76 @@ describe("personal apps context", () => {
 });
 
 describe("personal apps fast copy", () => {
+  for (const layout of ["new", "legacy"] as const) {
+    test(`${layout} search approval fits OpenKey even with a very long app name`, async () => {
+      await fixture(async (_kv, context) => {
+        // App identifiers have no length cap in the query input schema.
+        const input = { layout, kinds: [{ app: "a".repeat(1024), kind: "read" }], sql: "SELECT 1" };
+        const operation = definition("query");
+        const query = await operation.authority(context, operation.input.parse(input)) as AppsPermission[];
+        const reason = tcAppsApprovalReason(query)!;
+        expect(reason.length).toBeLessThan(500);
+        expect(reason).toContain("read your records in this TinyCloud app");
+        expect(reason).not.toContain(input.kinds[0]!.app);
+        const copy = layout === "legacy" ? "the shared searchable copy for all older TinyCloud apps" : "their searchable copy";
+        expect(reason).toContain(`read and change ${copy}`);
+        // The records or the copy may already have their own grant.
+        const [records, markers, sql] = query;
+        expect(tcAppsApprovalReason([records])).not.toContain("searchable copy");
+        expect(tcAppsApprovalReason([markers])).toContain("update the search status for this TinyCloud app");
+        expect(tcAppsApprovalReason([sql])).toContain(layout === "legacy" ? copy : "the searchable copy for this TinyCloud app");
+      }, null);
+    });
+
+    test(`${layout} copy approval separates record reads from marker changes and reuses a wider grant`, async () => {
+      await fixture(async (_kv, context) => {
+        const legacy = layout === "legacy";
+        const space = legacy ? DEFAULT_SPACE : SPACE;
+        const records = legacy ? `${OLDER_ROOT}books/` : root;
+        const markers = legacy ? `${OLDER_ROOT}index-stale/books/` : `${root}index-stale/`;
+        const sql = { service: "tinycloud.sql", space, path: legacy ? "xyz.tinycloud.agent-data.index" : `${root}index`, actions: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"] };
+        const input = { layout, kinds: [{ app: "books", kind: "read" }], sql: "SELECT 1" };
+        const query = await definition("query").authority(context, input) as AppsPermission[];
+        expect(query).toEqual([
+          kvScope(space, records, ALL.slice(0, 2)),
+          kvScope(space, markers, legacy ? ALL : ALL.slice(1)),
+          sql,
+        ]);
+        // Even when one marker write right is already approved, a missing
+        // marker scope must ask for both put and del together.
+        for (const alreadyApproved of ["tinycloud.kv/put", "tinycloud.kv/del"]) {
+          const missing = evaluateOperationAuthority([kvScope(space, markers, [alreadyApproved])], query).missing;
+          expect(missing.find(({ path }) => path === markers)?.actions).toEqual(
+            expect.arrayContaining(["tinycloud.kv/put", "tinycloud.kv/del"]),
+          );
+        }
+        expect(validateExactCapabilities(query)).toBeDefined();
+        const copy = legacy ? "the shared searchable copy for all older TinyCloud apps" : "their searchable copy";
+        expect(tcAppsApprovalReason(query)).toBe(`Lets this MCP app read your records in the "books" TinyCloud app. It can also read and change ${copy}. This approval doesn't let it change or delete your original records.`);
+        const wider = kvScope(space, legacy ? OLDER_ROOT : root);
+        expect(evaluateOperationAuthority([wider, sql], query).satisfied).toBe(true);
+        const edit = { ops: [{ op: "put", key: `${records}read/2026-11/2026-11-03T1200-dune`, value: { data: { title: "Dune" } } }] };
+        const writePlan = await definition("write").authority(withGrants(context, query), edit) as AppsPermission[];
+        expect(evaluateOperationAuthority(query, writePlan).missing).toEqual([{ ...wider, actions: [...ALL].sort() }]);
+      }, null);
+    });
+  }
+
+  test("legacy refresh lists only that app's markers and rebuilds when a marker is present", async () => {
+    await fixture(async (_kv, _context, legacy) => {
+      const prefix = `${OLDER_ROOT}books/read/`;
+      const key = `${prefix}2026-11/2026-11-03T1200-dune`;
+      legacy.seed(key, { data: { title: "Dune" } });
+      legacy.seed(`${OLDER_ROOT}index-stale/books/read`, { since: "2026-11-03" });
+      const sql = new FakeSql();
+      sql.rows.set(key, { data: { title: "Earlier title" } });
+      expect(await checkCopyKinds(legacy, sql.handle(), [{ app: "books", kind: "read" }], Date.now, "legacy"))
+        .toEqual({ kinds: [{ app: "books", kind: "read", records: 1 }] });
+      expect(legacy.lists.map(({ prefix }) => prefix)).toEqual([`${OLDER_ROOT}index-stale/books/`, prefix, prefix]);
+      expect(sql.rows.get(key)).toEqual({ data: { title: "Dune" } });
+    }, null);
+  });
+
   test("queries open the app's own database and keep keys relative to the app root", async () => {
     await fixture(async (kv, context) => {
       kv.seed(record, { v: 1, at: "2026-11-03", data: { title: "Dune" } });
@@ -704,6 +806,7 @@ describe("legacy personal records recovery", () => {
     expect(tcAppsPermissionKind({ service: "tinycloud.sql", space: DEFAULT_SPACE, path: "xyz.tinycloud.agent-data.index", actions: ["tinycloud.sql/read"] })).toEqual({ kind: "legacy-copy" });
     for (const permission of [
       { ...legacyGrant, space: SPACE }, { ...legacyGrant, path: `${OLDER_ROOT}books/` },
+      { ...legacyGrant, path: `${OLDER_ROOT}index-stale/` },
       { ...legacyCatalogGrant, actions: ["tinycloud.kv/put"] }, { ...legacyGrant, actions: ["tinycloud.kv/metadata"] },
     ]) expect(tcAppsPermissionKind(permission)).toBeUndefined();
     expect(tcAppsPermissionKind({ ...legacyGrant, space: "default" })).toEqual({ kind: "legacy-records" });

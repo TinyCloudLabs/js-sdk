@@ -35,5 +35,9 @@
     "@tinycloud/mcp": "0.21.12",
     "@tinycloud/vfs": "0.2.27"
   },
-  "expect": {}
+  "expect": {
+    "@tinycloud/cli": "1.33.9",
+    "@tinycloud/operations": "0.17.12",
+    "@tinycloud/mcp": "0.22.0"
+  }
 }

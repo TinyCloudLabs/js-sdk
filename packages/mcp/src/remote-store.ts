@@ -1,7 +1,7 @@
-import { sameTinyCloudNode } from "@tinycloud/sdk-core";
+import { buildSpaceUri, sameTinyCloudNode } from "@tinycloud/sdk-core";
 import { admitOwnerRenewalLease, RENEWAL_LEASE_ORIGINAL_EXPIRED, RENEWAL_RENEWER_CHANGED } from "@tinycloud/sdk-core/delegations/renewal";
 import { RENEWAL_ADMISSION_LEAD_MS, verifyOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal-receipt";
-import { createHmac, createPrivateKey, randomBytes, sign, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, randomBytes, sign, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, readdir, rename, rm, rmdir, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -61,6 +61,7 @@ import {
 } from "./owner-record.js";
 import { retryReadOnConnectionReset } from "./node-keep-alive.js";
 import { TC_APPS_CATALOG_READ_ACTIONS, TC_APPS_DISCOVERY_ROOT } from "@tinycloud/operations/tc-apps";
+import type { McpAppConnectionAnswer, McpAppConnectionChecker } from "./mcp-app-connection.js";
 import type { OAuthGrantPuller } from "./oauth-grant.js";
 import { tenantFence } from "./tenant-fence.js";
 
@@ -115,19 +116,45 @@ export const TASK_LEASE_SECONDS = BOOTSTRAP_LEASE_SECONDS;
  * renewal lease (TC-4600): secrets are never renewed by default.
  */
 export const DEFAULT_SECRET_GRANT_EXPIRY = "1h";
-/** The longest a secrets grant may be configured to last: the SDK's per-window secret-key cap, seven days. */
-export const MAX_SECRET_GRANT_SECONDS = 7 * 86_400;
-/** The longest renewal lease a secrets grant may carry, when its owner opted into one: 30 days. */
-export const SENSITIVE_MAX_LEASE_SECONDS = 30 * 86_400;
+/** The longest a grant that reaches secrets or decryption may last: one hour. */
+export const MAX_SECRET_GRANT_SECONDS = 3_600;
+/** How far a signed secrets grant may end past its lifetime: the clocks of the server and OpenKey differ. */
+const SECRET_GRANT_CLOCK_SKEW_SECONDS = 60;
+/** One tenant's directory name: 64 hex for the person, 64 for the person's connection of one MCP app. */
+const TENANT_ID = /^[a-f0-9]{128}$/;
+/** A tenant in the layout of versions up to 0.21. Never used; only closed. */
+const EARLIER_TENANT_ID = /^[a-f0-9]{64}$/;
+/** A closed tenant: its former name, when it was closed (ms), and a random suffix. */
+const CLOSED_TENANT = /^[a-f0-9]{64}(?:[a-f0-9]{64})?\.([0-9]{13})\.[a-f0-9]{8}$/;
+/** How long closing a tenant waits for the work still using it. */
+const CLOSE_DRAIN_MS = 5_000;
+/** How often closed tenants the node has not confirmed are tried again. */
+const CLOSED_SWEEP_INTERVAL_MS = 3_600_000;
+/** Backoff when a rate-limited node does not supply Retry-After. */
+const RATE_LIMIT_WAIT_MS = 60_000;
+/** How long one try of `beforeKeyRetired` may take. */
+const BEFORE_RETIRE_TIMEOUT_MS = 30_000;
+/** How often a refused question is logged for one tenant. */
+const REFUSAL_LOG_MS = 86_400_000;
+/** How long OpenKey's answer about a connection is reused, for the access token it was asked for only. */
+const ADMISSION_REUSE_MS = 30_000;
+/** How long that answer still counts while OpenKey does not answer. */
+const ADMISSION_TOLERANCE_MS = 60_000;
+const MAX_ADMISSIONS = 10_000;
+/** How long a connection OpenKey gave no answer about goes without another question from a call. */
+const ADMISSION_RETRY_MS = 5_000;
+/** The background check of every connection that holds approvals: the first after startup, then at this interval. */
+const CONNECTION_REVIEW_DELAY_MS = 60_000;
+const CONNECTION_REVIEW_INTERVAL_MS = 15 * 60_000;
+const CONNECTION_REVIEW_SPACING_MS = 100;
 /** Idle tenants become eligible before seven days to leave time for the sweep and retries. */
 export const TENANT_IDLE_MS = 6 * 86_400_000;
 /** First sweep after startup, then on an hourly cadence without overlapping passes. */
 const IDLE_SWEEP_DELAY_MS = 60_000;
 const IDLE_SWEEP_INTERVAL_MS = 3_600_000;
 /**
- * The node allows 10 `POST /session/retire` a minute per client IP, and a sweep spends one per tenant (more when it
- * retries). The sweep leaves this long (ms) per request before the next one, and stops its retires for the pass at the
- * first 429, so a large sweep never runs into the limit. The rest wait for the next pass.
+ * The node allows 10 `POST /session/retire` a minute per client IP. All five surfaces leave this interval between
+ * sends to each destination, including additional chunks and retries. Other callers may still spend the node's limit.
  */
 const RETIRE_SPACING_MS = 6_500;
 /** A pending link for an already-active holder must leave time to retire that holder by day seven. */
@@ -165,6 +192,30 @@ const PERSONAL_CATALOG_PERMISSION: PermissionEntry = {
 /** Negative-cache TTL (ms) after OpenKey reports no pre-approved single-consent grant. */
 const OAUTH_GRANT_MISS_TTL_MS = 30_000;
 
+/** One person's connection of one MCP app (an OAuth client) at this address: the holder of one session key and its approvals. */
+export interface ConnectedMcpApp {
+  readonly subject: string;
+  readonly clientId: string;
+}
+
+/** What a tenant records about the connection it belongs to. */
+interface StoredConnection extends ConnectedMcpApp {
+  readonly version: 1;
+  /** OpenKey's value for the person's current approval of this MCP app; absent until OpenKey has given one. */
+  readonly consent?: string;
+}
+
+/** `ended`: the person withdrew the MCP app's access. `unavailable`: OpenKey, or this server, cannot tell now. */
+export type McpAppAdmission = "admitted" | "ended" | "unavailable";
+
+/** OpenKey could not say how the connection stands, so nothing is handed out for it. */
+export class ConnectionUnavailableError extends Error {
+  constructor() {
+    super("The connection's standing is unavailable.");
+    this.name = "ConnectionUnavailableError";
+  }
+}
+
 export interface OAuthBootstrapAsk {
   readonly sessionDid: string;
   readonly sessionJwk: { readonly kty: "OKP"; readonly crv: "Ed25519"; readonly x: string };
@@ -199,14 +250,28 @@ export interface RemoteStoreConfig {
    */
   readonly delegationExpiry: string;
   /**
-   * Lifetime of a scoped grant that reaches secrets or decryption (`isSensitivePermissions`). Defaults to 1 hour, at
-   * most 7 days. It asks for no renewal lease.
+   * Lifetime of a scoped grant that reaches secrets or decryption (`isSensitivePermissions`). Default and maximum:
+   * one hour. It asks for no renewal lease.
    */
   readonly secretDelegationExpiry?: string;
   /** Lifetime of the signed connection (bootstrap) grant, which may carry an approved renewal lease. Defaults to 30 days. */
   readonly bootstrapDelegationExpiry?: string;
-  /** Minimum time between the idle sweep's retire requests to the node; defaults to the node's limit of 10 a minute. */
+  /** Asks OpenKey how a connection stands. The hosted server always sets it; without it connections are not checked. */
+  readonly mcpAppConnection?: McpAppConnectionChecker;
+  /**
+   * Work that needs a closed or idle tenant's key once more, done right before the key is retired. No call uses the
+   * tenant any more. It can run again after it succeeded: when the server stopped, or the node did not confirm the
+   * retirement. When it throws or runs into `signal`, the key is kept and a later pass tries again.
+   */
+  readonly beforeKeyRetired?: (stateRoot: string, signal: AbortSignal) => Promise<void>;
+  /** Told that a tenant is about to close, so responses still streaming to its MCP app can be ended. */
+  readonly onTenantClosing?: (stateRoot: string) => void;
+  /** End Events state when the sign-in or stored authority ends, even if its directory stays in place. */
+  readonly onEventAuthorizationEnded?: (stateRoot: string) => void;
+  /** Minimum time between the sweeps' retire requests to the node; defaults to the node's limit of 10 a minute. */
   readonly retireSpacingMs?: number;
+  /** Shared by the hosted surfaces so a restart retains the destination's next retire slot. Defaults to stateDir. */
+  readonly retireStateDir?: string;
   /** How long a call waits for an approval result being stored before saying so; defaults to 12 s. */
   readonly claimWaitMs?: number;
   /** How long a connect call waits for the node to confirm the stored session; defaults to 10 s. */
@@ -368,6 +433,7 @@ export type IdleRetirementFailure =
   | "server_error"
   | "bad_response"
   | "failed"
+  | "unfinished_work"
   | "local_state";
 
 /** How one idle tenant's removal ended: removed (confirmed, or the node held nothing live), or why it was kept. */
@@ -375,7 +441,7 @@ type IdleRemoval = "retired" | "nothing_live" | IdleRetirementFailure;
 
 class IdleRetirementUnconfirmedError extends Error {
   readonly reason: IdleRetirementFailure;
-  constructor(reason: IdleRetirementFailure) {
+  constructor(reason: IdleRetirementFailure, readonly retryAt?: number) {
     super("Node did not record session retirement.");
     this.name = "IdleRetirementUnconfirmedError";
     this.reason = reason;
@@ -467,16 +533,28 @@ export class RemoteTenantStore {
   readonly #polls = new Map<string, { readonly stateRoot: string; timer: NodeJS.Timeout }>();
   /** state root -> last verified approval or successful authenticated use (ms). */
   readonly #lastCalls = new Map<string, number>();
+  /** state root and access token hash -> when OpenKey was last asked and the call admitted (performance.now()). */
+  readonly #admissions = new Map<string, { at: number; consent: string | null | undefined }>();
+  /** state root -> when a call's question to OpenKey last went without an answer (performance.now()). */
+  readonly #unansweredAt = new Map<string, number>();
+  /** tenant state root -> when a refused question about it was last logged. */
+  readonly #refusalLoggedAt = new Map<string, number>();
+  /** state root -> the last question to OpenKey about that connection, and what was done with its answer. */
+  readonly #connectionQueues = new Map<string, Promise<unknown>>();
   /** Serialize durable updates to a tenant's idle markers and approval exposures. */
   readonly #idleSignalWrites = new Map<string, Promise<void>>();
   readonly #liveExposureUntil = new Map<string, number>();
   readonly #idleRemovals = new Map<string, Promise<IdleRemoval>>();
   #sweepTimer?: NodeJS.Timeout;
   #sweeping?: Promise<number>;
+  #closingTimer?: NodeJS.Timeout;
+  #closingRetryAt = Infinity;
+  #closing?: Promise<number>;
+  #reviewTimer?: NodeJS.Timeout;
+  #reviewing?: Promise<void>;
   #closed = false;
-  /** `performance.now()` before which the sweep sends no further retire request. */
-  #retireNotBefore = 0;
-  #wakePacing?: () => void;
+  readonly #retireLedger: string;
+  readonly #wakePacing = new Set<() => void>();
   readonly #endpoints: OpenKeyEndpoints;
   readonly #taskGrantLifetimeSeconds: number;
   readonly #secretGrantLifetimeSeconds: number;
@@ -489,6 +567,7 @@ export class RemoteTenantStore {
 
   constructor(config: RemoteStoreConfig) {
     this.#config = config;
+    this.#retireLedger = join(config.retireStateDir ?? config.stateDir, "retire-pacing.json");
     const openkeyOrigin = new URL(config.openkeyHost).origin;
     const openkeyApiOrigin = new URL(
       config.openkeyApiHost ?? (openkeyOrigin === "https://openkey.so" ? "https://api.openkey.so" : openkeyOrigin),
@@ -505,11 +584,13 @@ export class RemoteTenantStore {
     this.#taskGrantLifetimeSeconds = lifetimeSeconds(config.delegationExpiry);
     this.#secretGrantLifetimeSeconds = lifetimeSeconds(config.secretDelegationExpiry ?? DEFAULT_SECRET_GRANT_EXPIRY);
     if (this.#secretGrantLifetimeSeconds > MAX_SECRET_GRANT_SECONDS) {
-      throw new Error("TC_MCP_SECRET_DELEGATION_EXPIRY must be at most 7 days (7d).");
+      throw new Error("TC_MCP_SECRET_DELEGATION_EXPIRY must be at most one hour (1h).");
     }
     this.#bootstrapGrantLifetimeSeconds = lifetimeSeconds(config.bootstrapDelegationExpiry ?? DEFAULT_BOOTSTRAP_GRANT_EXPIRY);
     this.#requester = deriveRequesterKey(config.stateSecret, config.requesterLabel ?? "hosted");
     this.#scheduleSweep(IDLE_SWEEP_DELAY_MS);
+    this.#scheduleClosing(0);
+    if (config.mcpAppConnection !== undefined) this.#scheduleReview(CONNECTION_REVIEW_DELAY_MS);
   }
 
   #scheduleSweep(delay: number): void {
@@ -522,6 +603,32 @@ export class RemoteTenantStore {
         });
     }, delay);
     this.#sweepTimer.unref();
+  }
+
+  #scheduleClosing(delay: number): void {
+    if (this.#closed) return;
+    clearTimeout(this.#closingTimer);
+    this.#closingTimer = setTimeout(() => {
+      this.#closingTimer = undefined;
+      void this.sweepClosedTenants()
+        .catch(() => writeDiagnostic("closing sweep failed"))
+        .finally(() => {
+          // A newly closed tenant gets an immediate pass, regardless of earlier tenants' destinations.
+          if (!this.#closingTimer) this.#scheduleClosing(Math.max(1_000, Math.min(CLOSED_SWEEP_INTERVAL_MS, this.#closingRetryAt - Date.now())));
+        });
+    }, delay);
+    this.#closingTimer.unref();
+  }
+
+  #scheduleReview(delay: number): void {
+    this.#reviewTimer = setTimeout(() => {
+      void this.reviewConnections()
+        .catch(() => writeDiagnostic("connection review failed"))
+        .finally(() => {
+          if (!this.#closed) this.#scheduleReview(CONNECTION_REVIEW_INTERVAL_MS);
+        });
+    }, delay);
+    this.#reviewTimer.unref();
   }
 
   async nativeServiceIdentity(): Promise<NativeServiceIdentity> {
@@ -777,13 +884,23 @@ export class RemoteTenantStore {
     }));
   }
 
-  tenantStateRoot(subject: string): string {
-    return join(this.#config.stateDir, "tenants", this.#tenantId(subject));
+  tenantStateRoot(app: ConnectedMcpApp): string {
+    return join(this.#config.stateDir, "tenants", this.#tenantId(app));
   }
 
   /** The directory holding this surface's OAuth tenants. */
   get tenantsDirectory(): string {
     return join(this.#config.stateDir, "tenants");
+  }
+
+  /** The directory holding tenants that were closed and wait for the node to retire their keys. */
+  get closedTenantsDirectory(): string {
+    return join(this.#config.stateDir, "closed-tenants");
+  }
+
+  /** What every tenant name of one person starts with, open or closed, whatever MCP apps they connected. */
+  tenantNamePrefixes(subject: string): string[] {
+    return [this.#personId(subject), this.#earlierTenantId(subject)];
   }
 
   /** The directory holding native tenants (the hosted `/mcp` surface only). */
@@ -797,15 +914,17 @@ export class RemoteTenantStore {
    * Nothing in memory outlives the files.
    */
   forgetTenant(stateRoot: string): void {
+    this.#config.onEventAuthorizationEnded?.(stateRoot);
     const prefix = `${stateRoot}/`;
     const tenantId = basename(stateRoot);
     for (const map of [
       this.#clearing, this.#activeSessions, this.#approvalEpochs, this.#scopedClearing, this.#clearedScoped,
       this.#approvalProcessing, this.#bootstrapProcessing, this.#bootstrapStoredAt, this.#oauthGrantClaims, this.#oauthGrantMissUntil, this.#lastCalls,
-      this.#idleSignalWrites, this.#liveExposureUntil, this.#droppedNativeGrants,
+      this.#idleSignalWrites, this.#liveExposureUntil, this.#droppedNativeGrants, this.#unansweredAt, this.#refusalLoggedAt,
     ] as Array<Map<string, unknown>>) map.delete(stateRoot);
     this.#renewalRequired.delete(stateRoot);
     this.#initializing.delete(tenantId);
+    for (const key of [...this.#admissions.keys()]) if (key.startsWith(`${stateRoot}\n`)) this.#admissions.delete(key);
     for (const key of [...this.#sessionChecks.keys()]) if (key.startsWith(`["${stateRoot}",`)) this.#sessionChecks.delete(key);
     for (const key of [...this.#pendingWrites.keys()]) if (key.startsWith(`["${tenantId}",`)) this.#pendingWrites.delete(key);
     for (const map of [this.#linkCreations, this.#collections] as Array<Map<string, unknown>>) {
@@ -819,20 +938,285 @@ export class RemoteTenantStore {
   }
 
   /** Prepare only this authenticated account's profile before its first operation. */
-  async initializeTenant(subject: string): Promise<string> {
-    return tenantFence.scope(async () => (await this.#ensureTenant(subject)).stateRoot);
+  async initializeTenant(app: ConnectedMcpApp): Promise<string> {
+    return tenantFence.scope(async () => (await this.#ensureTenant(app)).stateRoot);
   }
-  /** Fast, local-only check of whether this tenant already holds a stored session (no network probe). */
+
+  /**
+   * Whether a call with this verified access token may use what is stored for its connection. OpenKey is asked first,
+   * and approvals given under an earlier connection are closed before the call goes on.
+   */
+  async admitMcpApp(
+    app: ConnectedMcpApp,
+    accessToken: string,
+    /** Called with the consent this request was admitted under; undefined for token-only, null for no sign-in. */
+    onAdmitted?: (consent: string | null | undefined) => void,
+  ): Promise<McpAppAdmission> {
+    if (this.#config.mcpAppConnection === undefined) {
+      onAdmitted?.(undefined);
+      return "admitted";
+    }
+    const stateRoot = this.tenantStateRoot(app);
+    const key = `${stateRoot}\n${createHash("sha256").update(accessToken).digest("hex")}`;
+    const reuse = (withinMs: number): boolean => {
+      const entry = this.#admissions.get(key);
+      if (entry === undefined || performance.now() - entry.at >= withinMs) return false;
+      onAdmitted?.(entry.consent);
+      return true;
+    };
+    // Settled without a question: this token was admitted moments ago, or OpenKey gave no answer moments ago.
+    const settled = (): McpAppAdmission | undefined => {
+      if (reuse(ADMISSION_REUSE_MS)) return "admitted";
+      const unansweredAt = this.#unansweredAt.get(stateRoot);
+      if (unansweredAt === undefined || performance.now() - unansweredAt >= ADMISSION_RETRY_MS) return undefined;
+      return reuse(ADMISSION_TOLERANCE_MS) ? "admitted" : "unavailable";
+    };
+    const known = settled();
+    if (known !== undefined) return known;
+    return this.#askConnection(app, async (answer, askedAt, storedConsent) => {
+      if (answer === "unavailable" || (answer === "refused" && storedConsent !== undefined)) {
+        this.#unansweredAt.delete(stateRoot);
+        if (this.#unansweredAt.size >= MAX_ADMISSIONS) this.#unansweredAt.delete(this.#unansweredAt.keys().next().value!);
+        this.#unansweredAt.set(stateRoot, performance.now());
+        return reuse(ADMISSION_TOLERANCE_MS) ? "admitted" : "unavailable";
+      }
+      this.#unansweredAt.delete(stateRoot);
+      if (typeof answer !== "string") {
+        if (!await this.#applyConsent(app, storedConsent, answer.consent)) return "unavailable";
+        if (answer.consent === null) return "ended";
+      }
+      this.#admissions.delete(key);
+      if (this.#admissions.size >= MAX_ADMISSIONS) this.#admissions.delete(this.#admissions.keys().next().value!);
+      const consent = answer === "refused" ? undefined : answer.active ? answer.consent : null;
+      this.#admissions.set(key, { at: askedAt, consent });
+      onAdmitted?.(consent);
+      return "admitted";
+    }, settled);
+  }
+
+  /**
+   * Whether a change notice may go out for this connection now. `unknown` sends nothing and asks again later.
+   */
+  async mcpAppMayBeNotified(app: ConnectedMcpApp, registered?: { readonly consent?: string }): Promise<"open" | "ended" | "unknown"> {
+    if (this.#config.mcpAppConnection === undefined) return "open";
+    return this.#askConnection(app, async (answer, _at, storedConsent) => {
+      if (typeof answer === "string") return "unknown";
+      const expected = registered === undefined ? storedConsent : registered.consent;
+      return answer.active && answer.consent !== null && answer.consent === expected ? "open" : "ended";
+    });
+  }
+
+  /**
+   * Ask OpenKey about one connection and act on the answer before anyone else asks about the same one, so an answer
+   * is never acted on after a later one. `settled` may answer without asking once the wait for earlier questions ends.
+   */
+  async #askConnection<T>(
+    app: ConnectedMcpApp,
+    act: (answer: McpAppConnectionAnswer, askedAt: number, storedConsent: string | undefined) => Promise<T>,
+    settled: () => T | undefined = () => undefined,
+  ): Promise<T> {
+    const stateRoot = this.tenantStateRoot(app);
+    const asking = (this.#connectionQueues.get(stateRoot) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+      const known = settled();
+      if (known !== undefined) return known;
+      const askedAt = performance.now();
+      const answer = await this.#config.mcpAppConnection!.ask(app.subject, app.clientId);
+      const storedConsent = answer === "unavailable" ? undefined : (await this.#storedConnection(stateRoot))?.consent;
+      if (typeof answer !== "string" && (answer.consent !== storedConsent || !answer.active)) {
+        this.#config.onEventAuthorizationEnded?.(stateRoot);
+        for (const [key, admission] of this.#admissions) {
+          if (!key.startsWith(`${stateRoot}\n`)) continue;
+          if (answer.consent !== storedConsent) this.#admissions.delete(key);
+          else admission.consent = null; // Same consent, but no remaining sign-in may receive notices.
+        }
+      }
+      // OpenKey answered for these IDs before: worth a look, such as an MCP app that may no longer ask for MCP access.
+      if (answer === "refused" && askedAt - (this.#refusalLoggedAt.get(stateRoot) ?? -Infinity) >= REFUSAL_LOG_MS &&
+        storedConsent !== undefined) {
+        this.#refusalLoggedAt.set(stateRoot, askedAt);
+        writeDiagnostic("connection check refused for an MCP app it was answered for before: approvals kept until idle");
+      }
+      return act(answer, askedAt, storedConsent);
+    });
+    this.#connectionQueues.set(stateRoot, asking);
+    try {
+      return await asking;
+    } finally {
+      if (this.#connectionQueues.get(stateRoot) === asking) this.#connectionQueues.delete(stateRoot);
+    }
+  }
+
+  /**
+   * Bring a tenant in line with the person's current approval of its MCP app. Stored approvals stay only under the value
+   * they were given under. With another value, none, or approvals kept without one, the tenant is closed. A tenant that
+   * holds no approvals and no value yet keeps its key: OpenKey may be asking the person to sign for it right now.
+   * False when work still using the tenant kept it from closing.
+   */
+  async #applyConsent(app: ConnectedMcpApp, storedConsent: string | undefined, consent: string | null, record = true): Promise<boolean> {
+    const stateRoot = this.tenantStateRoot(app);
+    if (storedConsent === undefined ? await this.#holdsApprovals(stateRoot) : storedConsent !== consent) {
+      if (!await this.#closeTenant(stateRoot)) return false;
+      writeDiagnostic("connection ended: approvals closed");
+    } else if (storedConsent !== undefined) {
+      return true;
+    }
+    if (record && consent !== null) await this.#recordConsent(app, consent);
+    return true;
+  }
+
+  async #recordConsent(app: ConnectedMcpApp, consent: string): Promise<void> {
+    await tenantFence.scope(async () => {
+      const { stateRoot } = await this.#ensureTenant(app);
+      await secureWrite(this.#connectionPath(stateRoot), { version: 1, subject: app.subject, clientId: app.clientId, consent } satisfies StoredConnection);
+    });
+  }
+
+  /** The stored connection, or null when the tenant has none that can be read. */
+  async #storedConnection(stateRoot: string): Promise<StoredConnection | null> {
+    const stored = await readJson<unknown>(this.#connectionPath(stateRoot)).catch((error: unknown) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    if (!isRecord(stored) || stored.version !== 1) return null;
+    const { subject, clientId, consent } = stored;
+    if (typeof subject !== "string" || subject === "" || typeof clientId !== "string" || clientId === "") return null;
+    if (consent === undefined) return { version: 1, subject, clientId };
+    return typeof consent === "string" ? { version: 1, subject, clientId, consent } : null;
+  }
+
+  /** Whether a tenant holds a session or a grant, or has asked for one that could still arrive. */
+  async #holdsApprovals(stateRoot: string): Promise<boolean> {
+    if (await fileModifiedAt(this.#sessionPath(stateRoot)) !== undefined ||
+      await fileModifiedAt(this.#additionalPath(stateRoot)) !== undefined) return true;
+    return (await entriesOf(this.#pendingDirectory(stateRoot))).length > 0;
+  }
+
+  /**
+   * Take a tenant out of use for good. Its directory moves aside in one step once no work writes to it any more, so
+   * its key and approvals are never read again, also after a restart; the closing sweep then retires the key at the
+   * node and deletes them. False when work still using the tenant did not end in time; nothing has changed then.
+   */
+  async #closeTenant(stateRoot: string): Promise<boolean> {
+    await this.#idleRemovals.get(stateRoot);
+    this.#config.onTenantClosing?.(stateRoot);
+    if (!await tenantFence.fence([stateRoot], CLOSE_DRAIN_MS)) return false;
+    try {
+      await mkdir(this.closedTenantsDirectory, { recursive: true, mode: 0o700 });
+      await rename(stateRoot, join(
+        this.closedTenantsDirectory,
+        `${basename(stateRoot)}.${String(Date.now()).padStart(13, "0")}.${randomBytes(4).toString("hex")}`,
+      ));
+    } catch (error) {
+      if (!(isRecord(error) && error.code === "ENOENT")) throw error;
+    } finally {
+      this.forgetTenant(stateRoot);
+      tenantFence.release([stateRoot]);
+    }
+    this.#scheduleClosing(0);
+    return true;
+  }
+
+  /**
+   * Close every tenant left in the earlier layout, then retire every closed tenant's key at
+   * the node and delete its custody. A tenant the node does not confirm stays closed and is tried again.
+   * Resolves to the number of tenants finished.
+   */
+  async sweepClosedTenants(): Promise<number> {
+    this.#closing ??= this.#sweepClosed().finally(() => {
+      this.#closing = undefined;
+    });
+    return this.#closing;
+  }
+
+  async #sweepClosed(): Promise<number> {
+    this.#closingRetryAt = Infinity;
+    for (const name of await entriesOf(this.tenantsDirectory)) {
+      if (EARLIER_TENANT_ID.test(name) && !await this.#closeTenant(join(this.tenantsDirectory, name))) {
+        writeDiagnostic("earlier tenant not closed yet");
+      }
+    }
+    let finished = 0;
+    const tried = new Set<string>();
+    const paused = new Map<string, RetireSlot>();
+    for (;;) {
+      // Include arrivals during the batch without rereading the whole backlog after each tenant.
+      const previous = tried.size;
+      for (const name of await entriesOf(this.closedTenantsDirectory)) {
+        if (this.#closed) return finished;
+        if (!CLOSED_TENANT.test(name) || tried.has(name)) continue;
+        tried.add(name);
+        const stateRoot = join(this.closedTenantsDirectory, name);
+        const outcome = await tenantFence.scope(async () => {
+          tenantFence.touch(stateRoot);
+          // A keyless tenant can finish custody cleanup only if removal left its durable fence.
+          if (await fileModifiedAt(this.#keyPath(stateRoot)) !== undefined ||
+              await fileModifiedAt(this.#retiringPath(stateRoot)) !== undefined) {
+            return this.#removeTenant(stateRoot, paused);
+          }
+          return this.#pruneEmptyCustodyDirectories(stateRoot);
+        }, { fresh: true }).catch((error: unknown): IdleRetirementFailure => {
+          if (!(error instanceof IdleRetirementUnconfirmedError)) return "local_state";
+          if (error.retryAt !== undefined) this.#closingRetryAt = Math.min(this.#closingRetryAt, error.retryAt);
+          return error.reason;
+        });
+        if (outcome === "retired" || outcome === "nothing_live") {
+          finished++;
+          writeDiagnostic("closed tenant removed");
+        } else if (outcome !== undefined) {
+          writeDiagnostic(`closed tenant retirement not confirmed: reason=${outcome}`);
+        }
+        this.forgetTenant(stateRoot);
+      }
+      if (tried.size === previous) return finished;
+    }
+  }
+
+  /**
+   * Ask OpenKey about every connection that holds approvals and close those the person has ended, for MCP apps that
+   * never call again. Only OpenKey's own answer closes anything. A question it refuses is asked again in the next pass;
+   * when it does not answer at all, the rest of this pass waits for the next one too.
+   */
+  async reviewConnections(): Promise<void> {
+    this.#reviewing ??= this.#reviewEach().finally(() => {
+      this.#reviewing = undefined;
+    });
+    return this.#reviewing;
+  }
+
+  async #reviewEach(): Promise<void> {
+    if (this.#config.mcpAppConnection === undefined) return;
+    for (const name of await entriesOf(this.tenantsDirectory)) {
+      if (this.#closed) return;
+      const stateRoot = join(this.tenantsDirectory, name);
+      if (!TENANT_ID.test(name) || !await this.#holdsApprovals(stateRoot)) continue;
+      const app = await this.#storedConnection(stateRoot);
+      if (app === null || this.tenantStateRoot(app) !== stateRoot) continue;
+      const answered = await this.#askConnection(app, async (answer, _at, storedConsent) => {
+        if (typeof answer !== "string") await this.#applyConsent(app, storedConsent, answer.consent, false);
+        return answer !== "unavailable";
+      });
+      if (!answered) return;
+      await sleep(CONNECTION_REVIEW_SPACING_MS, undefined, { ref: false });
+    }
+  }
+
   /**
    * Ensure a tenant's Ed25519 session key exists and return ONLY its public JWK and
    * initial bootstrap permissions so OpenKey can sign the grant during OAuth consent (TC-2170).
+   * Approvals of an ended connection are closed first, so the key OpenKey signs for is one that stays. Usually the
+   * person has not approved the MCP app yet; that keeps a key nobody has signed for, so a repeated request gets it again.
    */
   async prepareOAuthBootstrap(
-    subject: string,
+    app: ConnectedMcpApp,
     options: { readonly includePersonalCatalog?: boolean } = {},
   ): Promise<OAuthBootstrapAsk> {
+    if (this.#config.mcpAppConnection !== undefined) {
+      const ready = await this.#askConnection(app, async (answer, _at, storedConsent) =>
+        typeof answer === "string" ? answer === "refused" && storedConsent === undefined : this.#applyConsent(app, storedConsent, answer.consent));
+      if (!ready) throw new ConnectionUnavailableError();
+    }
     return tenantFence.scope(async () => {
-      const tenant = await this.#ensureTenant(subject);
+      const tenant = await this.#ensureTenant(app);
       const { kty, crv, x } = tenant.jwk;
       if (kty !== "OKP" || crv !== "Ed25519" || typeof x !== "string" || x.length === 0) {
         throw new Error("Tenant session key is not a valid Ed25519 JWK.");
@@ -859,14 +1243,14 @@ export class RemoteTenantStore {
    * tenant does not yet have a stored session. Returns true when a valid session is now stored.
    */
   async claimOAuthGrant(
-    subject: string,
+    app: ConnectedMcpApp,
     ownerDids: readonly string[],
     grantPuller: OAuthGrantPuller,
     accessToken: string,
   ): Promise<boolean> {
-    if (await this.hasStoredSession(subject)) return true;
+    if (await this.hasStoredSession(app)) return true;
     return tenantFence.scope(async () => {
-      const tenant = await this.#ensureTenant(subject);
+      const tenant = await this.#ensureTenant(app);
       const missUntil = this.#oauthGrantMissUntil.get(tenant.stateRoot);
       if (missUntil !== undefined && performance.now() < missUntil) return false;
 
@@ -877,6 +1261,10 @@ export class RemoteTenantStore {
         const pulled = await grantPuller.pull(accessToken, tenant.sessionDid);
         if (pulled === null) {
           this.#oauthGrantMissUntil.set(tenant.stateRoot, performance.now() + OAUTH_GRANT_MISS_TTL_MS);
+          return false;
+        }
+        if (pulled.subject !== app.subject || pulled.clientId !== app.clientId || pulled.audience !== this.#config.publicUrl.toString()) {
+          writeDiagnostic("oauth grant refused: reason=other_connection");
           return false;
         }
         try {
@@ -891,20 +1279,14 @@ export class RemoteTenantStore {
           if (pulled.renewal !== undefined) {
             await this.#admitRenewal(tenant, node.did, session, pulled.renewal, approvedHost);
           }
+          if (!await this.#grantStillWanted(app)) return false;
           const profile = await readJson<Record<string, unknown>>(this.#profilePath(tenant.stateRoot));
           await secureWrite(this.#profilePath(tenant.stateRoot), {
             ...profile,
             ownerDid: normalizeDid(node.did),
             spaceId: session.spaceId,
           });
-          await secureWrite(this.#sessionPath(tenant.stateRoot), {
-            authMethod: "openkey",
-            ...session,
-            activatedHosts: [new URL(approvedHost).origin],
-            ...(pulled.renewal === undefined ? {} : { renewal: pulled.renewal }),
-          });
-          this.#renewalRequired.delete(tenant.stateRoot);
-          this.#activeSessions.delete(tenant.stateRoot);
+          await this.#installBootstrap(tenant.stateRoot, session, approvedHost, pulled.renewal);
           this.#oauthGrantMissUntil.delete(tenant.stateRoot);
           this.#bootstrapStoredAt.set(tenant.stateRoot, performance.now());
           return true;
@@ -920,9 +1302,23 @@ export class RemoteTenantStore {
     });
   }
 
-  async hasStoredSession(subject: string): Promise<boolean> {
+  /**
+   * Asked again right before a pulled grant is stored: the approval it came with must stand, and its value is written
+   * into the tenant first. Nothing is stored otherwise; the next call asks and pulls again.
+   */
+  async #grantStillWanted(app: ConnectedMcpApp): Promise<boolean> {
+    if (this.#config.mcpAppConnection === undefined) return true;
+    return this.#askConnection(app, async (answer, _at, storedConsent) => {
+      if (typeof answer === "string") return answer === "refused" && storedConsent === undefined;
+      if (answer.consent === null) return false;
+      if (storedConsent === undefined) await this.#recordConsent(app, answer.consent);
+      return storedConsent === undefined || storedConsent === answer.consent;
+    });
+  }
+
+  async hasStoredSession(app: ConnectedMcpApp): Promise<boolean> {
     return tenantFence.scope(async () => {
-      const stateRoot = this.tenantStateRoot(subject);
+      const stateRoot = this.tenantStateRoot(app);
       if (this.#renewalRequired.has(stateRoot)) return false;
       try {
         const raw = await readJson<Record<string, unknown>>(this.#sessionPath(stateRoot));
@@ -936,21 +1332,21 @@ export class RemoteTenantStore {
     });
   }
   /** Check stored node authority before an authenticated operation uses it. */
-  async validateTenant(subject: string, ownerDids: readonly string[]): Promise<void> {
+  async validateTenant(app: ConnectedMcpApp, ownerDids: readonly string[]): Promise<void> {
     return tenantFence.scope(async () => {
-      const tenant = await this.#ensureTenant(subject);
+      const tenant = await this.#ensureTenant(app);
       await this.#collectApprovals(tenant);
       await this.#hasValidSession(tenant, ownerDids);
     });
   }
 
-  async connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
-    return tenantFence.scope(() => this.#connectStatus(subject, ownerDids));
+  async connectStatus(app: ConnectedMcpApp, ownerDids: readonly string[]): Promise<ConnectStatus> {
+    return tenantFence.scope(() => this.#connectStatus(app, ownerDids));
   }
 
-  async #connectStatus(subject: string, ownerDids: readonly string[]): Promise<ConnectStatus> {
+  async #connectStatus(app: ConnectedMcpApp, ownerDids: readonly string[]): Promise<ConnectStatus> {
     const startedAt = performance.now();
-    const tenant = await this.#ensureTenant(subject);
+    const tenant = await this.#ensureTenant(app);
     const finishing = await this.#collectApprovals(tenant);
     // The call as a whole stays within CONNECT_BUDGET_MS: the probe gets what the collection and the claim wait left.
     const probeMs = Math.min(
@@ -978,7 +1374,7 @@ export class RemoteTenantStore {
     if (state === "unknown") return { connected: false, sessionDid: tenant.sessionDid };
     // The owner's approval was received and is still being stored: a new link would only ask them again.
     if (finishing) return { connected: false, sessionDid: tenant.sessionDid, finishing: true, approvalReceived: true };
-    const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
+    const pending = await this.#createPending(app, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
     return {
       connected: false,
       sessionDid: tenant.sessionDid,
@@ -988,17 +1384,17 @@ export class RemoteTenantStore {
   }
 
   async decorateAuthorityResult(
-    subject: string,
+    app: ConnectedMcpApp,
     ownerDids: readonly string[],
     result: unknown,
     invocation?: McpOperationInvocation,
     acceptedNodeInvocation = false,
   ): Promise<unknown> {
-    return tenantFence.scope(() => this.#decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation));
+    return tenantFence.scope(() => this.#decorateAuthorityResult(app, ownerDids, result, invocation, acceptedNodeInvocation));
   }
 
   async #decorateAuthorityResult(
-    subject: string,
+    app: ConnectedMcpApp,
     ownerDids: readonly string[],
     result: unknown,
     invocation?: McpOperationInvocation,
@@ -1006,16 +1402,16 @@ export class RemoteTenantStore {
   ): Promise<unknown> {
     if (!isRecord(result)) return result;
     if (result.status === "ok") {
-      if (acceptedNodeInvocation) await this.#recordSuccessfulUse(this.tenantStateRoot(subject));
+      if (acceptedNodeInvocation) await this.#recordSuccessfulUse(this.tenantStateRoot(app));
       return result;
     }
     if (result.status === "error" && isRecord(result.error) &&
       (result.error.code === "SESSION_NOT_FOUND" || result.error.code === "AUTH_REQUIRED")) {
-      const tenant = await this.#ensureTenant(subject);
+      const tenant = await this.#ensureTenant(app);
       const refusal = revocationFromResult(result.error);
       const cleared = refusal === undefined ? undefined : await this.#clearRefusedAuthority(tenant, refusal);
       if (cleared === "scoped" && invocation !== undefined) {
-        return this.#renewScopedApproval(subject, ownerDids, tenant, result, invocation);
+        return this.#renewScopedApproval(app, ownerDids, tenant, result, invocation);
       }
       const valid = await this.#hasValidSession(tenant, ownerDids, true);
       if (valid && result.error.code === "AUTH_REQUIRED") {
@@ -1025,7 +1421,7 @@ export class RemoteTenantStore {
           error: { code: "AUTH_REQUIRED", message: "TinyCloud approval is required.", retryable: false },
         };
       }
-      const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
+      const pending = await this.#createPending(app, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
       return {
         status: "error",
         operation: result.operation,
@@ -1035,25 +1431,25 @@ export class RemoteTenantStore {
             await readJson<unknown>(this.#sessionPath(tenant.stateRoot)) === null
             ? "SESSION_NOT_FOUND"
             : "AUTH_REQUIRED",
-          message: "A new TinyCloud approval is required.",
+          message: "This MCP app needs your approval to use your TinyCloud. Your saved data isn't affected.",
           retryable: false,
           details: { approvalUrl: this.#connectUrl(pending), expiresAt: pending.expiresAt },
         },
       };
     }
     if (result.status !== "authority_required") return result;
-    const tenant = await this.#ensureTenant(subject);
+    const tenant = await this.#ensureTenant(app);
     if (this.#renewalRequired.has(tenant.stateRoot) ||
       !(await this.#hasValidSession(tenant, ownerDids, true))) {
       if (this.#renewalRequired.has(tenant.stateRoot)) {
-        const pending = await this.#createPending(subject, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
+        const pending = await this.#createPending(app, ownerDids, "bootstrap", BOOTSTRAP_PERMISSIONS);
         return {
           status: "error",
           operation: result.operation,
           context: result.context,
           error: {
             code: "AUTH_REQUIRED",
-            message: "A new TinyCloud approval is required.",
+            message: "This MCP app needs your approval to use your TinyCloud. Your saved data isn't affected.",
             retryable: false,
             details: { approvalUrl: this.#connectUrl(pending), expiresAt: pending.expiresAt },
           },
@@ -1062,11 +1458,9 @@ export class RemoteTenantStore {
     }
     const request = isRecord(result.request) ? result.request : undefined;
     const requestId = typeof request?.requestId === "string" ? request.requestId : undefined;
-    const requested = Array.isArray(request?.requested)
-      ? request.requested.filter(isPermissionEntry)
-      : [];
+    const requested = approvalPermissions(request?.requested);
     if (requestId === undefined || requested.length === 0) return result;
-    const pending = await this.#createPending(subject, ownerDids, "delegation", requested, requestId);
+    const pending = await this.#createPending(app, ownerDids, "delegation", requested, requestId);
     return {
       ...result,
       approval: {
@@ -1081,7 +1475,7 @@ export class RemoteTenantStore {
   }
 
   async #renewScopedApproval(
-    subject: string,
+    app: ConnectedMcpApp,
     ownerDids: readonly string[],
     tenant: TenantProfile,
     result: Record<string, unknown>,
@@ -1097,19 +1491,17 @@ export class RemoteTenantStore {
     const output = planned.status === "ok" && isRecord(planned.output) ? planned.output : undefined;
     const request = isRecord(output?.request) ? output.request : undefined;
     const requestId = typeof request?.requestId === "string" ? request.requestId : undefined;
-    const requested = Array.isArray(request?.requested)
-      ? request.requested.filter(isPermissionEntry)
-      : [];
-    const missing = Array.isArray(output?.missing) ? output.missing.filter(isPermissionEntry) : [];
+    const requested = approvalPermissions(request?.requested);
+    const missing = approvalPermissions(output?.missing);
     if (requestId === undefined || requested.length === 0 || missing.length === 0) {
       return {
         status: "error",
         operation: result.operation,
         context: result.context,
-        error: { code: "AUTH_REQUIRED", message: "A new TinyCloud approval is required.", retryable: false },
+        error: { code: "AUTH_REQUIRED", message: "This MCP app needs your approval to use your TinyCloud. Your saved data isn't affected.", retryable: false },
       };
     }
-    const pending = await this.#createPending(subject, ownerDids, "delegation", requested, requestId);
+    const pending = await this.#createPending(app, ownerDids, "delegation", requested, requestId);
     return {
       status: "authority_required",
       operation: result.operation,
@@ -1163,6 +1555,7 @@ export class RemoteTenantStore {
         return typeof cid !== "string" || (cid !== refusal.revokedCid && cid !== ancestorCid);
       });
       if (remaining.length === latest.length) return;
+      this.#config.onEventAuthorizationEnded?.(tenant.stateRoot);
       this.#activeSessions.delete(tenant.stateRoot);
       const epoch = (this.#approvalEpochs.get(tenant.stateRoot) ?? tenant.approvalEpoch) + 1;
       this.#approvalEpochs.set(tenant.stateRoot, epoch);
@@ -1581,10 +1974,12 @@ export class RemoteTenantStore {
   async close(): Promise<void> {
     this.#closed = true;
     clearTimeout(this.#sweepTimer);
-    this.#wakePacing?.();
+    clearTimeout(this.#closingTimer);
+    clearTimeout(this.#reviewTimer);
+    for (const wake of this.#wakePacing) wake();
     for (const { timer } of this.#polls.values()) clearTimeout(timer);
     this.#polls.clear();
-    await Promise.allSettled([...this.#collections.values(), this.#sweeping]);
+    await Promise.allSettled([...this.#collections.values(), this.#sweeping, this.#closing, this.#reviewing]);
   }
 
   /**
@@ -1606,19 +2001,27 @@ export class RemoteTenantStore {
       throw error;
     });
     let removed = 0;
+    const paused = new Map<string, RetireSlot>();
     tenants: for (const tenantId of names) {
       if (this.#closed) break;
-      if (!/^[a-f0-9]{64}$/.test(tenantId)) continue;
+      if (!TENANT_ID.test(tenantId)) continue;
       const stateRoot = join(tenants, tenantId);
       for (;;) {
         const lastActivity = await tenantFence.scope(() => this.#lastActivity(stateRoot), { fresh: true, since }).catch(() => {
           writeDiagnostic("idle tenant activity unavailable");
           return undefined;
         });
-        const keyed = await fileModifiedAt(this.#keyPath(stateRoot)) !== undefined;
+        if (lastActivity === undefined || Date.now() - lastActivity < TENANT_IDLE_MS) continue tenants;
+        let slot: RetireSlot | undefined;
+        try {
+          slot = await this.#tenantRetireSlot(stateRoot, paused);
+        } catch (error) {
+          writeDiagnostic(`idle tenant retirement not confirmed: reason=${error instanceof IdleRetirementUnconfirmedError ? error.reason : "local_state"}`);
+          continue tenants;
+        }
         // Read again with no await before the removal is registered: a call seen meanwhile keeps the tenant.
-        if (lastActivity === undefined ||
-          Date.now() - Math.max(lastActivity, this.#lastCalls.get(stateRoot) ?? 0) < TENANT_IDLE_MS) continue tenants;
+        if (this.#closed) break tenants;
+        if (Date.now() - Math.max(lastActivity, this.#lastCalls.get(stateRoot) ?? 0) < TENANT_IDLE_MS) continue tenants;
         if (this.#idleSignalWrites.has(stateRoot)) continue tenants;
         if ((this.#liveExposureUntil.get(stateRoot) ?? 0) > Date.now()) continue tenants;
         // Do not let a slow approval for one account block every other account's retirement.
@@ -1628,13 +2031,12 @@ export class RemoteTenantStore {
             if (path.startsWith(pending)) continue tenants;
           }
         }
-        // Only a tenant that still has its key sends a retire request; one finishing local files costs the node nothing.
-        if (!keyed || this.#retireNotBefore <= performance.now()) break;
-        // Idle, but the node's retire limit needs the last retire's spacing first. Look again afterwards: a call
-        // may have kept the tenant meanwhile.
-        if (!await this.#awaitRetireSlot()) break tenants;
+        if (slot?.status !== undefined) continue tenants;
+        if (slot === undefined || slot.until <= Date.now()) break;
+        // Do not fence an idle tenant during normal spacing: a successful call meanwhile may keep it.
+        if (!await this.#waitForRetire(slot.until)) break tenants;
       }
-      const removal: Promise<IdleRemoval> = tenantFence.scope(() => this.#removeTenant(tenantId, stateRoot), { fresh: true, since })
+      const removal: Promise<IdleRemoval> = tenantFence.scope(() => this.#removeTenant(stateRoot, paused, true), { fresh: true, since })
         .catch((error: unknown) => {
           const failure = error instanceof IdleRetirementUnconfirmedError ? error.reason : "local_state";
           writeDiagnostic(`idle tenant retirement not confirmed: reason=${failure}`);
@@ -1649,12 +2051,33 @@ export class RemoteTenantStore {
       } else if (result === "nothing_live") {
         removed++;
         writeDiagnostic("idle tenant removed nothing live");
-      } else if (result === "rate_limited") {
-        // The node's limit is spent. Retiring the rest now would only be refused; they wait for the next pass.
-        break;
       }
     }
     return removed;
+  }
+
+  /** If our node is paused, find another destination that can progress before skipping the tenant. */
+  async #tenantRetireSlot(stateRoot: string, paused: ReadonlyMap<string, RetireSlot>): Promise<RetireSlot | undefined> {
+    if (await fileModifiedAt(this.#keyPath(stateRoot)) === undefined) return undefined;
+    const ownHost = new URL(this.#config.nodeHost).origin;
+    let ledger = paused.has(ownHost) ? undefined : await readJson<RetireLedger>(this.#retireLedger);
+    const own = paused.get(ownHost) ?? currentRetireSlot(ledger, ownHost);
+    if (own?.status === undefined) return own;
+
+    const { session, additional } = await this.#retirementGrants(stateRoot);
+    if (session === null && additional.length === 0) return own;
+    const { hosts } = await this.#retirementTargets(session, additional);
+    if (ledger === undefined) ledger = await readJson<RetireLedger>(this.#retireLedger);
+    let spaced: RetireSlot | undefined;
+    let backoff = own;
+    for (const host of hosts) {
+      const slot = paused.get(host) ?? currentRetireSlot(ledger, host);
+      if (!slot) return undefined;
+      if (slot.status === undefined) {
+        if (!spaced || slot.until < spaced.until) spaced = slot;
+      } else if (slot.until < backoff.until) backoff = slot;
+    }
+    return spaced ?? backoff;
   }
 
   /** Last verified activity; a lost result can be bounded only by its durable request creation. */
@@ -1766,25 +2189,30 @@ export class RemoteTenantStore {
     }
   }
 
-  /** Wait until the node's retire limit leaves room for another request. False when the store closed meanwhile. */
-  async #awaitRetireSlot(): Promise<boolean> {
-    for (let wait = this.#retireNotBefore - performance.now(); wait > 0 && !this.#closed; wait = this.#retireNotBefore - performance.now()) {
+  async #waitForRetire(until: number): Promise<boolean> {
+    for (let wait = until - Date.now(); wait > 0 && !this.#closed; wait = until - Date.now()) {
       const woken = new AbortController();
-      this.#wakePacing = () => woken.abort();
-      await sleep(wait, undefined, { signal: woken.signal }).catch(() => undefined);
-      this.#wakePacing = undefined;
+      const wake = () => woken.abort();
+      this.#wakePacing.add(wake);
+      await sleep(Math.min(wait, 2_147_483_647), undefined, { signal: woken.signal, ref: false }).catch(() => undefined);
+      this.#wakePacing.delete(wake);
     }
     return !this.#closed;
   }
+
 
   /**
    * Fence new approval work, then retire the key at the node before touching saved authority. A node holding no live
    * grant for the key has nothing to record: no authority is left for the node to refuse, so the tenant goes the same way.
    */
-  async #removeTenant(tenantId: string, stateRoot: string): Promise<"retired" | "nothing_live"> {
+  async #removeTenant(stateRoot: string, paused: Map<string, RetireSlot>, slotChecked = false): Promise<"retired" | "nothing_live"> {
+    if (!slotChecked) {
+      const slot = await this.#tenantRetireSlot(stateRoot, paused);
+      if (slot?.status !== undefined) throw new IdleRetirementUnconfirmedError(slot.status === 429 ? "rate_limited" : "unavailable", slot.until);
+    }
     const retiring = this.#retiringPath(stateRoot);
-    const fenced = await fileModifiedAt(retiring) !== undefined;
-    if (!fenced) {
+    const retiringSince = await fileModifiedAt(retiring);
+    if (retiringSince === undefined) {
       await secureWrite(retiring, true);
     } else if (await fileModifiedAt(this.#keyPath(stateRoot)) === undefined) {
       // A removal that stopped after the key went. The key is deleted only once the node confirmed retirement,
@@ -1795,73 +2223,118 @@ export class RemoteTenantStore {
       this.#liveExposureUntil.delete(stateRoot);
       return "retired";
     }
-    const tenant = await this.#readTenant(tenantId);
-    const [session, additional] = await Promise.all([
-      readJson<unknown>(this.#sessionPath(stateRoot)),
-      readJson<unknown>(this.#additionalPath(stateRoot)),
-    ]);
-    if (additional !== null && !Array.isArray(additional)) throw new Error("Malformed stored grants.");
-    const delegations: string[] = [];
-    if (session !== null) delegations.push(retirementRoot(session));
-    for (const entry of additional ?? []) delegations.push(retirementRoot(isRecord(entry) ? entry.delegation : undefined));
-    const { hosts, knownNodeIds } = await this.#retirementTargets(session, additional ?? []);
-    const key = createPrivateKey({ key: tenant.jwk, format: "jwk" });
-    const startedAt = performance.now();
-    let requests = 0;
-    const rateLimited = new Set<string>();
-    const unclear = new Set<string>();
-    const receipt = await retireSessionKey({
-      hosts,
-      // The node DIDs the owner's record names, so the retire is addressed to the node the record lists.
-      knownNodeIds,
-      delegations,
-      signer: {
-        verificationMethod: tenant.sessionDid,
-        async signJwt(header, payload) {
-          const input = `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
-          return `${input}.${sign(null, Buffer.from(input), key).toString("base64url")}`;
-        },
-      },
-      // After one 429 that node's limit is spent: answer its retries here instead of sending them. A 2xx counts as
-      // "nothing live" only when it says `recorded: false`; anything else is no answer to act on.
-      fetch: Object.assign(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        const origin = new URL(url).origin;
-        if (rateLimited.has(origin)) return new Response("Rate limit exceeded", { status: 429 });
-        // A host name is resolved again before each request; one that now resolves to a private address is not sent to.
-        if (!(await usableNodeAddress(origin, this.#config.nodeHost, this.#ownerRecordOptions))) {
-          throw new Error(`Node ${origin} does not resolve to a public address.`);
-        }
-        const retire = url.endsWith("/session/retire");
-        if (retire) requests++;
-        // A node answers here or not at all: a redirect is a failed request.
-        const response = await globalThis.fetch(input, { ...init, redirect: "error" });
-        if (response.status === 429) rateLimited.add(origin);
-        if (retire && response.ok) {
-          const body: unknown = await response.clone().json().catch(() => undefined);
-          if (!isRecord(body) || typeof body.recorded !== "boolean") unclear.add(origin);
-        }
-        return response;
-      }, { preconnect: globalThis.fetch.preconnect }),
-      sleep: (ms) => rateLimited.size >= hosts.length ? Promise.resolve() : sleep(ms),
-    });
-    // Every request a node saw spent a token of its limit.
-    this.#retireNotBefore = startedAt + (this.#config.retireSpacingMs ?? RETIRE_SPACING_MS) * Math.max(1, requests);
-    // Every node that may hold the grants must confirm: either it recorded the retirement or it holds nothing live.
-    for (const host of hosts) {
-      const hostNothingLive = receipt.nothingToRecord.includes(host);
-      if (hostNothingLive && unclear.has(host)) throw new IdleRetirementUnconfirmedError("bad_response");
-      if (!hostNothingLive && !receipt.confirmed.includes(host)) {
-        throw new IdleRetirementUnconfirmedError(retirementFailure(receipt.notConfirmed.find((entry) => entry.host === host)));
+    const tenant = await this.#readTenantAt(stateRoot);
+    if (this.#config.beforeKeyRetired !== undefined) {
+      const signal = AbortSignal.timeout(BEFORE_RETIRE_TIMEOUT_MS);
+      const stopped = new Promise<never>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      try {
+        await Promise.race([this.#config.beforeKeyRetired(stateRoot, signal), stopped]);
+      } catch {
+        throw new IdleRetirementUnconfirmedError("unfinished_work");
       }
     }
-    const nothingLive = hosts.every((host) => receipt.nothingToRecord.includes(host));
+    const { session, additional } = await this.#retirementGrants(stateRoot);
+    const delegations: string[] = [];
+    if (session !== null) delegations.push(retirementRoot(session));
+    for (const entry of additional) delegations.push(retirementRoot(isRecord(entry) ? entry.delegation : undefined));
+    const { hosts, knownNodeIds } = await this.#retirementTargets(session, additional);
+    const key = createPrivateKey({ key: tenant.jwk, format: "jwk" });
+    // A destination owns its turn until the node has answered and its deadline is durable. Different destinations
+    // can progress independently. Wait for them all, including on failure: no work may outlive its tenant fence.
+    const results = await Promise.allSettled(hosts.map((host) => orderedRetirement(`${this.#retireLedger}\0${host}`, async () => {
+      const spacing = this.#config.retireSpacingMs ?? RETIRE_SPACING_MS;
+      let slot = paused.get(host) ?? currentRetireSlot(await readJson<RetireLedger>(this.#retireLedger), host);
+      if (slot?.status !== undefined) {
+        paused.set(host, slot);
+        throw new IdleRetirementUnconfirmedError(slot.status === 429 ? "rate_limited" : "unavailable", slot.until);
+      }
+      if (!await this.#waitForRetire(slot?.until ?? 0)) throw new IdleRetirementUnconfirmedError("unavailable");
+      let unclear = false;
+      const receipt = await retireSessionKey({
+        hosts: [host], knownNodeIds, delegations,
+        signer: {
+          verificationMethod: tenant.sessionDid,
+          signJwt: async (header, payload) => {
+            // Subsequent chunks and SDK retries each need a slot too. Wait before the fetch timeout starts.
+            if (slot?.status === undefined && !await this.#waitForRetire(slot?.until ?? 0)) throw new Error("Store closed.");
+            const input = `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+            return `${input}.${sign(null, Buffer.from(input), key).toString("base64url")}`;
+          },
+        },
+        fetch: Object.assign(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+          if (slot?.status !== undefined) return new Response(null, { status: slot.status });
+          if (this.#closed) throw new Error("Store closed.");
+          // Resolve the host again before each request; do not follow redirects.
+          if (!await usableNodeAddress(host, this.#config.nodeHost, this.#ownerRecordOptions)) throw new Error("Node address unavailable.");
+          const retire = init?.method === "POST";
+          if (retire && spacing > 0) {
+            slot = { until: Math.ceil(Date.now() + spacing) };
+            await saveRetireSlot(this.#retireLedger, host, slot);
+          }
+          const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+          const after = response.headers.get("retry-after");
+          if (response.status === 429 || (!response.ok && after !== null)) {
+            const now = Date.now();
+            const deadline = after !== null && /^\d+$/.test(after) ? now + Number(after) * 1000 : Date.parse(after ?? "");
+            slot = {
+              until: Math.max(slot?.until ?? 0, now + spacing, Number.isNaN(deadline) ? now + RATE_LIMIT_WAIT_MS : Math.min(deadline, Number.MAX_SAFE_INTEGER)),
+              status: response.status === 429 ? 429 : 503,
+            };
+            paused.set(host, slot);
+            await saveRetireSlot(this.#retireLedger, host, slot);
+          } else if (retire && spacing > 0) {
+            // Space from receipt too: time spent persisting a reservation or waiting on the network is not idle time.
+            slot = { until: Math.ceil(Date.now() + spacing) };
+            await saveRetireSlot(this.#retireLedger, host, slot);
+          }
+          if (retire && response.ok) {
+            const body: unknown = await response.clone().json().catch(() => undefined);
+            if (!isRecord(body) || typeof body.recorded !== "boolean") unclear = true;
+          }
+          return response;
+        }, { preconnect: globalThis.fetch.preconnect }),
+        sleep: async (ms) => {
+          if (slot?.status !== undefined || this.#closed) return;
+          // The SDK's transient-error delay belongs to this destination as well, even across a restart.
+          slot = { until: Math.max(slot?.until ?? 0, Date.now() + ms) };
+          await saveRetireSlot(this.#retireLedger, host, slot);
+          await this.#waitForRetire(slot.until);
+        },
+      });
+      if (slot?.status !== undefined) throw new IdleRetirementUnconfirmedError(slot.status === 429 ? "rate_limited" : "unavailable", slot.until);
+      if (receipt.nothingToRecord.includes(host)) {
+        if (unclear) throw new IdleRetirementUnconfirmedError("bad_response");
+        return "nothing_live";
+      }
+      if (!receipt.confirmed.includes(host)) throw new IdleRetirementUnconfirmedError(retirementFailure(receipt.notConfirmed[0]));
+      return "retired";
+    })));
+    // Wake when the first paused destination can progress, even if another must wait longer.
+    let backoff: IdleRetirementUnconfirmedError | undefined;
+    for (const result of results) {
+      if (result.status === "rejected" && result.reason instanceof IdleRetirementUnconfirmedError &&
+        result.reason.retryAt !== undefined && result.reason.retryAt < (backoff?.retryAt ?? Infinity)) backoff = result.reason;
+    }
+    if (backoff) throw backoff;
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    const nothingLive = results.every((result) => result.status === "fulfilled" && result.value === "nothing_live");
     await this.#clearAuthority(tenant);
     await this.#removeCustody(stateRoot);
     this.#lastCalls.delete(stateRoot);
     this.#bootstrapStoredAt.delete(stateRoot);
     this.#liveExposureUntil.delete(stateRoot);
     return nothingLive ? "nothing_live" : "retired";
+  }
+
+  async #retirementGrants(stateRoot: string): Promise<{ session: unknown; additional: unknown[] }> {
+    const [session, additional] = await Promise.all([
+      readJson<unknown>(this.#sessionPath(stateRoot)),
+      readJson<unknown>(this.#additionalPath(stateRoot)),
+    ]);
+    if (additional !== null && !Array.isArray(additional)) throw new Error("Malformed stored grants.");
+    return { session, additional: additional ?? [] };
   }
 
   /**
@@ -1944,8 +2417,14 @@ export class RemoteTenantStore {
     await removeNamed(tinycloud, (name) => name !== "retiring" && CUSTODY_TINYCLOUD_FILE.test(name));
     await rm(this.#keyPath(stateRoot), { force: true });
     await rm(this.#retiringPath(stateRoot), { force: true });
-    // Only what this server created and emptied: a directory that holds anything else stays.
-    for (const directory of [profile, profiles, tinycloud, stateRoot]) {
+    await this.#pruneEmptyCustodyDirectories(stateRoot);
+  }
+
+  /** rmdir removes only the layout's empty directories. User files, including tc-apps.json, stay put. */
+  async #pruneEmptyCustodyDirectories(stateRoot: string): Promise<void> {
+    const tinycloud = join(stateRoot, ".tinycloud");
+    const profiles = join(tinycloud, "profiles");
+    for (const directory of [join(profiles, PROFILE), profiles, tinycloud, stateRoot]) {
       await rmdir(directory).catch((error: unknown) => {
         if (!(isRecord(error) && (error.code === "ENOENT" || error.code === "ENOTEMPTY" || error.code === "EEXIST"))) throw error;
       });
@@ -2032,17 +2511,23 @@ export class RemoteTenantStore {
       ownerDid: normalizeDid(node.did),
       spaceId: session.spaceId,
     });
-    // The lease is kept with the session it renews; restores past the signed end go through the node.
-    // The node OpenKey activated the session on, so a later retirement reaches it.
-    await secureWrite(this.#sessionPath(tenant.stateRoot), {
+    await this.#installBootstrap(tenant.stateRoot, session, approvedHost, renewal);
+    return { cid: session.delegationCid, approvedAt };
+  }
+
+  async #installBootstrap(stateRoot: string, session: CallbackSession, approvedHost: string, renewal?: ApprovalRenewal): Promise<void> {
+    const sessionPath = this.#sessionPath(stateRoot);
+    const replacing = this.#config.onEventAuthorizationEnded !== undefined && await fileModifiedAt(sessionPath) !== undefined;
+    // Keep the approved host and renewal with the session for restores and retirement.
+    await secureWrite(sessionPath, {
       authMethod: "openkey",
       ...session,
       activatedHosts: [new URL(approvedHost).origin],
       ...(renewal === undefined ? {} : { renewal }),
     });
-    this.#renewalRequired.delete(tenant.stateRoot);
-    this.#activeSessions.delete(tenant.stateRoot);
-    return { cid: session.delegationCid, approvedAt };
+    if (replacing) this.#config.onEventAuthorizationEnded?.(stateRoot);
+    this.#renewalRequired.delete(stateRoot);
+    this.#activeSessions.delete(stateRoot);
   }
 
   /**
@@ -2106,10 +2591,13 @@ export class RemoteTenantStore {
     const { node, session } = await this.#restoreApproval(tenant, data, resultOwner);
     const issuedAt = this.#assertCurrentApproval(pending, session);
     if (!pending.ownerDids.some((did) => samePrincipal(node.did, did))) throw new ApprovalOwnerMismatchError();
-    // A secrets grant is never renewed by default; a lease its owner chose anyway may last at most 30 days.
-    if (renewal !== undefined && isSensitivePermissions(pending.permissions) &&
-      renewal.approvedLeaseLifetimeSeconds > SENSITIVE_MAX_LEASE_SECONDS) {
-      throw new ApprovalStageError("renewal", "RENEWAL_LEASE_MISMATCH");
+    // A grant that reaches secrets or decryption is never renewed, and lasts no longer than it was asked for.
+    if (isSensitivePermissions(pending.permissions)) {
+      if (renewal !== undefined) throw new ApprovalStageError("renewal", "RENEWAL_LEASE_MISMATCH");
+      const ends = Date.parse(/^Expiration Time: ([^\r\n]+)\r?$/m.exec(session.siwe)?.[1] ?? "");
+      if (!(ends - issuedAt <= (this.#secretGrantLifetimeSeconds + SECRET_GRANT_CLOCK_SKEW_SECONDS) * 1_000)) {
+        throw new ApprovalStageError("restore_approval", "GRANT_LIFETIME_EXCEEDED");
+      }
     }
     // The lease is checked against the grant and admitted at the node before the grant is stored with it, as for the
     // connection; replay past the grant's signed end then goes through the node's verified renewal.
@@ -2236,8 +2724,8 @@ export class RemoteTenantStore {
     return { node, session };
   }
 
-  async #ensureTenant(subject: string): Promise<TenantProfile> {
-    const tenantId = this.#tenantId(subject);
+  async #ensureTenant(app: ConnectedMcpApp): Promise<TenantProfile> {
+    const tenantId = this.#tenantId(app);
     const stateRoot = join(this.#config.stateDir, "tenants", tenantId);
     await this.#idleRemovals.get(stateRoot);
     if (await fileModifiedAt(this.#retiringPath(stateRoot)) !== undefined) {
@@ -2245,7 +2733,7 @@ export class RemoteTenantStore {
     }
     let initializing = this.#initializing.get(tenantId);
     if (initializing === undefined) {
-      initializing = this.#detached(() => this.#initializeTenant(tenantId)).finally(() => {
+      initializing = this.#detached(() => this.#initializeTenant(tenantId, app)).finally(() => {
         this.#initializing.delete(tenantId);
       });
       this.#initializing.set(tenantId, initializing);
@@ -2307,7 +2795,9 @@ export class RemoteTenantStore {
       if (expiry !== undefined && expiry.getTime() <= Date.now()) {
         // An ended, stopped or re-issued lease asks again; a node that did not answer confirms nothing.
         const ended = isRecord(error) && error.code === "AUTH_EXPIRED";
-        return liveStoredLease(raw) !== undefined && !ended ? "unknown" : "invalid";
+        if (liveStoredLease(raw) !== undefined && !ended) return "unknown";
+        this.#config.onEventAuthorizationEnded?.(tenant.stateRoot);
+        return "invalid";
       }
       await this.#clearAuthority(tenant);
       return "invalid";
@@ -2337,7 +2827,7 @@ export class RemoteTenantStore {
       timer.unref();
     });
     const answer = await Promise.race([
-      retryReadOnConnectionReset(() => node.kvForSpace(String(raw.spaceId)).list({ prefix: "spaces/" }))
+      retryReadOnConnectionReset(() => node.kvForSpace(buildSpaceUri(node.did, "account")).list({ prefix: "spaces/" }))
         .catch(() => undefined),
       timeout,
     ]).finally(() => clearTimeout(timer));
@@ -2367,6 +2857,7 @@ export class RemoteTenantStore {
   async #clearAuthority(tenant: TenantProfile): Promise<void> {
     const current = this.#clearing.get(tenant.stateRoot);
     if (current) return current;
+    this.#config.onEventAuthorizationEnded?.(tenant.stateRoot);
     this.#activeSessions.delete(tenant.stateRoot);
     this.#renewalRequired.add(tenant.stateRoot);
     this.#clearedScoped.delete(tenant.stateRoot);
@@ -2395,10 +2886,14 @@ export class RemoteTenantStore {
     await clearing;
   }
 
-  async #initializeTenant(tenantId: string): Promise<TenantProfile> {
+  async #initializeTenant(tenantId: string, app: ConnectedMcpApp): Promise<TenantProfile> {
     const stateRoot = join(this.#config.stateDir, "tenants", tenantId);
     const keyPath = this.#keyPath(stateRoot);
     await secureDirectory(join(stateRoot, ".tinycloud", "profiles", PROFILE));
+    // Before the key: every key on disk names the connection it belongs to.
+    if (await fileModifiedAt(this.#connectionPath(stateRoot)) === undefined) {
+      await secureWrite(this.#connectionPath(stateRoot), { version: 1, subject: app.subject, clientId: app.clientId } satisfies StoredConnection);
+    }
     let jwk = await readJson<Record<string, unknown>>(keyPath);
     let sessionDid: string;
     if (jwk === null) {
@@ -2447,8 +2942,11 @@ export class RemoteTenantStore {
   }
 
   async #readTenant(tenantId: string): Promise<TenantProfile> {
-    if (!/^[a-f0-9]{64}$/.test(tenantId)) throw new ApprovalRequestError("state_invalid", "Approval state is invalid.");
-    const stateRoot = join(this.#config.stateDir, "tenants", tenantId);
+    if (!TENANT_ID.test(tenantId)) throw new ApprovalRequestError("state_invalid", "Approval state is invalid.");
+    return this.#readTenantAt(join(this.#config.stateDir, "tenants", tenantId));
+  }
+
+  async #readTenantAt(stateRoot: string): Promise<TenantProfile> {
     const jwk = await readJson<Record<string, unknown>>(this.#keyPath(stateRoot));
     if (jwk === null) throw new ApprovalRequestError("tenant_missing", "The TinyCloud delegate no longer exists.");
     const profile = await readJson<Record<string, unknown>>(this.#profilePath(stateRoot));
@@ -2458,17 +2956,17 @@ export class RemoteTenantStore {
   }
 
   async #createPending(
-    subject: string,
+    app: ConnectedMcpApp,
     ownerDids: readonly string[],
     kind: PendingApproval["kind"],
     permissions: PermissionEntry[],
     requestId?: string,
   ): Promise<PendingApproval> {
-    const clearing = this.#clearing.get(this.tenantStateRoot(subject));
+    const clearing = this.#clearing.get(this.tenantStateRoot(app));
     if (clearing) await clearing;
     if (ownerDids.length === 0) throw new Error("An approval link needs the account that requested it.");
-    const tenant = await this.#ensureTenant(subject);
-    const tenantId = this.#tenantId(subject);
+    const tenant = await this.#ensureTenant(app);
+    const tenantId = this.#tenantId(app);
     const normalizedOwners = ownerDids.map(normalizeDid);
     const key = JSON.stringify([tenantId, tenant.approvalEpoch, kind, requestId, permissions, normalizedOwners]);
     const current = this.#pendingWrites.get(key);
@@ -2522,6 +3020,7 @@ export class RemoteTenantStore {
     if (supplied.length !== expectedBytes.length || !timingSafeEqual(supplied, expectedBytes)) {
       throw new ApprovalRequestError("state_invalid", "Approval state is invalid.");
     }
+    if (!TENANT_ID.test(tenantId)) throw new ApprovalRequestError("tenant_missing", "The TinyCloud delegate no longer exists.");
     const stateRoot = join(this.#config.stateDir, "tenants", tenantId);
     const path = this.#pendingPath(stateRoot, nonce);
     const pending = await readJson<PendingApproval>(path);
@@ -2725,7 +3224,20 @@ export class RemoteTenantStore {
   #nativeGrantPath(stateRoot: string): string {
     return join(stateRoot, ".tinycloud", "native-grant.json");
   }
-  #tenantId(subject: string): string {
+  /** The person first, so everything of one person is found without knowing which MCP apps they connected. */
+  #tenantId(app: ConnectedMcpApp): string {
+    if (app.subject.length === 0 || app.clientId.length === 0) throw new Error("A tenant belongs to one person and one MCP app.");
+    const connection = createHmac("sha256", this.#config.stateSecret)
+      .update(`connection:v1:${JSON.stringify([app.subject, app.clientId])}`).digest("hex");
+    return this.#personId(app.subject) + connection;
+  }
+
+  #personId(subject: string): string {
+    return createHmac("sha256", this.#config.stateSecret).update(`person:v1:${subject}`).digest("hex");
+  }
+
+  /** The person's tenant name in the layout of versions up to 0.21. */
+  #earlierTenantId(subject: string): string {
     return createHmac("sha256", this.#config.stateSecret).update(`tenant:${subject}`).digest("hex");
   }
 
@@ -2763,6 +3275,10 @@ export class RemoteTenantStore {
     return join(stateRoot, ".tinycloud", "last-call");
   }
 
+  #connectionPath(stateRoot: string): string {
+    return join(stateRoot, ".tinycloud", "connection.json");
+  }
+
   #retiringPath(stateRoot: string): string {
     return join(stateRoot, ".tinycloud", "retiring");
   }
@@ -2781,7 +3297,7 @@ const CUSTODY_PROFILE_NAMES = [
 /** The lock's owner record, staged beside `.lock` under the name `.lock-owner-<token>.tmp`. */
 const CUSTODY_PROFILE_FILE = new RegExp(`${namedFile(CUSTODY_PROFILE_NAMES).source}|^\\.lock-owner-[^/]+\\.tmp$`);
 /** Entries directly under `.tinycloud/` that this server keeps for the tenant (`profile-locks` is the operations runtime's lock bookkeeping). The `retiring` fence itself is removed separately, last; its temporaries go here. */
-const CUSTODY_TINYCLOUD_FILE = namedFile(["native-grant.json", "last-call", "lease-exposures.json", "profile-locks", "retiring"]);
+const CUSTODY_TINYCLOUD_FILE = namedFile(["native-grant.json", "connection.json", "last-call", "lease-exposures.json", "profile-locks", "retiring"]);
 
 /** Matches exactly these names, and their `<name>.<suffix>.tmp` / `.<name>.<suffix>.tmp` temporaries. */
 function namedFile(names: readonly string[]): RegExp {
@@ -2789,22 +3305,65 @@ function namedFile(names: readonly string[]): RegExp {
   return new RegExp(`^(?:${escaped})$|^\\.?(?:${escaped})\\.[^/]+\\.tmp$`);
 }
 
+/** The names in a directory; none when it does not exist. */
+async function entriesOf(directory: string): Promise<string[]> {
+  return readdir(directory).catch((error: unknown) => {
+    if (isRecord(error) && error.code === "ENOENT") return [];
+    throw error;
+  });
+}
+
 /** Delete the entries of `directory` whose names `matches` accepts; nothing else. A missing directory is nothing to delete. */
 async function removeNamed(directory: string, matches: (name: string) => boolean): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(directory);
-  } catch (error) {
-    if (isRecord(error) && error.code === "ENOENT") return;
-    throw error;
-  }
-  for (const name of names) if (matches(name)) await rm(join(directory, name), { recursive: true, force: true });
+  for (const name of await entriesOf(directory)) if (matches(name)) await rm(join(directory, name), { recursive: true, force: true });
 }
 
 /** A short, fixed code for why the owner's record could not be read, for diagnostics. */
 function registryFailureCode(error: unknown): string {
   const code = isRecord(error) ? error.code : undefined;
   return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "unknown";
+}
+
+interface RetireSlot {
+  readonly until: number;
+  /** A node-requested pause, rather than routine request spacing. Do not hold up the sweep waiting for one. */
+  readonly status?: 429 | 503;
+}
+type RetireLedger = Record<string, RetireSlot>;
+const retireQueues = new Map<string, Promise<void>>();
+
+function currentRetireSlot(ledger: RetireLedger | null | undefined, host: string): RetireSlot | undefined {
+  const slot = ledger?.[host];
+  return slot && slot.until > Date.now() ? slot : undefined;
+}
+
+/** Serialize one destination's sends, or a short update of the ledger shared by those destinations. */
+async function orderedRetirement<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const prior = retireQueues.get(key);
+  // Node 20 has no Promise.withResolvers.
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  retireQueues.set(key, promise);
+  try {
+    await prior;
+    return await run();
+  } finally {
+    resolve();
+    if (retireQueues.get(key) === promise) retireQueues.delete(key);
+  }
+}
+
+async function saveRetireSlot(path: string, host: string, slot: RetireSlot): Promise<void> {
+  await orderedRetirement(path, async () => {
+    const ledger = await readJson<RetireLedger>(path) ?? {};
+    const now = Date.now();
+    // Only future deadlines survive. No per-tenant data or permanent per-node files.
+    for (const [destination, entry] of Object.entries(ledger)) if (entry.until <= now) delete ledger[destination];
+    const prior = ledger[host];
+    ledger[host] = prior && prior.until > slot.until
+      ? { ...slot, until: prior.until, ...(prior.status === undefined ? {} : { status: prior.status }) } : slot;
+    await secureWrite(path, ledger);
+  });
 }
 
 function retirementFailure(failure: { readonly reason: "unreachable" | "refused" | "unsupported" | "failed"; readonly status?: number } | undefined): IdleRetirementFailure {
@@ -2894,29 +3453,41 @@ function sessionFromCallback(data: Record<string, unknown>, privateJwk: Record<s
 
 /** What the approver reads in OpenKey. */
 /**
- * Whether a scoped request reaches secrets or decryption: any encryption entry (decrypt included) or any entry in a
- * secrets space. The same rule as the CLI's `withoutDefaultRenewal`: such a grant keeps the short secret lifetime and
- * asks for no renewal lease (TC-4600).
+ * Whether a scoped request reaches secrets or decryption: any encryption entry (decrypt included), any entry in a
+ * secrets space, or an entry on the paths secrets are stored under in any space (OpenKey's `kvPathHoldsSecrets`). Such
+ * a grant keeps the short secret lifetime and asks for no renewal lease (TC-4600).
  */
 export function isSensitivePermissions(permissions: readonly PermissionEntry[]): boolean {
   return permissions.some((entry) =>
-    entry.service === "tinycloud.encryption" || entry.service === "encryption" ||
-    entry.space === "secrets" || (typeof entry.space === "string" && entry.space.endsWith(":secrets")));
+    ["tinycloud.encryption", "encryption", "tinycloud.secrets", "secrets"].includes(entry.service) ||
+    entry.space === "secrets" || (typeof entry.space === "string" && entry.space.endsWith(":secrets")) ||
+    /^\/*(?:vault\/secrets|secrets(?:\/|$))/.test(entry.path));
+}
+
+/**
+ * The permissions an approval request names. An encryption resource names its owner in its own path, and operations
+ * list it without a space; an approval request needs one, and OpenKey's word for it is `encryption`.
+ */
+function approvalPermissions(value: unknown): PermissionEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((entry: unknown) =>
+    isRecord(entry) && entry.space === undefined && entry.service === "tinycloud.encryption" ? { ...entry, space: "encryption" } : entry)
+    .filter(isPermissionEntry);
 }
 
 function approvalReason(pending: PendingApproval): string {
-  return [
-    pending.kind === "bootstrap"
-      ? "Connect this TinyCloud account to the hosted MCP delegate."
-      : tcAppsApprovalReason(pending.permissions) ??
-        "Approve the exact capabilities requested by the TinyCloud MCP operation.",
-    // Owner DIDs come from the verified OpenKey access token of the MCP
-    // client that created this link, never from the link itself. Collection
-    // refuses a signer outside them, so the approver isn't asked to check.
-    ...(pending.ownerDids.length === 0
-      ? []
-      : [`Requested by TinyCloud account ${pending.ownerDids.join(", ")}.`]),
-  ].join(" ");
+  // OpenKey's approval page truncates the reason in normalizeReason.
+  const OPENKEY_REASON_MAX_LENGTH = 500;
+  const reason = pending.kind === "bootstrap"
+    ? "Connect this TinyCloud account to the hosted MCP delegate."
+    : tcAppsApprovalReason(pending.permissions) ??
+      "Approve the exact capabilities requested by the TinyCloud MCP operation.";
+
+  // Owner DIDs come from the verified OpenKey access token, not this text.
+  // Collection refuses a signer outside that list whether or not it is shown.
+  if (pending.ownerDids.length === 0) return reason;
+  const withOwners = `${reason} Requested by TinyCloud account ${pending.ownerDids.join(", ")}.`;
+  return withOwners.length <= OPENKEY_REASON_MAX_LENGTH ? withOwners : reason;
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   installFakeOpenKey, LINKS_API_ORIGIN, OPENKEY_API_ORIGIN, OPENKEY_ORIGIN,
   openKeyDelegation, ownerDid, REQUESTER_KEY,
 } from "./test-support/openkey-approval.js";
+import { appOf } from "./test-support/mcp-app.js";
 
 const binary = process.env.TC_MCP_TEST_NODE;
 const clockBinary = process.env.TC_MCP_TEST_CLOCK_NODE;
@@ -98,12 +99,12 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
     // the end of a real signed 5-min request without sleeping for minutes.
     const requestCreated = Date.now() - (collect ? 0 : 4 * 60_000);
     const requestClock = collect ? undefined : spyOn(Date, "now").mockReturnValue(requestCreated);
-    const root = store.tenantStateRoot(subject);
+    const root = store.tenantStateRoot(appOf(subject));
     const path = join(root, ".tinycloud/profiles/agent/session.json");
     const keyPath = join(root, ".tinycloud/profiles/agent/key.json");
     const marker = join(root, ".tinycloud/last-call");
     const link = await (async () => {
-      const status = await store.connectStatus(subject, owners);
+      const status = await store.connectStatus(appOf(subject), owners);
       return store.approvalLink(new URL(status.approvalUrl!).searchParams.get("state")!);
     })().finally(() => requestClock?.mockRestore());
     const grantExpiry = new Date(Date.now() + (schedulerBinary === undefined ? 20 * 60_000 : 120_000));
@@ -149,7 +150,7 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
         const metrics = { replayedGrants: 0, acceptedNodeInvocation: false };
         const target = { profile: "agent", stateRoot: root };
         const result = await invokeOperation(id, 1, target, input, metrics);
-        await store.decorateAuthorityResult(subject, owners, result, undefined, metrics.acceptedNodeInvocation);
+        await store.decorateAuthorityResult(appOf(subject), owners, result, undefined, metrics.acceptedNodeInvocation);
         return { status: result.status, accepted: metrics.acceptedNodeInvocation };
       };
       expect(await run("tinycloud.auth.capabilities", {})).toEqual({ status: "ok", accepted: false });
@@ -174,7 +175,7 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
     );
     if (schedulerBinary !== undefined) {
       const control = new RemoteTenantStore({ ...config, stateDir: join(stateDir, "control") });
-      const controlRoot = await control.initializeTenant("not-retired").finally(() => control.close());
+      const controlRoot = await control.initializeTenant(appOf("not-retired")).finally(() => control.close());
       const controlGrant = await openKeyDelegation({
         tenantStateRoot: controlRoot, privateKey: REQUESTER_KEY, space: "account",
         abilities: bootstrapAbilities, expiresAt: grantExpiry,
@@ -240,7 +241,7 @@ async function proveRetirement(collect: boolean, schedulerBinary?: string, use =
       console.info("Loopback renewal generations (live control):", control.renewal_history.map((stamp) => stamp.generation));
       expect((await readHolderStatus()).renewal_history).toHaveLength(1);
     }
-    expect(await store.connectStatus(subject, owners)).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
+    expect(await store.connectStatus(appOf(subject), owners)).toMatchObject({ connected: false, approvalUrl: expect.any(String) });
   } finally {
     await store.close();
     openkey.restore();

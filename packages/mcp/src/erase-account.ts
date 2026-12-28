@@ -38,7 +38,14 @@ const MAX_SCAN_TENANTS = 20_000;
 const MAX_TENANT_FILES = 5_000;
 const MAX_TREE_DEPTH = 12;
 const MAX_BINDING_FILE_BYTES = 256 * 1024;
+/** A native tenant, or an OAuth tenant in the layout of versions up to 0.21. */
 const TENANT_ID = /^[0-9a-f]{64}$/;
+/** A connected MCP app's tenant: the person, then the connection. */
+const MCP_APP_TENANT_ID = /^[0-9a-f]{128}$/;
+/** Either OAuth tenant after it was closed: its name, when it was closed, and a random suffix. */
+const CLOSED_TENANT = /^[0-9a-f]{64}(?:[0-9a-f]{64})?\.[0-9]{13}\.[0-9a-f]{8}$/;
+/** The person's part of a connected MCP app's tenant name, open or closed. */
+const PERSON = /^([0-9a-f]{64})[0-9a-f]{64}(?:\.|$)/;
 const CASE_REF = /^[A-Za-z0-9._-]{1,64}$/;
 const CHALLENGE = /^v1\.([0-9]{13})\.([0-9a-f]{32})\.([0-9a-f]{64})$/;
 const AGENT_DIRECTORY = ".tinycloud/profiles/agent";
@@ -316,6 +323,25 @@ async function buildPlan(config: Context, request: EraseRequest): Promise<Plan> 
   return { states, unresolved, digest };
 }
 
+/** Every OAuth tenant directory of one surface: open ones in either layout, and closed ones. */
+async function oauthTenants(store: RemoteTenantStore): Promise<Array<{ name: string; root: string; parent: string }>> {
+  const tenants: Array<{ name: string; root: string; parent: string }> = [];
+  for (const parent of [store.tenantsDirectory, store.closedTenantsDirectory]) {
+    const names = await readdir(parent).catch((error: unknown) => {
+      if (isErrno(error, "ENOENT")) return [];
+      throw error;
+    });
+    for (const name of names) {
+      const known = parent === store.closedTenantsDirectory
+        ? CLOSED_TENANT.test(name)
+        : TENANT_ID.test(name) || MCP_APP_TENANT_ID.test(name);
+      if (known) tenants.push({ name, root: join(parent, name), parent });
+    }
+  }
+  if (tenants.length > MAX_SCAN_TENANTS) throw new Error("scan_limit");
+  return tenants.sort((left, right) => (left.root < right.root ? -1 : 1));
+}
+
 /** Tenant roots from the stores' own derivations; a wallet case also scans recorded owner bindings. */
 async function resolveTargets(
   config: EraseConfig,
@@ -325,37 +351,42 @@ async function resolveTargets(
   const unresolved: Unresolved = { ambiguous: 0, withoutOwnerBinding: 0 };
   const owners = new Set(request.ownerDids);
   if (request.identity === "openkey") {
-    for (const subject of request.subjects) {
-      for (const { label, store } of config.surfaces) {
-        const root = store.tenantStateRoot(subject);
+    for (const { label, store } of config.surfaces) {
+      // The names start with the person, so no MCP app has to be known.
+      const prefixes = request.subjects.flatMap((subject) => store.tenantNamePrefixes(subject));
+      for (const { name, root, parent } of await oauthTenants(store)) {
+        if (!prefixes.some((prefix) => name.startsWith(prefix))) continue;
         const bindings = await readBindings(root);
         // The case names the subject's owner DIDs; a tenant bound to another account is not this person's.
         if (owners.size > 0 && (bindings.unreadable || [...bindings.dids].some((did) => !owners.has(did)))) {
           unresolved.ambiguous++;
           continue;
         }
-        targets.push({ surface: label, kind: "oauth", root, parent: store.tenantsDirectory });
+        targets.push({ surface: label, kind: "oauth", root, parent });
       }
     }
   } else {
     for (const { label, store } of config.surfaces) {
-      const directory = store.tenantsDirectory;
-      const names = await readdir(directory).catch((error: unknown) => {
-        if (isErrno(error, "ENOENT")) return [];
-        throw error;
-      });
-      const ids = names.filter((name) => TENANT_ID.test(name));
-      if (ids.length > MAX_SCAN_TENANTS) throw new Error("scan_limit");
-      for (const id of ids) {
-        const root = join(directory, id);
-        const bindings = await readBindings(root);
+      const tenants = await Promise.all((await oauthTenants(store)).map(async (tenant) => ({
+        ...tenant, person: PERSON.exec(tenant.name)?.[1], bindings: await readBindings(tenant.root),
+      })));
+      // An MCP app that never completed an approval records no owner itself; another one of the same person does.
+      const ownersOf = new Map<string, Set<string>>();
+      for (const { person, bindings } of tenants) {
+        if (person === undefined) continue;
+        const dids = ownersOf.get(person) ?? new Set();
+        for (const did of bindings.dids) dids.add(did);
+        ownersOf.set(person, dids);
+      }
+      for (const { person, bindings, root, parent } of tenants) {
+        const dids = bindings.dids.size > 0 || person === undefined ? bindings.dids : ownersOf.get(person)!;
         if (bindings.unreadable) {
           unresolved.ambiguous++;
-        } else if (bindings.dids.size === 0) {
+        } else if (dids.size === 0) {
           unresolved.withoutOwnerBinding++;
-        } else if ([...bindings.dids].every((did) => owners.has(did))) {
-          targets.push({ surface: label, kind: "oauth", root, parent: directory });
-        } else if ([...bindings.dids].some((did) => owners.has(did))) {
+        } else if ([...dids].every((did) => owners.has(did))) {
+          targets.push({ surface: label, kind: "oauth", root, parent });
+        } else if ([...dids].some((did) => owners.has(did))) {
           unresolved.ambiguous++;
         }
       }
@@ -430,7 +461,9 @@ async function inspect(config: Context, target: Target): Promise<TargetState> {
     if (isErrno(error, "ENOENT")) return { target, present: false, files: [], fingerprint: "absent" };
     throw error;
   }
-  if (!info.isDirectory() || info.isSymbolicLink() || !TENANT_ID.test(basename(target.root))) throw new UnsafePathError();
+  const name = basename(target.root);
+  if (!info.isDirectory() || info.isSymbolicLink() ||
+    !(TENANT_ID.test(name) || MCP_APP_TENANT_ID.test(name) || CLOSED_TENANT.test(name))) throw new UnsafePathError();
   const stateReal = await realpath(config.stateDir);
   const parentReal = await realpath(target.parent);
   if (parentReal !== join(stateReal, relative(config.stateDir, target.parent)) ||
@@ -479,6 +512,7 @@ function categoryOf(file: string): string {
     };
     return known[inAgent] ?? "other";
   }
+  if (file === ".tinycloud/connection.json") return "connection";
   return file === ".tinycloud/native-grant.json" ? "native-grant" : "other";
 }
 
@@ -492,7 +526,7 @@ function describe(request: EraseRequest, plan: Plan): Record<string, unknown> {
     totals: totals(plan.states),
     unresolved: plan.unresolved,
     ...(request.identity === "wallet" ? {
-      note: "A wallet DID finds only tenants whose files record that owner. A tenant that never completed an approval records no owner and holds only the connector's own key and session identifiers; it cannot be attributed from a wallet.",
+      note: "A wallet DID finds only tenants whose files record that owner. A tenant that never completed an approval records no owner and holds only the connector's own key and session identifiers. A closed tenant can also have no recorded owner and hold only a saved timezone. Such a tenant cannot be attributed from a wallet.",
     } : {}),
   };
 }

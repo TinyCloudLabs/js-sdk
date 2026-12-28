@@ -21,6 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { invokeOperation } from "@tinycloud/operations";
 
 import { RemoteTenantStore } from "../src/remote-store.js";
+import { appOf } from "../src/test-support/mcp-app.js";
 
 const subject = "live-approval-check";
 const waitMs = 10 * 60_000;
@@ -45,7 +46,7 @@ async function main(): Promise<number> {
     delegationExpiry: "1h",
   });
   try {
-    const first = await store.connectStatus(subject, [owner]);
+    const first = await store.connectStatus(appOf(subject), [owner]);
     if (first.connected || first.approvalUrl === undefined) throw new Error("A new account should need an approval.");
     const state = new URL(first.approvalUrl).searchParams.get("state");
     if (state === null) throw new Error("The approval link has no state.");
@@ -55,12 +56,12 @@ async function main(): Promise<number> {
     let connected = false;
     while (!connected && Date.now() < deadline) {
       await sleep(3_000);
-      connected = (await store.connectStatus(subject, [owner])).connected;
+      connected = (await store.connectStatus(appOf(subject), [owner])).connected;
     }
     process.stdout.write(connected ? "connected: true\n" : "connected: false (no approval was collected in 10 minutes)\n");
     if (!connected) return 1;
     const listed = await invokeOperation(
-      "tinycloud.account.spaces.list", 1, { profile: "agent", stateRoot: store.tenantStateRoot(subject) }, {},
+      "tinycloud.account.spaces.list", 1, { profile: "agent", stateRoot: store.tenantStateRoot(appOf(subject)) }, {},
     );
     const status = typeof listed === "object" && listed !== null ? Reflect.get(listed, "status") : undefined;
     process.stdout.write(`spaces_list: status=${String(status)}\n`);

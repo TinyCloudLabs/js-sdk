@@ -21,14 +21,21 @@ export interface SessionKeyVerifierConfig {
   readonly jwksUri: string;
 }
 
+/** Whom a session key is asked for: one person, one MCP app (its OAuth client), one address. */
+export interface SessionKeySubject {
+  readonly subject: string;
+  readonly clientId: string;
+  readonly audience: string;
+}
+
 export interface SessionKeyRequestVerifier {
-  readonly verify: (token: string) => Promise<{ readonly subject: string }>;
+  readonly verify: (token: string) => Promise<SessionKeySubject>;
 }
 
 export function createSessionKeyRequestVerifier(config: SessionKeyVerifierConfig): SessionKeyRequestVerifier {
   const jwks = createRemoteJWKSet(new URL(config.jwksUri));
   return {
-    async verify(token: string): Promise<{ readonly subject: string }> {
+    async verify(token) {
       const { payload } = await jwtVerify(token, jwks, {
         issuer: config.issuer,
         audience: config.audience,
@@ -39,10 +46,15 @@ export function createSessionKeyRequestVerifier(config: SessionKeyVerifierConfig
       if (typeof payload.sub !== "string" || payload.sub.length === 0) {
         throw new Error("The OpenKey session-key JWT is missing a subject.");
       }
+      // The same value as `azp` in the MCP app's access tokens: the key belongs to that app's connection.
+      if (typeof payload.client_id !== "string" || payload.client_id.length === 0) {
+        throw new Error("The OpenKey session-key JWT is missing a client.");
+      }
       if (typeof payload.exp !== "number") {
         throw new Error("The OpenKey session-key JWT is missing an expiry.");
       }
-      return { subject: payload.sub };
+      if (payload.aud !== config.audience) throw new Error("The OpenKey session-key JWT must name this address alone.");
+      return { subject: payload.sub, clientId: payload.client_id, audience: payload.aud };
     },
   };
 }
@@ -57,6 +69,10 @@ export interface OAuthGrantPullConfig {
 }
 
 export interface PulledOAuthGrant {
+  /** Whom the grant was approved for: the person, the MCP app and the address, as OpenKey names them. */
+  readonly subject: string;
+  readonly clientId: string;
+  readonly audience: string;
   readonly ownerDid: string;
   readonly delegation: Record<string, unknown>;
   readonly renewal?: ApprovalRenewal;
@@ -103,6 +119,7 @@ export function createOAuthGrantPuller(config: OAuthGrantPullConfig): OAuthGrant
         const parsed = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
         if (parsed.granted !== true) return null;
         if (typeof parsed.ownerDid !== "string" || parsed.ownerDid.length === 0) return null;
+        if (typeof parsed.sub !== "string" || typeof parsed.client_id !== "string" || typeof parsed.aud !== "string") return null;
         if (!parsed.delegation || typeof parsed.delegation !== "object" || Array.isArray(parsed.delegation)) {
           return null;
         }
@@ -111,6 +128,9 @@ export function createOAuthGrantPuller(config: OAuthGrantPullConfig): OAuthGrant
           renewal = parseApprovalRenewal(parsed.renewal);
         }
         return {
+          subject: parsed.sub,
+          clientId: parsed.client_id,
+          audience: parsed.aud,
           ownerDid: parsed.ownerDid,
           delegation: parsed.delegation as Record<string, unknown>,
           ...(renewal === undefined ? {} : { renewal }),

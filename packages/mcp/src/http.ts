@@ -2,6 +2,8 @@ import { join } from "node:path";
 
 import {
   McpServer,
+  OAuthError,
+  OAuthErrorCode,
   bearerAuthChallengeResponse,
   createMcpHandler,
   fromJsonSchema,
@@ -15,10 +17,12 @@ import {
 import { createRegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { WEBMCP_SCRIPT_PATH, agentDiscoveryRoutes } from "./agent-discovery.js";
+import { createMcpAppConnectionChecker, deriveMcpAppConnectionEndpoint, type McpAppConnectionChecker } from "./mcp-app-connection.js";
 import { createTinyCloudEventsExtension, TINYCLOUD_EVENT_NAMES, type TinyCloudEventsOptions } from "./events.js";
+import { HostedEventGenerations } from "./event-generation.js";
 import { createOpenKeyTokenVerifier } from "./oauth.js";
 import { createTokenStatusChecker, type TokenStatusChecker, type TokenStatusConfig } from "./token-status.js";
-import { createOAuthGrantPuller, createSessionKeyRequestVerifier, deriveOAuthGrantEndpoint, type OAuthGrantPullConfig, type OAuthGrantPuller } from "./oauth-grant.js";
+import { createOAuthGrantPuller, createSessionKeyRequestVerifier, deriveOAuthGrantEndpoint, type OAuthGrantPullConfig, type OAuthGrantPuller, type SessionKeySubject } from "./oauth-grant.js";
 import {
   createRateLimits,
   rateLimitedToolResult,
@@ -33,8 +37,10 @@ import { logToolCall, type McpLogSurface } from "./logging.js";
 import {
   ApprovalLinkUnavailableError,
   ApprovalRequestError,
+  ConnectionUnavailableError,
   NativeGrantValidationError,
   RemoteTenantStore,
+  type ConnectedMcpApp,
   type RemoteStoreConfig,
 } from "./remote-store.js";
 import {
@@ -72,6 +78,7 @@ const MCP_CORS_ALLOWED_HEADERS =
 const MCP_CORS_EXPOSED_HEADERS = "WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version";
 const LOCAL_CLI_PACKAGE = ["@tinycloud", "cli"].join("/");
 const LOCAL_MCP_PACKAGE = ["@tinycloud", "mcp"].join("/");
+const ENDED_EVENTS = AbortSignal.abort();
 const MUSE_CHALLENGE_PREFIX = "muse-challenge=";
 const MUSE_CHALLENGE_PATH = "/.well-known/muse-challenge/";
 const MUSE_CHALLENGE_TOKEN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -160,6 +167,7 @@ export function createHostedMcpApp(config: HostedMcpConfig): HostedMcpApp {
       nativeServiceCredential: undefined,
       museChallenge: undefined,
       stateDir: join(config.stateDir, prefix),
+      retireStateDir: config.stateDir,
       approvalPath: connectUrl.pathname,
       requesterLabel: prefix,
     }, restrictedUrl, "public", statusFor(restrictedUrl), ANNOTATION_TITLE_PREFIXES.has(prefix), limits);
@@ -250,6 +258,9 @@ function createHostedSurface(
           timeoutMs: config.introspection.timeoutMs,
           fetch: config.introspection.fetch,
         });
+  const mcpAppConnection: McpAppConnectionChecker | undefined = config.mcpAppConnection ?? (config.introspection === undefined
+    ? undefined
+    : createMcpAppConnectionChecker({ ...config.introspection, endpoint: deriveMcpAppConnectionEndpoint(config.introspection.endpoint) }));
   const verifier = createOpenKeyTokenVerifier({
     issuer,
     audience: resourceUrl.toString(),
@@ -261,7 +272,20 @@ function createHostedSurface(
   const authenticate = async (request: Request): Promise<AuthInfo | Response> => {
     const [authorization] = (request.headers.get("authorization") ?? "").split(",");
     try {
-      return await verifyBearerToken(authorization || undefined, { verifier, requiredScopes: [REQUIRED_SCOPE] });
+      const auth = await verifyBearerToken(authorization || undefined, { verifier, requiredScopes: [REQUIRED_SCOPE] });
+      const { app } = oauthIdentity(auth);
+      let eventsPrincipal: string | undefined;
+      const admission = await store.admitMcpApp(app, auth.token, generations === undefined ? undefined : (consent) => {
+        if (consent !== null) eventsPrincipal = generations.admit(store.tenantStateRoot(app), app, consent,
+          typeof auth.extra?.sessionId === "string" ? auth.extra.sessionId : undefined, auth.token, auth.expiresAt).principal;
+      });
+      if (admission === "ended") {
+        throw new OAuthError(OAuthErrorCode.InvalidToken, "The OpenKey access token is no longer active.");
+      }
+      if (admission === "unavailable") {
+        throw new OAuthError(OAuthErrorCode.ServerError, "The connection could not be checked. Try again shortly.");
+      }
+      return eventsPrincipal === undefined ? auth : { ...auth, extra: { ...auth.extra, eventsPrincipal } };
     } catch (error) {
       // The challenge's `scope` is advice for the client, so it comes from
       // ADVERTISED_SCOPES; `requiredScopes` above is the only enforcement.
@@ -274,7 +298,62 @@ function createHostedSurface(
     config.requesterLabel === "muse"
     ? config.requesterLabel
     : "hosted";
-  const store = new RemoteTenantStore({ ...config, publicUrl: resourceUrl });
+  const openStreams: OpenStreams = new Map();
+  const generations = surface === "hosted" ? new HostedEventGenerations() : undefined;
+  const store = new RemoteTenantStore({
+    ...config,
+    onTenantClosing: (stateRoot) => {
+      generations?.end(stateRoot);
+      for (const end of [...openStreams.get(stateRoot) ?? []]) end();
+    },
+    ...(generations === undefined ? {} : { onEventAuthorizationEnded: (root: string) => generations.end(root) }),
+    publicUrl: resourceUrl,
+    ...(mcpAppConnection === undefined ? {} : { mcpAppConnection }),
+  });
+  const mayNotify = async (principal: string): Promise<"open" | "ended" | "unknown"> => {
+    if (principal.startsWith("native:")) return "open";
+    const generation = generations?.get(principal);
+    if (generation === undefined) return "ended";
+    let standing = await store.mcpAppMayBeNotified(generation.app, generation);
+    // A delayed answer about the old consent must not close a replacement on the same root.
+    if (generation.signal.aborted) return "ended";
+    if (standing === "ended") {
+      generations!.end(generation.root);
+      return "ended";
+    }
+    // The consent can still stand because a sibling is signed in. Ask about this session's own token.
+    if (standing === "open" && tokenStatus !== undefined) {
+      const token = generation.token;
+      const status = await tokenStatus.tokenStatusNow(token);
+      if (generation.signal.aborted) return "ended";
+      if (token !== generation.token) return "unknown";
+      standing = status === "inactive" ? "ended" : status === "active" ? "open" : "unknown";
+    }
+    if (standing === "ended" || (generation.tokenExpiresAt !== undefined && generation.tokenExpiresAt * 1000 <= Date.now())) {
+      generations!.endSession(principal);
+      return "ended";
+    }
+    return standing;
+  };
+  // subscriptions/listen can stay silent indefinitely. Unlike an Events push stream it has no check
+  // loop of its own. Share one standing check across any such streams of this generation.
+  const listening = new Map<string, { count: number; timer: NodeJS.Timeout }>();
+  const watchStream = (principal: string) => {
+    const schedule = () => setTimeout(() => {
+      void mayNotify(principal).catch(() => "unknown").finally(() => {
+        if (listening.get(principal) === entry) entry.timer = schedule();
+      });
+    }, 60_000).unref();
+    const entry = listening.get(principal) ?? { count: 0, timer: schedule() };
+    listening.set(principal, entry);
+    entry.count++;
+    return () => {
+      if (--entry.count === 0) {
+        clearTimeout(entry.timer);
+        listening.delete(principal);
+      }
+    };
+  };
   const registryVerdictCache = createRegistryVerdictCache();
   const eventsExtension = surface === "hosted"
     ? createTinyCloudEventsExtension({
@@ -284,18 +363,20 @@ function createHostedSurface(
           ? authInfo.extra.nativeOwnerDid
           : undefined;
         if (nativeOwner !== undefined) return `native:${nativeOwner}`;
-        const subject = authInfo?.extra?.subject;
-        return typeof subject === "string" && subject.length > 0 ? subject : null;
+        return typeof authInfo?.extra?.eventsPrincipal === "string" ? authInfo.extra.eventsPrincipal : null;
       },
+      lifetime: (principal) => principal?.startsWith("native:") ? undefined :
+        (principal === null ? undefined : generations?.get(principal)?.signal) ?? ENDED_EVENTS,
+      mayNotify,
       resolveTarget: async (principal) => {
         if (principal === null || principal.length === 0) return undefined;
         if (principal.startsWith("native:")) {
           const ownerDid = principal.slice("native:".length);
           return { profile: "agent", stateRoot: store.nativeTenantStateRoot(ownerDid) };
         }
-        // Check for an existing session without calling initializeTenant so erased tenants are never recreated.
-        if (!(await store.hasStoredSession(principal))) return undefined;
-        return { profile: "agent", stateRoot: store.tenantStateRoot(principal) };
+        const generation = generations?.get(principal);
+        if (generation === undefined || !(await store.hasStoredSession(generation.app)) || generation.signal.aborted) return undefined;
+        return { profile: "agent", stateRoot: generation.root };
       },
       ...(store.nodeDestinationCheck === undefined ? {} : { nodeDestinationCheck: store.nodeDestinationCheck }),
       registryVerdictCache,
@@ -312,10 +393,10 @@ function createHostedSurface(
       : undefined;
     const identity = nativeOwner === undefined
       ? oauthIdentity(authInfo)
-      : { subject: `native:${nativeOwner}`, ownerDids: [nativeOwner] };
-    const { subject, ownerDids } = identity;
+      : { app: { subject: `native:${nativeOwner}`, clientId: "tinycloud-native" }, ownerDids: [nativeOwner] };
+    const { app, ownerDids } = identity;
     const stateRoot = nativeOwner === undefined
-      ? await store.initializeTenant(subject)
+      ? await store.initializeTenant(app)
       : store.nativeTenantStateRoot(nativeOwner);
     const readOnly = authInfo?.extra?.mcpReadOnly === true;
     const toolsets = Array.isArray(authInfo?.extra?.mcpToolsets)
@@ -340,18 +421,18 @@ function createHostedSurface(
         allowedTools: ["tinycloud_sql_query", "tinycloud_kv_get", "tinycloud_read"] as const,
       }),
       beforeOperation: nativeOwner === undefined
-        ? () => store.validateTenant(subject, ownerDids)
+        ? () => store.validateTenant(app, ownerDids)
         : () => store.assertNativeGrantActive(nativeOwner),
       ...(nativeOwner === undefined ? {} : {
         dropRefusedGrant: (result: unknown) => store.dropRefusedNativeGrant(nativeOwner, result),
       }),
       ...(nativeOwner === undefined && limits !== undefined ? {
         rateLimit: (tool: { readonly name: string; readonly destructive: boolean }) =>
-          refuseTool(limits, subject, tool.name, tool.destructive),
+          refuseTool(limits, app.subject, tool.name, tool.destructive),
       } : {}),
       ...(nativeOwner === undefined ? {
         transformOperationResult: (result: unknown, invocation: McpOperationInvocation, acceptedNodeInvocation: boolean) =>
-          store.decorateAuthorityResult(subject, ownerDids, result, invocation, acceptedNodeInvocation),
+          store.decorateAuthorityResult(app, ownerDids, result, invocation, acceptedNodeInvocation),
       } : {}),
     };
     const activeBindings = selectToolBindings(selection);
@@ -631,14 +712,20 @@ function createHostedSurface(
         const rawAuth = request.headers.get("authorization") ?? "";
         const match = /^Bearer\s+(\S+)$/i.exec(rawAuth.trim());
         if (!match) return json({ error: "unauthorized" }, 401);
-        let subject: string;
+        let asked: SessionKeySubject;
         try {
-          ({ subject } = await sessionKeyVerifier.verify(match[1]!));
+          asked = await sessionKeyVerifier.verify(match[1]!);
         } catch {
           return json({ error: "unauthorized" }, 401);
         }
-        const ask = await store.prepareOAuthBootstrap(subject, { includePersonalCatalog: true });
-        return json(ask, 200);
+        try {
+          const ask = await store.prepareOAuthBootstrap(asked, { includePersonalCatalog: true });
+          // OpenKey takes the key only when the answer names whom it is for.
+          return json({ ...ask, sub: asked.subject, aud: asked.audience, client_id: asked.clientId }, 200);
+        } catch (error) {
+          if (error instanceof ConnectionUnavailableError) return json({ error: "temporarily_unavailable" }, 503);
+          throw error;
+        }
       }
       if (url.pathname === connectPath) {
         if (request.method !== "GET") return methodNotAllowed("GET");
@@ -777,24 +864,23 @@ function createHostedSurface(
         const blocked = refuseAuthenticated(limits, auth.clientId, auth.extra?.subject);
         if (blocked !== undefined) return mcpCors(blocked, request);
       }
-      const subject = auth instanceof Response ? undefined : auth.extra?.subject;
       let response: Response;
       if (auth instanceof Response) {
         response = auth;
       } else {
-        let connected = typeof subject === "string" ? await store.hasStoredSession(subject) : false;
-        if (!connected && oauthGrantPuller !== undefined && typeof subject === "string") {
-          const ownerDids = Array.isArray(auth.extra?.ownerDids)
-            ? auth.extra.ownerDids.filter((did): did is string => typeof did === "string")
-            : [];
-          if (ownerDids.length > 0) {
-            connected = await store.claimOAuthGrant(subject, ownerDids, oauthGrantPuller, auth.token);
-          }
+        const { app, ownerDids } = oauthIdentity(auth);
+        const principal = auth.extra?.eventsPrincipal;
+        let connected = await store.hasStoredSession(app);
+        if (!connected && oauthGrantPuller !== undefined) {
+          connected = await store.claimOAuthGrant(app, ownerDids, oauthGrantPuller, auth.token);
         }
         const connectAllowedByFilter = !readOnly && (toolsets === undefined || toolsets.includes("auth"));
-        const callingConnect = connected && connectAllowedByFilter && request.method === "POST"
-          ? await isConnectToolCall(request)
-          : false;
+        // Ordinary tool replies may also be SSE. Bind the actual Events/listen method to its
+        // authorization, not the content type or an optional transport header.
+        const rpc = request.method === "POST" && (generations !== undefined || (connected && connectAllowedByFilter))
+          ? await requestMethods(request) : undefined;
+        const lifetime = generations === undefined || !rpc?.eventRequest ? undefined :
+          (typeof principal === "string" ? generations.get(principal)?.signal : undefined) ?? ENDED_EVENTS;
         const enrichedAuth: AuthInfo = {
           ...auth,
           extra: {
@@ -802,17 +888,20 @@ function createHostedSurface(
             mcpReadOnly: readOnly,
             ...(toolsets === undefined ? {} : { mcpToolsets: toolsets }),
             // The assistants' addresses always list it: a directory drops a reviewed tool that goes missing.
-            mcpIncludeConnect: connectAllowedByFilter && (surface === "public" || !connected || callingConnect),
+            mcpIncludeConnect: connectAllowedByFilter && (surface === "public" || !connected || rpc?.connect === true),
           },
         };
         response = await withTenantLease(
-          typeof subject === "string" ? store.tenantStateRoot(subject) : undefined,
+          store.tenantStateRoot(app),
           () => handler.fetch(request, { authInfo: enrichedAuth }),
+          openStreams, lifetime,
+          typeof principal === "string" && rpc?.listen ? () => watchStream(principal) : undefined,
         );
       }
       return mcpCors(response, request);
     },
     close: async () => {
+      generations?.close();
       await store.close();
       await handler.close();
     },
@@ -851,12 +940,12 @@ function registerConnectTool(
       let code = "INTERNAL_ERROR";
       let text: string;
       try {
-        const refused = limits === undefined ? undefined : refuseTool(limits, identity.subject, toolName, false);
+        const refused = limits === undefined ? undefined : refuseTool(limits, identity.app.subject, toolName, false);
         if (refused !== undefined) {
           code = "rate_limited";
           return rateLimitedToolResult(refused) as never;
         }
-        const status = await store.connectStatus(identity.subject, identity.ownerDids);
+        const status = await store.connectStatus(identity.app, identity.ownerDids);
         if (status.connected) {
           code = "ok";
           text = "TinyCloud is connected.";
@@ -890,24 +979,25 @@ function registerConnectTool(
   );
 }
 
-/** Detect an incoming JSON-RPC tools/call naming the connect tool so cached pre-approval callers succeed. */
-async function isConnectToolCall(request: Request): Promise<boolean> {
+/** Inspect a POST once. The MCP handler validates the request and reports any parse error. */
+async function requestMethods(request: Request) {
+  let connect = false, eventRequest = false, listen = false;
   try {
-    const body = await request.clone().json() as unknown;
-    const messages = Array.isArray(body) ? body : [body];
-    return messages.some((item) => {
-      if (typeof item !== "object" || item === null) return false;
+    const body: unknown = await request.clone().json();
+    for (const item of Array.isArray(body) ? body : [body]) {
+      if (typeof item !== "object" || item === null) continue;
       const rpc = item as { method?: unknown; params?: { name?: unknown } };
-      return rpc.method === "tools/call" &&
-        (rpc.params?.name === "connect_account" || rpc.params?.name === "tinycloud_connect");
-    });
-  } catch {
-    return false;
-  }
+      if (rpc.method === "subscriptions/listen") listen = true;
+      if (typeof rpc.method === "string" && rpc.method.startsWith("events/")) eventRequest = true;
+      if (rpc.method === "tools/call" &&
+        (rpc.params?.name === "connect_account" || rpc.params?.name === "tinycloud_connect")) connect = true;
+    }
+  } catch { /* Leave protocol errors to the handler. */ }
+  return { connect, eventRequest: eventRequest || listen, listen };
 }
 
 interface OAuthIdentity {
-  readonly subject: string;
+  readonly app: ConnectedMcpApp;
   readonly ownerDids: string[];
 }
 
@@ -921,7 +1011,8 @@ function oauthIdentity(authInfo: AuthInfo | undefined): OAuthIdentity {
     !ownerDids.every((did) => typeof did === "string")) {
     throw new Error("The authenticated MCP request has no OpenKey owner identity.");
   }
-  return { subject, ownerDids };
+  if (!authInfo?.clientId) throw new Error("The authenticated MCP request has no OAuth client.");
+  return { app: { subject, clientId: authInfo.clientId }, ownerDids };
 }
 
 function canonicalResourceUrl(url: URL): URL {
@@ -1055,47 +1146,77 @@ function writeDiagnostic(message: string): void {
   process.stderr.write(`[tinycloud-mcp-http] ${message}\n`);
 }
 
+/** tenant state root -> how to end each response still streaming for it. */
+type OpenStreams = Map<string, Set<() => void>>;
+
 /**
  * Run an authenticated request as a tenant-fenced scope that lasts until its response body ends, so an account
  * erase waits for it, and a request that arrives while the tenant is being erased is turned away to retry.
+ * A body that is still streaming is listed in `streams`, so closing the tenant can end it.
  */
-async function withTenantLease(root: string | undefined, run: () => Promise<Response>): Promise<Response> {
+async function withTenantLease(
+  root: string,
+  run: () => Promise<Response>,
+  streams: OpenStreams = new Map(),
+  lifetime?: AbortSignal,
+  watch?: () => () => void,
+): Promise<Response> {
   const lease = tenantFence.open();
   let handedOver = false;
   try {
     return await lease.run(async () => {
-      if (root !== undefined) {
-        try {
-          tenantFence.touch(root);
-        } catch (error) {
-          if (error instanceof TenantFencedError) return json({ error: "This account is being erased. Try again shortly." }, 503);
-          throw error;
-        }
+      try {
+        tenantFence.touch(root);
+      } catch (error) {
+        if (error instanceof TenantFencedError) return json({ error: "This account is being erased. Try again shortly." }, 503);
+        throw error;
       }
+      if (lifetime?.aborted) return json({ error: "This connection has ended." }, 401);
       const response = await run();
       if (response.body === null) return response;
+      const streaming = response.headers.get("content-type")?.startsWith("text/event-stream");
+      let unwatch = streaming && !lifetime?.aborted ? watch?.() : undefined;
       handedOver = true;
       const reader = response.body.getReader();
+      const open = streams.get(root) ?? new Set();
+      const finish = (): void => {
+        unwatch?.();
+        unwatch = undefined;
+        lease.close();
+        open.delete(end);
+        lifetime?.removeEventListener("abort", end);
+        if (open.size === 0 && streams.get(root) === open) streams.delete(root);
+      };
+      // Ending the source ends the pending read below, which closes the response like any other end.
+      const end = (): void => {
+        finish();
+        void reader.cancel().catch(() => undefined);
+      };
+      open.add(end);
+      streams.set(root, open);
+      if (lifetime?.aborted) end();
+      else lifetime?.addEventListener("abort", end, { once: true });
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
             const { done, value } = await reader.read();
-            if (done) {
+            if (done || lifetime?.aborted) {
               controller.close();
-              lease.close();
+              finish();
             } else {
               controller.enqueue(value);
             }
           } catch (error) {
-            controller.error(error);
-            lease.close();
+            if (lifetime?.aborted) controller.close();
+            else controller.error(error);
+            finish();
           }
         },
         async cancel(reason) {
-          lease.close();
+          finish();
           await reader.cancel(reason);
         },
-      });
+      }, lifetime === undefined ? undefined : { highWaterMark: 0 });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     });
   } finally {

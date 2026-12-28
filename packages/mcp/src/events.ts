@@ -5,7 +5,10 @@ import {
   EventsError,
   EventsExtension,
   InMemoryWebhookSubscriptionStore,
+  WEBHOOK_SUBSCRIPTION_ID_HEADER,
   type CheckContext,
+  type EventContext,
+  type EventHandle,
   type EventInput,
   type EventResult,
   type EventsOptions,
@@ -18,6 +21,7 @@ import { withNodeDestinationCheck, type NodeDestinationCheck } from "@tinycloud/
 import type { RegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 
 import { createJsonSchemaValidator, type McpInvocationTarget } from "./tools.js";
+import { tenantFence } from "./tenant-fence.js";
 
 export const TINYCLOUD_EVENT_NAMES = [
   "tinycloud.record.changed",
@@ -32,6 +36,13 @@ export interface TinyCloudEventsOptions {
   readonly resolveTarget: (principal: string | null) => Promise<McpInvocationTarget | undefined> | McpInvocationTarget | undefined;
   /** Extract the authenticated principal identifier from a server request context. */
   readonly getPrincipal?: EventsOptions["getPrincipal"];
+  /** An immutable principal's lifetime. Omitted on local/native; an unknown hosted principal is already aborted. */
+  readonly lifetime?: (principal: string | null) => AbortSignal | undefined;
+  /**
+   * Whether a change notice may go to this principal now, asked before each one is sent. `ended` ends the
+   * subscription; `unknown` sends nothing and tries again later. Omitted: every subscribed principal is notified.
+   */
+  readonly mayNotify?: (principal: string) => Promise<"open" | "ended" | "unknown">;
   /** Optional node destination check (hosted SSRF / allowlist enforcement). */
   readonly nodeDestinationCheck?: NodeDestinationCheck;
   /** Optional shared registry verdict cache. */
@@ -68,6 +79,8 @@ const DEFAULT_MAX_SUBSCRIPTIONS = 512;
 const DEFAULT_FEED_RESPONSE_PREFIX = "xyz.tinycloud.feed/responses/";
 const MAX_ETAG_KEYS = 50;
 const MAX_SNAPSHOTS = 2048;
+/** How long a subscription with nothing to send goes between two questions whether its connection still stands. */
+const STANDING_REUSE_MS = 60_000;
 
 interface RecordSnapshot {
   readonly entries: ReadonlyMap<string, string>;
@@ -107,13 +120,28 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
     Math.floor(pollSubscriptionTtlMs / 2),
   );
 
+  const webhookStore = options.webhookStore ?? new InMemoryWebhookSubscriptionStore();
+  const webhookSender = options.webhookSender ?? nodeWebhookSender();
+  /** Every POST to a subscriber, retries included, is checked again. A new endpoint's verification has no subscription yet. */
+  const checkedSender: WebhookSender = async (request) => {
+    if (options.mayNotify === undefined) return webhookSender(request);
+    const body: unknown = JSON.parse(request.body);
+    if (typeof body === "object" && body !== null && "type" in body && body.type === "verification") return webhookSender(request);
+    const principal = (await webhookStore.get(request.headers[WEBHOOK_SUBSCRIPTION_ID_HEADER] ?? ""))?.principal;
+    const standing = principal === undefined ? "ended" : await options.mayNotify(principal);
+    const lifetime = principal === undefined ? undefined : options.lifetime?.(principal);
+    if (standing === "open" && !lifetime?.aborted) return webhookSender(lifetime === undefined ? request :
+      { ...request, signal: AbortSignal.any([request.signal, lifetime]) });
+    // 410 is how a receiver ends a subscription; the other is a delivery to try again.
+    return standing === "ended" || lifetime?.aborted ? { status: 410, body: "" } : { error: "connection_refused" };
+  };
   const extensionOptions: EventsOptions = {
     ...(options.getPrincipal === undefined ? {} : { getPrincipal: options.getPrincipal }),
     ...(options.enableWebhooks === true
       ? {
         webhookTtlMs: options.webhookTtlMs ?? DEFAULT_WEBHOOK_TTL_MS,
-        webhookSender: options.webhookSender ?? nodeWebhookSender(),
-        webhookStore: options.webhookStore ?? new InMemoryWebhookSubscriptionStore(),
+        webhookSender: checkedSender,
+        webhookStore,
         ...(options.trustedOrigins === undefined ? {} : { trustedOrigins: options.trustedOrigins }),
       }
       : {}),
@@ -129,19 +157,73 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
   const feedSnapshots = new Map<string, RecordSnapshot>();
   const grantStates = new Map<string, GrantAlertState>();
 
+  /** principal -> when its connection last stood (`now()`), for checks with nothing to send. */
+  const lastOpen = new Map<string, number>();
+  const ended = () => new EventsError("forbidden", "The connection that made this subscription has ended.");
+  const requireLive = (principal: string | null) => {
+    const lifetime = options.lifetime?.(principal);
+    if (lifetime?.aborted) throw ended();
+    return lifetime;
+  };
+  const bindLifetime = (ctx: EventContext, handle: EventHandle): void => {
+    const lifetime = requireLive(ctx.principal);
+    lifetime?.addEventListener("abort", () => {
+      if (ctx.principal !== null) lastOpen.delete(ctx.principal);
+      void handle.terminate(ended(), { subscriptionId: ctx.subscriptionId })
+        .catch((error: Error) => options.onerror?.(error));
+    }, { once: true, signal: ctx.signal });
+  };
+  /**
+   * Check before recording a change. With no answer, keep the old cursor and snapshot so every mode can retry.
+   */
+  const canAdvance = async (principal: string | null, sending: boolean): Promise<boolean> => {
+    const lifetime = requireLive(principal);
+    if (options.mayNotify === undefined || principal === null) return true;
+    if (!sending && now() - (lastOpen.get(principal) ?? -Infinity) < STANDING_REUSE_MS) return true;
+    // A close can be waiting for this poll's HTTP lease while our OpenKey question is queued behind
+    // that close. Release the poll as soon as its generation ends, without waiting for the question.
+    let onEnd: (() => void) | undefined;
+    const closed = lifetime === undefined ? undefined : new Promise<"ended">((resolve) => {
+      onEnd = () => resolve("ended");
+      lifetime.addEventListener("abort", onEnd, { once: true });
+    });
+    const check = options.mayNotify(principal);
+    const standing = closed === undefined ? await check : await Promise.race([closed, check]).finally(() => {
+      lifetime!.removeEventListener("abort", onEnd!);
+    });
+    requireLive(principal);
+    if (standing === "open") {
+      lastOpen.delete(principal);
+      lastOpen.set(principal, now());
+      boundMap(lastOpen, MAX_SNAPSHOTS);
+    } else if (standing === "ended") {
+      lastOpen.delete(principal);
+      throw ended();
+    }
+    return standing === "open";
+  };
+
   const runOp = async (
     principal: string | null,
     operationId: string,
     input: unknown,
   ): Promise<Record<string, unknown>> => {
+    const lifetime = requireLive(principal);
     const target = await options.resolveTarget(principal);
     if (target === undefined) {
       throw new EventsError("forbidden", "TinyCloud session is not connected for this principal.");
     }
     const invoke = () => invokeOperation(operationId, 1, target, input, undefined, options.registryVerdictCache);
-    const result = options.nodeDestinationCheck === undefined
-      ? await invoke()
-      : await withNodeDestinationCheck(options.nodeDestinationCheck, invoke);
+    const checked = () => options.nodeDestinationCheck === undefined ? invoke() :
+      withNodeDestinationCheck(options.nodeDestinationCheck, invoke);
+    // Detached webhook checks may outlive their HTTP request. Do not let a tenant's directory be
+    // replaced while an operation is reading it (or writing its profile caches).
+    const result = lifetime === undefined ? await checked() : await tenantFence.scope(async () => {
+      requireLive(principal);
+      if (target.stateRoot !== undefined) tenantFence.touch(target.stateRoot);
+      return checked();
+    }, { fresh: true });
+    requireLive(principal);
     const envelope = result as unknown as Record<string, unknown>;
     if (envelope.status === "authority_required" || envelope.status === "setup_required") {
       throw new EventsError("forbidden", `Delegated authorization is required for ${operationId}.`);
@@ -194,7 +276,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
   };
 
   // 1. tinycloud.record.changed
-  events.registerEvent("tinycloud.record.changed", {
+  const records: EventHandle = events.registerEvent("tinycloud.record.changed", {
+    onSubscribe(ctx) { bindLifetime(ctx, records); },
     description: "Fires when KV keys under an authorized space and optional prefix are added, updated, or removed.",
     inputSchema: fromJsonSchema({
       type: "object",
@@ -223,6 +306,7 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
       const watchEtags = rawArgs.watchEtags === true;
       const stateKey = `${ctx.principal ?? "local"}:${ctx.subscriptionId}`;
       const current = await readKeySnapshot(ctx.principal, space, prefix, watchEtags);
+      requireLive(ctx.principal);
       const prev = cursor === null ? undefined : recordSnapshots.get(stateKey);
       const nextSeq = (prev?.seq ?? 0) + 1;
       const nextCursor = `rec:${ctx.subscriptionId}:${nextSeq}`;
@@ -263,6 +347,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
       }
 
       const limited = changes.slice(0, maxEvents);
+      if (!await canAdvance(ctx.principal, limited.length > 0)) return { events: [], cursor, nextPollMs: defaultNextPollMs };
+      requireLive(ctx.principal);
       recordSnapshots.set(stateKey, { entries: current, seq: nextSeq });
       boundMap(recordSnapshots, MAX_SNAPSHOTS);
       return {
@@ -278,7 +364,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
   });
 
   // 2. tinycloud.feed.responded
-  events.registerEvent("tinycloud.feed.responded", {
+  const feed: EventHandle = events.registerEvent("tinycloud.feed.responded", {
+    onSubscribe(ctx) { bindLifetime(ctx, feed); },
     description: "Fires when the owner responds to a TinyCloud One Feed card.",
     inputSchema: fromJsonSchema({
       type: "object",
@@ -305,6 +392,7 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
       const watchPrefix = cardId === undefined ? basePrefix : `${basePrefix}${cardId}`;
       const stateKey = `${ctx.principal ?? "local"}:${ctx.subscriptionId}`;
       const current = await readKeySnapshot(ctx.principal, "applications", watchPrefix, true);
+      requireLive(ctx.principal);
       const prev = cursor === null ? undefined : feedSnapshots.get(stateKey);
       const nextSeq = (prev?.seq ?? 0) + 1;
       const nextCursor = `feed:${ctx.subscriptionId}:${nextSeq}`;
@@ -338,6 +426,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
       }
 
       const limited = changes.slice(0, maxEvents);
+      if (!await canAdvance(ctx.principal, limited.length > 0)) return { events: [], cursor, nextPollMs: defaultNextPollMs };
+      requireLive(ctx.principal);
       feedSnapshots.set(stateKey, { entries: current, seq: nextSeq });
       boundMap(feedSnapshots, MAX_SNAPSHOTS);
       return {
@@ -353,7 +443,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
   });
 
   // 3. tinycloud.grant.expiring
-  events.registerEvent("tinycloud.grant.expiring", {
+  const grants: EventHandle = events.registerEvent("tinycloud.grant.expiring", {
+    onSubscribe(ctx) { bindLifetime(ctx, grants); },
     description: "Fires when an active delegated capability is nearing expiration within the requested window.",
     inputSchema: fromJsonSchema({
       type: "object",
@@ -387,6 +478,7 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
         runOp(ctx.principal, "tinycloud.auth.capabilities", {}),
         runOp(ctx.principal, "tinycloud.auth.status", {}),
       ]);
+      requireLive(ctx.principal);
       const capabilities = Array.isArray(capsOutput.capabilities)
         ? (capsOutput.capabilities as Array<{
           service: string;
@@ -453,6 +545,8 @@ export function createTinyCloudEventsExtension(options: TinyCloudEventsOptions):
         });
       }
 
+      if (!await canAdvance(ctx.principal, emitted.length > 0)) return { events: [], cursor, nextPollMs: defaultNextPollMs };
+      requireLive(ctx.principal);
       grantStates.set(stateKey, { alerted, seq: nextSeq });
       boundMap(grantStates, MAX_SNAPSHOTS);
       return {

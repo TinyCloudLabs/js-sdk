@@ -98,6 +98,8 @@ export async function openKeyDelegation(options: {
   readonly privateKey: string;
   readonly space: string;
   readonly abilities: Record<string, Record<string, string[]>>;
+  /** Abilities on resources that are not in a space, such as an encryption key. */
+  readonly rawAbilities?: Record<string, string[]>;
   readonly issuedAt?: Date;
   readonly expiresAt?: Date;
 }): Promise<Record<string, unknown>> {
@@ -114,6 +116,7 @@ export async function openKeyDelegation(options: {
   const spaceId = wasm.makeSpaceId(address, chainId, options.space);
   const prepared = wasm.prepareSession({
     abilities: options.abilities,
+    ...(options.rawAbilities === undefined ? {} : { rawAbilities: options.rawAbilities }),
     address,
     chainId,
     domain: "openkey.test",
@@ -236,14 +239,16 @@ function canonicalCbor(value: unknown): Buffer {
 /**
  * Approve a request the way OpenKey does: sign exactly the requested
  * permissions, all in one space, which OpenKey re-derives from the signer's
- * address and the space name.
+ * address and the space name. Encryption keys are named by their own address,
+ * outside every space.
  */
 export async function openKeyApprovalDelegation(options: {
   readonly request: OpenKeyApprovalRequestV1;
   readonly tenantStateRoot: string;
   readonly privateKey: string;
 }): Promise<Record<string, unknown>> {
-  const { permissions } = options.request;
+  const keys = options.request.permissions.filter((permission) => permission.space === "encryption");
+  const permissions = options.request.permissions.filter((permission) => permission.space !== "encryption");
   const spaces = new Set(permissions.map((permission) => permission.space.split(":").at(-1)!));
   if (spaces.size !== 1) throw new Error("OpenKey signs one space per delegation.");
   const abilities: Record<string, Record<string, string[]>> = {};
@@ -257,6 +262,8 @@ export async function openKeyApprovalDelegation(options: {
     privateKey: options.privateKey,
     space: [...spaces][0]!,
     abilities,
+    ...(keys.length === 0 ? {} : { rawAbilities: Object.fromEntries(keys.map(({ path, actions }) => [path, [...actions]])) }),
+    expiresAt: new Date(Date.now() + options.request.grantLifetimeSeconds * 1000),
   });
 }
 

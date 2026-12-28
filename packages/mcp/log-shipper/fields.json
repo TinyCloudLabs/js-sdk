@@ -1329,6 +1329,10 @@
         "mcp_idle_retirement_unconfirmed",
         "mcp_idle_activity_unavailable",
         "mcp_idle_sweep_failed",
+        "mcp_closed_tenant_removed",
+        "mcp_closed_retirement_unconfirmed",
+        "mcp_tenant_close_deferred",
+        "mcp_closing_sweep_failed",
         "mcp_logship_heartbeat",
         "mcp_logship_event_total",
         "mcp_logship_dropped_total"
@@ -1530,6 +1534,7 @@
             "server_error",
             "bad_response",
             "failed",
+            "unfinished_work",
             "local_state",
             "malformed_envelope",
             "unexpected_label",
@@ -1603,7 +1608,11 @@
             "mcp_idle_tenant_removed_nothing_live",
             "mcp_idle_retirement_unconfirmed",
             "mcp_idle_activity_unavailable",
-            "mcp_idle_sweep_failed"
+            "mcp_idle_sweep_failed",
+            "mcp_closed_tenant_removed",
+            "mcp_closed_retirement_unconfirmed",
+            "mcp_tenant_close_deferred",
+            "mcp_closing_sweep_failed"
           ]
         },
         "outcome": {
