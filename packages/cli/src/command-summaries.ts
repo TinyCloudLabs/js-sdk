@@ -21,6 +21,10 @@ const COMMAND_LOADERS: Readonly<Record<string, (program: Command) => Promise<voi
     const { registerOnboardCommand } = await import("./commands/onboard.js");
     registerOnboardCommand(program);
   },
+  skill: async (program) => {
+    const { registerSkillCommand } = await import("./commands/skill.js");
+    registerSkillCommand(program);
+  },
   context: async (program) => {
     const { registerContextCommand } = await import("./commands/context.js");
     registerContextCommand(program);

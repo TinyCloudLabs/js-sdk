@@ -1,21 +1,35 @@
-# TC-4958: proposed onboarding offer
+# TC-4958: onboarding skill offer
 
-After `tinycloud onboard` succeeds, offer the local agent setup once neither a saved setup nor a recorded decline is present. Do not offer on pending or failed onboarding, or with `--quiet`. This is separate from OpenKey approval and works before sign-in too.
+After `tinycloud onboard` succeeds, offer the local agent setup unless it was already saved or declined. Pending/failed onboarding and `--quiet` do not show the offer.
 
-With stdin, stdout and stderr attached to a terminal and without `--json`, write this prompt to stderr:
-
-```text
-Save the TinyCloud skill and add a reminder for future agent sessions? [y=yes, n=no, Enter=not now]
-```
-
-- `y` or `yes`: run the same local setup as `tinycloud skill save`.
-- `n` or `no`: record the same decline as `tinycloud skill decline`; do not ask again. An explicit `tinycloud skill save` can change this answer later.
-- Enter, other input, or closing the prompt: change nothing and allow the offer after a later successful onboarding.
-
-Without a TTY, or with `--json`, do not read stdin. Print one line on stderr (the `Next:` channel); stdout is unchanged:
+The default never reads stdin, even in a PTY. It prints one line on stderr and leaves stdout unchanged:
 
 ```text
-Next: ask the owner whether to save the TinyCloud skill and add a reminder for future agent sessions. Run `tinycloud skill save` only if they say yes, or `tinycloud skill decline` if they say no.
+Next: resume the owner's original task first. When it won't get in the way, ask whether to save TinyCloud setup for future agent sessions. Run `tinycloud skill save` only if they say yes, or `tinycloud skill decline` if they say no.
 ```
 
-If a client has no known global instructions file, report that only its skill was saved. If any target cannot be written, keep onboarding successful and print one line naming the target and the command the owner can run in their own terminal. No skill or instructions changes on a failed save.
+A guide that already showed an offer uses `tinycloud onboard --skill-offer skip` to suppress it on this invocation. That option does not record a decision, even if the owner skipped or didn't answer the guide. The guide runs `tinycloud skill save [--agent <client>]` for an explicit Yes, `tinycloud skill decline` for an explicit No, and neither for Not now. Both commands work before sign-in.
+
+A person can choose `tinycloud onboard --skill-offer interactive`. It prompts only when all three streams are on a terminal and `--json` is absent; otherwise the same nonblocking `Next:` line applies.
+
+```text
+Save TinyCloud setup for future
+agent sessions?
+
+This saves the TinyCloud skill on
+this machine and adds a reminder to
+your agent’s instructions where
+supported. OpenKey access stays
+the same.
+
+ y      Yes, save setup
+ n      No, remember my answer
+ Enter  Not now
+
+Choice:
+```
+
+- `y` or `yes` runs the same local setup as `tinycloud skill save`; `tinycloud skill remove` undoes what the CLI wrote. An existing TinyCloud reminder is left in place.
+- `n` or `no` runs the same local decision as `tinycloud skill decline` and reports whether it was remembered.
+- Enter or an unrecognized answer prints `Not now. Nothing changed.` Cancel or EOF closes the offer without recording a decision.
+- A setup failure identifies the target and the manual retry command. It does not change successful onboarding status.
