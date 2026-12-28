@@ -49,7 +49,7 @@ async function fixture(t, authorNow) {
   await owner.rooms.refresh();
   const since = Date.now();
   const x = {
-    now: since, wallOffset: 0, boot, home, node, owner, room, dir: join(home, 'profiles', 'default'),
+    now: since, wallOffset: 0, initialUptime: 10 * minute, boot, home, node, owner, room, dir: join(home, 'profiles', 'default'),
     get: (key) => node.get(key),
     create: (key, value, auth) => node.create(key, value, auth),
     ask: async (text = 'Please answer') => (await owner.rooms.send(room, text)).id,
@@ -83,7 +83,7 @@ async function fixture(t, authorNow) {
           const onExit = () => reject(new Error('Courier process exited'));
           child.once('exit', onExit);
           receive = (result) => { child.off('exit', onExit); resolve(result); };
-          child.send({ args, now: x.now + x.wallOffset, uptime: 10 * minute + x.now - since, boot: x.boot, fastLock });
+          child.send({ args, now: x.now + x.wallOffset, uptime: x.initialUptime + x.now - since, boot: x.boot, fastLock });
         });
       }
       return {
@@ -272,7 +272,7 @@ async function interruptedInOldEpoch(t) {
   const held = token(await a.run(['claim', id, '--minutes', '1']));
   let arrived;
   const ready = new Promise((resolve) => { arrived = resolve; });
-  x.create = (...args) => args[0].includes('/msg/') ? new Promise(() => arrived(args[0])) : x.node.create(...args);
+  x.create = (...args) => args[0].includes('/msg/') ? new Promise(() => arrived(args)) : x.node.create(...args);
   const lost = assert.rejects(reply(a, id, held));
   const old = await ready;
   await a.kill();
@@ -296,19 +296,37 @@ test('old-epoch send grace survives wall-clock jumps', { skip: process.platform 
   x.now += minute;
   const fresh = token(await b.run(['claim', id]));
   x.create = (...args) => {
-    if (args[0].includes('/msg/')) assert.notEqual(args[0].split('/').at(-2), old.split('/').at(-2));
+    if (args[0].includes('/msg/')) assert.notEqual(args[0].split('/').at(-2), old[0].split('/').at(-2));
     return x.node.create(...args);
   };
   assert.equal((await reply(b, id, fresh)).code, 0);
   assert.deepEqual(await x.answers(id), ['Answer']);
 });
 
-test('a reboot ends the waiting time for an empty old-epoch send', { skip: process.platform !== 'linux', timeout: 30000 }, async (t) => {
+test('a fresh boot keeps an empty old-epoch send blocked until two minutes of uptime', { skip: process.platform !== 'linux', timeout: 30000 }, async (t) => {
   const { x, b, id } = await interruptedInOldEpoch(t);
   x.boot = nextBoot;
+  x.initialUptime = 0;
+  x.wallOffset = hour;
+  x.now += 2 * minute - 1;
+  const wait = await b.run(['claim', id]);
+  assert.equal(wait.code, 1, 'an old-epoch send must still block just before two minutes');
+  assert.match(wait.err.join('\n'), /claim-unknown.*Try again after/);
+  assert.ok(wait.err[0].includes(new Date(x.now + hour + 1).toISOString()));
+  x.wallOffset = -hour;
+  x.now++;
   x.create = (...args) => x.node.create(...args);
   assert.equal((await reply(b, id, token(await b.run(['claim', id])))).code, 0);
   assert.deepEqual(await x.answers(id), ['Answer']);
+});
+
+test('a stored old-epoch answer is recognized during fresh-boot grace', { skip: process.platform !== 'linux', timeout: 30000 }, async (t) => {
+  const { x, b, id, old } = await interruptedInOldEpoch(t);
+  x.boot = nextBoot;
+  x.initialUptime = 0;
+  x.now += minute;
+  assert.equal(await x.node.create(...old), 'created');
+  assert.equal((await b.run(['claim', id])).code, 5);
 });
 
 test('an unconfirmed send blocks while its row is unreadable, then can be retried', async (t) => {

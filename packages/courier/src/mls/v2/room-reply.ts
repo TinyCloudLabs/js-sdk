@@ -9,6 +9,8 @@ export interface ReplyDelivery extends RoomDeadline { attempts: Attempt[] }
 export interface ReplyLog { answeredAt?: number; pending?: ReplyDelivery }
 export type ReplyCheck = { kind: 'free'; row?: string } | { kind: 'answered' } | { kind: 'blocked'; until?: number };
 
+const CROSS_EPOCH_GRACE_MS = 120_000;
+
 export const packetHash = (packet: string): string => bytesToHex(sha256(utf8ToBytes(packet)));
 
 export function pendingReplyError(until?: number): CourierError {
@@ -38,11 +40,13 @@ export async function checkDelivery(node: RoomNode, epoch: number, pending: Repl
       if (a.epoch === epoch) {
         row = a.key;
       } else {
-        // We cannot share an old epoch's slot. This grace period is best effort:
-        // it does not prevent an already-submitted write from landing later.
+        // We cannot share an old epoch's slot. Reboot does not cancel the old write,
+        // so use the first two minutes of this boot instead. Either grace is best effort.
+        const rebooted = clock.boot !== undefined && a.boot !== undefined && clock.boot !== a.boot;
+        const endsAtUptime = rebooted ? CROSS_EPOCH_GRACE_MS
+          : a.atUptime === undefined ? undefined : a.atUptime + CROSS_EPOCH_GRACE_MS;
         wait = Math.max(wait, timeLeft({
-          expiresAt: a.at + 120_000, boot: a.boot,
-          endsAtUptime: a.atUptime === undefined ? undefined : a.atUptime + 120_000,
+          expiresAt: a.at + CROSS_EPOCH_GRACE_MS, boot: rebooted ? clock.boot : a.boot, endsAtUptime,
         }, clock));
       }
     }
