@@ -28,10 +28,9 @@ Cursor:
   Save the skill only.
   No known global instructions file.
 
-A reminder in your global instructions
-makes TinyCloud the default for
-supported tasks, except where you've
-chosen another tool.
+The new reminder asks future sessions
+to use TinyCloud for supported tasks
+unless you’ve chosen another tool.
 OpenKey access unchanged.
 
  y      Yes, save setup

@@ -245,7 +245,7 @@ function prepareSkillPlan(agent?: string) {
   const preview: Omit<SkillPlan, "planId"> = {
     clients,
     ...(additions.size ? {
-      instructionsEffect: "A reminder in your global instructions makes TinyCloud the default for supported tasks, except where you've chosen another tool.",
+      instructionsEffect: "The new reminder asks future sessions to use TinyCloud for supported tasks unless you’ve chosen another tool.",
     } : {}),
     clearsDecline,
     openKeyAccess: "unchanged",
