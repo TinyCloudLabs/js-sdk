@@ -1,5 +1,26 @@
 # @tinycloud/mcp
 
+## 0.22.0
+
+### Minor Changes
+
+- 58b97df: Approvals on the hosted MCP server belong to one connected MCP app.
+  - When a person disconnects an MCP app in OpenKey, the server ends that MCP app's approvals and closes its open streams. Connected again, it asks for new approvals.
+  - Approvals that reach secrets or decryption last at most one hour and are not renewed. `TC_MCP_SECRET_DELEGATION_EXPIRY` accepts at most `1h`.
+
+  Upgrading: connected MCP apps ask for their approvals again, each when it is next needed. Saved data is not touched.
+
+  Details: TC-2088
+
+### Patch Changes
+
+- 58b97df: Personal-record search requests access to read records and maintain their searchable copy.
+
+  Details: TC-4935
+
+- Updated dependencies [58b97df]
+  - @tinycloud/operations@0.17.12
+
 ## 0.21.12
 
 ### Patch Changes

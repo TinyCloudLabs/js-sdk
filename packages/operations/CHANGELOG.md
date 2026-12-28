@@ -1,5 +1,13 @@
 # @tinycloud/operations
 
+## 0.17.12
+
+### Patch Changes
+
+- 58b97df: Personal-record search requests access to read records and maintain their searchable copy.
+
+  Details: TC-4935
+
 ## 0.17.11
 
 ### Patch Changes
