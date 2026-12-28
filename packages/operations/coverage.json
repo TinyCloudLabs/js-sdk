@@ -4,6 +4,10 @@
   "commands": [
     { "command": "init", "status": "legacy" },
     { "command": "onboard", "status": "excluded", "reason": "Local composition of the existing OpenKey scoped login and grant flows (key-only profile, then one approval per space); adds no storage operation." },
+    { "command": "skill", "status": "excluded", "reason": "Local agent setup, not a TinyCloud storage operation." },
+    { "command": "skill save", "status": "excluded", "reason": "Local skill and instructions install." },
+    { "command": "skill remove", "status": "excluded", "reason": "Local skill and instructions removal." },
+    { "command": "skill decline", "status": "excluded", "reason": "Local setup preference." },
     { "command": "context", "status": "excluded", "reason": "Read-only local CLI context diagnostics; performs no storage operation." },
     { "command": "enable", "status": "legacy" },
     { "command": "enable share", "status": "legacy" },

@@ -101,6 +101,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
   const actionFullCommand = fullCommandName(actionCommand);
   const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) ||
                     actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") ||
+                    actionCommand.parent?.name() === "skill" ||
                     fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
@@ -124,7 +125,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
 
 program.hook("postAction", async (_hookedCommand, actionCommand) => {
   outputWarnings([]);
-  if (actionCommand.name() === "bug-report") return;
+  if (actionCommand.name() === "bug-report" || actionCommand.parent?.name() === "skill") return;
   await appendDiagnosticLog({
     root: CONFIG_DIR,
     disabled: process.env.TINYCLOUD_CLI_LOGS === "0" || actionCommand.optsWithGlobals().diagnosticLogs === false,
