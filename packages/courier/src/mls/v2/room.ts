@@ -527,25 +527,38 @@ export async function joinAdded(node:RoomNode,device:Device,record:CommitRecord,
 }
 
 // ---------- messages ----------
+export interface SendJournal {
+  recover(epoch: number): Promise<string | undefined>
+  beforeCreate(epoch: number, key: string, packet: string): Promise<void>
+  occupied(key: string): Promise<void>
+}
+
 /**
  * Seal `body` for the current members and publish it. `persist` runs after sealing and before publishing, so a
  * device never reuses a sending key after a restart. When a membership change lands at the same moment, the
  * message is sealed again for the new members; readers drop the copy by the id inside the body.
  */
-export async function send(node:RoomNode,c:RoomClient,body:string,opts:SyncOpts&{persist?:()=>Promise<void>}={}):Promise<string>{
+export async function send(node:RoomNode,c:RoomClient,body:string,opts:SyncOpts&{persist?:()=>Promise<void>;journal?:SendJournal}={}):Promise<string>{
   await catchUp(node,c,opts)
   for(let attempt=0;;attempt++){
     if(c.behind)fail('This device has to rejoin the room first.')
     if(c.state.members.length===0)fail('This device is no longer in the room.')
     const epoch=c.state.epoch
+    const first=attempt===0&&opts.journal?await opts.journal.recover(epoch):undefined
     const {room,packet}=await seal(c.state,body,c.postAs?{as:c.postAs}:{})
     c.state=room
     const sent=(c.seen[epoch]??=[])
-    const mine=`${messagesPrefix(c.room)}${meOf(c.state)}/${epoch}/`
+    const device=meOf(c.state),mine=`${messagesPrefix(c.room)}${device}/${epoch}/`
     let seq=sent.filter(k=>k.startsWith(mine)).length
-    await opts.persist?.()
-    let key=messageKey(c.room,meOf(c.state),epoch,seq)
-    while(await node.create(key,packet,c.proof)==='exists')key=messageKey(c.room,meOf(c.state),epoch,++seq)
+    if(!opts.journal)await opts.persist?.()
+    let key=first??messageKey(c.room,device,epoch,seq++)
+    for(;;){
+      if(opts.journal)await opts.journal.beforeCreate(epoch,key,packet)
+      if(await node.create(key,packet,c.proof)==='created')break
+      if(opts.journal)await opts.journal.occupied(key)
+      const occupied=key
+      do{key=messageKey(c.room,device,epoch,seq++)}while(key===occupied)
+    }
     sent.push(key)
     if(attempt>=MAX_RETRIES||await node.get(slotKey(c.room,epoch+1,0))===undefined)return key
     await catchUp(node,c,opts)

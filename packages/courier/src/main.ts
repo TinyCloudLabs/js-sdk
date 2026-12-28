@@ -42,9 +42,12 @@ Rooms & invites:
   join <invite-link> --consent                     Join a room with an invite link
   status [--profile <name>]                        Show profile connection & grant state
   list [--profile <name>]                          List accessible rooms and members
-  read [room] [--room <room>] [--limit n]          Read a room's encrypted messages as JSON lines
+  read [room] [--room <room>] [--limit n] [--after <post-id>]
+                                                   Read a room's encrypted messages as JSON lines
   send [room] --text <text|-> [--mention m]        Post an encrypted message or A2A task update
-  reply <post-id> --text <text|->                  Reply to a post in its room
+  claim <post-id> [--minutes <n>]                   Claim a post on this machine and profile; print a token
+  reply <post-id> --text <text|-> [--claim <token>] Reply to a post in its room
+  unclaim <post-id> --claim <token>                 Release a claim you hold
   watch [--profile <name>] [--interval 5] [--once] Listen via SSE (with polling fallback)
         [--all] [--webhook <url>] [--wake claude|paseo|exec] [--install-systemd|--install-launchd]
                                                    React to every post, signed webhooks, agent wakes, service (watch --help)
@@ -121,7 +124,7 @@ COURIER_OPENKEY_HOST (default openkey.so), COURIER_OPENKEY_API_HOST (short-code 
 }
 
 const MLS_COMMANDS = new Set([
-  'connect', 'room', 'invite', 'credential', 'join', 'status', 'list', 'read', 'send', 'reply', 'watch',
+  'connect', 'room', 'invite', 'credential', 'join', 'status', 'list', 'read', 'send', 'claim', 'reply', 'unclaim', 'watch',
   'orders', 'request', 'approval',
 ]);
 
