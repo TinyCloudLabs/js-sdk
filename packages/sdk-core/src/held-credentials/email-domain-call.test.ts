@@ -23,7 +23,7 @@ const info = { nodeId: f.node, features: ["compute-v1", f.infoFeature] };
 const terms = { domains: f.approval.content.inputSchema.properties.domain.enum, maxDailyCalls: 10, expiresAt: f.toSite.expiresAt };
 const siteOrigin = "https://app.example";
 function nonceFor(which: "yes" | "no") {
-  const entropy = Buffer.from(f[which].call.payload.nnc.replaceAll("-", ""), "hex");
+  const entropy = Buffer.from(f[which].call.payload.nnc.replace(/-/g, ""), "hex");
   return spyOn(crypto, "getRandomValues").mockImplementation(bytes => {
     if (!(bytes instanceof Uint8Array) || bytes.length !== entropy.length) throw Error("unexpected entropy request");
     bytes.set(entropy);
