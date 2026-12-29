@@ -82,6 +82,7 @@ export {
   buildRegistryPublishApprovalSpec,
   buildShareInvitationApprovalSpec,
   buildSpaceHostApprovalSpec,
+  isApprovalClientId,
   parseApprovalRequest,
   approvalRequestPurpose,
   approvalResultDelivery,
