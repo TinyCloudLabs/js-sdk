@@ -1,5 +1,11 @@
 # @tinycloud/vfs
 
+## 0.2.29
+
+### Patch Changes
+
+- @tinycloud/node-sdk@3.43.0
+
 ## 0.2.28
 
 ### Patch Changes
