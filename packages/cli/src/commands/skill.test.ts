@@ -732,3 +732,42 @@ test("keeps an existing marked reminder with trailing horizontal whitespace and 
   expect(removed.output).toContain("Claude Code: kept your existing TinyCloud reminder.");
   expect(f.read(".claude/CLAUDE.md")).toBe(original);
 });
+
+test("save keeps edited owned instructions without duplicating when marker is changed or annotated", () => {
+  const edits = [
+    (line: string) => line.replace(marker, "<!-- owner context -->"),
+    (line: string) => line.replace(marker, `${marker} (owner note)`),
+  ];
+
+  for (const editInstalled of edits) {
+    const f = fixture();
+    f.put(".claude/CLAUDE.md", "Personal\n");
+    expect(f.run("skill", "save").status).toBe(0);
+    const saved = f.read(".claude/CLAUDE.md");
+    const reminderLine = saved.slice("Personal\n".length);
+    const editedInstalled = editInstalled(reminderLine);
+    expect(editedInstalled).not.toBe(reminderLine);
+
+    const content = `Personal\n${editedInstalled}`;
+    const contentBytes = Buffer.from(content, "utf8");
+    f.put(".claude/CLAUDE.md", contentBytes);
+
+    const check = f.run("skill", "save", "--check");
+    expect(check.status).toBe(0);
+    const plan = JSON.parse(check.stdout);
+    expect(plan.clients[0].instructions.action).toBe("keep-existing");
+    expect(plan).not.toHaveProperty("instructionsEffect");
+
+    const applied = f.run("skill", "save", "--expect", plan.planId);
+    expect(applied.status).toBe(0);
+    expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(contentBytes);
+    expect(JSON.parse(applied.stdout).clients[0].instructions.outcome).toBe("kept-existing");
+
+    const removed = f.terminal("skill", "remove");
+    expect(removed.status).toBe(0);
+    expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(contentBytes);
+    expect(removed.output).toContain("Instructions: kept (changed after setup).");
+    expect(removed.output).not.toContain("reminder removed");
+    expect(existsSync(f.path(claudeSkill))).toBe(false);
+  }
+});
