@@ -1,4 +1,4 @@
-// Validates that the npm tarball ships the complete tinycloud-cli and courier skills:
+// Validates that the npm tarball ships the complete bundled skills:
 // every required file, every relative link resolvable inside the tarball, and
 // frontmatter/release metadata that the cross-agent installer can read. The
 // courier skill is a committed mirror of packages/courier/skills/courier
@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
 const SKILLS = [
+  { name: "tinycloud", required: ["SKILL.md"] },
   { name: "tinycloud-cli", required: ["SKILL.md", "AUTH.md", "INSTALL.md", "REFERENCE.md", "SDK.md", "release.json"] },
   { name: "courier", required: ["SKILL.md", "release.json"], mirrorOf: "../courier/skills/courier" },
 ];
@@ -37,9 +38,11 @@ for (const { name: skillName, required, mirrorOf } of SKILLS) {
   assert.equal(name, skillName, `${SKILL_DIR}/SKILL.md frontmatter name must be ${skillName}`);
   assert.ok(description && description.length <= 1024, `${SKILL_DIR}/SKILL.md needs a description of at most 1024 characters`);
 
-  const release = JSON.parse(readFileSync(`${SKILL_DIR}/release.json`, "utf8"));
-  assert.equal(release.name, name, `${SKILL_DIR}/release.json name must match the skill name`);
-  for (const field of ["cli", "node"]) assert.equal(typeof release[field], "string", `${SKILL_DIR}/release.json needs a ${field} range`);
+  if (required.includes("release.json")) {
+    const release = JSON.parse(readFileSync(`${SKILL_DIR}/release.json`, "utf8"));
+    assert.equal(release.name, name, `${SKILL_DIR}/release.json name must match the skill name`);
+    for (const field of ["cli", "node"]) assert.equal(typeof release[field], "string", `${SKILL_DIR}/release.json needs a ${field} range`);
+  }
 
   if (mirrorOf) {
     const mirrored = readdirSync(SKILL_DIR, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
