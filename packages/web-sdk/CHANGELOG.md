@@ -1,5 +1,12 @@
 # @tinycloudlabs/web-sdk
 
+## 3.42.1
+
+### Patch Changes
+
+- 2abbe5f: Remove the unused Node.js crypto polyfill from the browser bundle.
+  Details: TC-4937
+
 ## 3.42.0
 
 ### Patch Changes

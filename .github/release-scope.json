@@ -24,7 +24,7 @@
     "@tinycloud/node-sdk": "3.42.0",
     "@tinycloud/replica": "0.6.9",
     "@tinycloud/bootstrap": "2.13.0",
-    "@tinycloud/web-sdk": "3.42.0",
+    "@tinycloud/web-sdk": "3.42.1",
     "@tinycloud/courier": "0.17.12",
     "@tinycloud/cli": "1.33.9",
     "@tinycloud/operations": "0.17.12",
