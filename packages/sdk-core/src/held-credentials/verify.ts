@@ -3,10 +3,13 @@ import { parsePkhDid, pkhPrincipalsEqual, type Ed25519PublicJwk } from "./did";
 import { asciiBytes, decodeBase64Url, decodeUtf8, hexToBytes, isAscii, isObject, parseStrictJson, type Json } from "./encoding";
 import { refuse } from "./errors";
 import { HELD_LIMITS, checkHeldCredential, sdHash, toVerifiedCredential, type AcceptedIssuer, type AcceptedProfile, type VerifiedHeldCredential } from "./credential";
-import { IssuerSet } from "./issuer-set";
+import { ISSUER_SET_FORMAT, IssuerSet, parseIssuerSet } from "./issuer-set";
+import { ComputeError } from "@tinycloud/sdk-services/compute";
+import { receiveEmailDomainCall, type EmailDomainApproval, type EmailDomainCaller } from "./email-domain";
+import { publishedComputeEmailIssuers } from "./email-domain-issuers";
 import type { AccountKeyPinStore } from "./key-pin-store";
 import { isValidSessionAccount, type NonceStore } from "./nonce-store";
-import { DEFAULT_ROWS, type ProfileRow } from "./rows";
+import { DEFAULT_ROWS, EMAIL_KEY_HELD_ROW, type ProfileRow } from "./rows";
 import { PRESENTATION_STATEMENT, SD_HASH_RESOURCE_PREFIX, assertValidAudience, parseRfc3339, parseStrictSiwe } from "./siwe";
 
 export { HELD_LIMITS, type AcceptedIssuer, type AcceptedProfile, type VerifiedHeldCredential } from "./credential";
@@ -198,6 +201,44 @@ export async function verifyHeldKeyPresentation(
   if (!isValidSessionAccount(sessionId)) refuse("bad-config", "sessionId must be a non-empty printable ASCII identifier");
   if (!isValidSessionAccount(accountId)) refuse("bad-config", "accountId must be a non-empty printable ASCII identifier");
 
+  const kb = readKeyBinding(presentation, audience, now);
+  const consumed = await nonceStore.consume(audience, kb.nonce, sessionId);
+  if (!consumed.existed) refuse("nonce-replayed", "nonce is unknown, already used, or bound to another session");
+  const checked = verifyBoundKeyCredential(kb, { now, issuerSet, acceptedIssuers, acceptedProfiles, didMethods, rows });
+
+  // Pin only after all cryptographic checks. This login verifier always requires the durable pin.
+  const pin = await keyPinStore.pinOrVerify(audience, accountId, checked.subjectKey.did);
+  if (pin?.status === "conflict") {
+    refuse("key-pin-mismatch", `key binding conflict (${pin.reason})`);
+  }
+  if (pin?.status !== "pinned" && pin?.status !== "matched") {
+    refuse("bad-config", "keyPinStore returned an invalid pin outcome");
+  }
+  return {
+    issuer: checked.issuer,
+    subject: checked.subjectKey.did,
+    holderJwk: checked.subjectKey.jwk,
+    sessionId,
+    accountId,
+    pinStatus: pin.status,
+    expiresAt: checked.expiresAt,
+    credentialId: checked.credentialId,
+    profile: checked.profile,
+    profileVersion: checked.profileVersion,
+    vct: checked.vct,
+    claims: checked.claims,
+  };
+}
+
+interface KeyBinding {
+  presentation: string;
+  nonce: string;
+  sdHash: string;
+  signingInput: string;
+  signature: string;
+}
+
+function readKeyBinding(presentation: unknown, audience: string, now: Date): KeyBinding {
   if (typeof presentation !== "string" || !isAscii(presentation)) refuse("bad-presentation", "presentation must be an ASCII SD-JWT+KB string");
   if (presentation.length > KB_JWT_MAX_PRESENTATION_CHARS) refuse("bad-presentation", "presentation is too long");
 
@@ -218,7 +259,7 @@ export async function verifyHeldKeyPresentation(
     refuse("bad-kb-jwt", "kb+jwt segment is too long");
   }
 
-  // 2. parse kb+jwt protected header & payload and spend the session-bound nonce FIRST
+  // Parse and check the challenge before either caller proceeds to the signed credential.
   const kbHeader = parseStrictJson(decodeUtf8(decodeBase64Url(kbHeaderB64, "bad-kb-jwt"), "bad-kb-jwt"), "bad-kb-jwt");
   if (!isObject(kbHeader) || Object.keys(kbHeader).sort().join() !== "alg,typ") {
     refuse("bad-kb-jwt", "kb+jwt header must contain only alg and typ");
@@ -248,53 +289,61 @@ export async function verifyHeldKeyPresentation(
     refuse("bad-nonce", "nonce must be at least 22 base62 characters (or 32 hex)");
   }
 
-  const consumed = await nonceStore.consume(audience, kbPayload.nonce, sessionId);
-  if (!consumed.existed) refuse("nonce-replayed", "nonce is unknown, already used, or bound to another session");
+  return { presentation, nonce: kbPayload.nonce, sdHash: kbPayload.sd_hash,
+    signingInput: `${kbHeaderB64}.${kbPayloadB64}`, signature: kbSigB64 };
+}
 
-  // 3. verify the signed issuer SD-JWT, profile row, cnf.jwk, and disclosures
-  const checked = checkHeldCredential(presentation, {
-    now,
-    issuerSet,
-    acceptedIssuers,
-    acceptedProfiles,
-    didMethods,
-    rows,
-    allowKbJwt: true,
-  });
+function verifyBoundKeyCredential(kb: KeyBinding, policy: Pick<VerifyHeldKeyPresentationOptions,
+  "now" | "issuerSet" | "acceptedIssuers" | "acceptedProfiles" | "didMethods"> & { rows: readonly ProfileRow[] }) {
+  const checked = checkHeldCredential(kb.presentation, { ...policy, allowKbJwt: true });
   if (checked.holderKind !== "key-did" || !checked.subjectKey) {
     refuse("profile-mismatch", "kb+jwt presentations require a key-did profile");
   }
 
   // 4. bind sd_hash and verify strict Ed25519 kb+jwt signature against cnf.jwk / sub
-  if (kbPayload.sd_hash !== sdHash(checked.sdJwtWithoutKb)) {
+  if (kb.sdHash !== sdHash(checked.sdJwtWithoutKb)) {
     refuse("bad-kb-jwt", "kb+jwt sd_hash does not match presentation");
   }
-  const kbSig = decodeBase64Url(kbSigB64, "bad-kb-signature");
-  if (!verifyEd25519Strict(kbSig, asciiBytes(`${kbHeaderB64}.${kbPayloadB64}`), checked.subjectKey.publicKey)) {
+  const kbSig = decodeBase64Url(kb.signature, "bad-kb-signature");
+  if (!verifyEd25519Strict(kbSig, asciiBytes(kb.signingInput), checked.subjectKey.publicKey)) {
     refuse("bad-kb-signature", "kb+jwt signature did not verify");
   }
 
-  // 5. pin did:key <-> durable accountId on first use (only after all cryptographic checks pass)
-  const pin = await keyPinStore.pinOrVerify(audience, accountId, checked.subjectKey.did);
-  if (pin?.status === "conflict") {
-    refuse("key-pin-mismatch", `key binding conflict (${pin.reason})`);
-  }
-  if (pin?.status !== "pinned" && pin?.status !== "matched") {
-    refuse("bad-config", "keyPinStore returned an invalid pin outcome");
-  }
+  return checked as typeof checked & { subjectKey: NonNullable<typeof checked.subjectKey> };
+}
 
-  return {
-    issuer: checked.issuer,
-    subject: checked.subjectKey.did,
-    holderJwk: checked.subjectKey.jwk,
-    sessionId,
-    accountId,
-    pinStatus: pin.status,
-    expiresAt: checked.expiresAt,
-    credentialId: checked.credentialId,
-    profile: checked.profile,
-    profileVersion: checked.profileVersion,
-    vct: checked.vct,
-    claims: checked.claims,
-  };
+/** A no concerns the chosen credential. A yes proves domain possession for this signed call, not account identity. */
+export async function askEmailDomain(approval: EmailDomainApproval, domain: string, caller: EmailDomainCaller):
+Promise<{ answer: "no" } | { answer: "yes"; proof: string }> {
+  const location: unknown = Reflect.get(globalThis, "location");
+  const browserOrigin = location && typeof location === "object" && "origin" in location ? location.origin : undefined;
+  const audience = browserOrigin ?? caller.siteOrigin;
+  if (typeof audience !== "string" || (caller.siteOrigin !== undefined && caller.siteOrigin !== audience)) {
+    throw new ComputeError("INVALID_AUDIENCE", "expected this site's canonical HTTPS origin");
+  }
+  assertValidKbAudience(audience);
+  const call = await receiveEmailDomainCall(approval, domain, caller);
+  const now = new Date();
+  const ms = now.getTime();
+  if (ms >= call.validUntil || call.invokedAt < ms - KB_JWT_MAX_AGE_SECONDS * 1000 ||
+      call.invokedAt > ms + KB_JWT_MAX_FUTURE_SKEW_SECONDS * 1000) {
+    throw new ComputeError("RECEIPT_INVALID", "email-domain receipt is outside the call window");
+  }
+  if (call.proof === undefined) return { answer: "no" };
+  try {
+    const row = EMAIL_KEY_HELD_ROW;
+    const didMethods = { issuer: ["web"] };
+    const issuerSet = parseIssuerSet({ format: ISSUER_SET_FORMAT, version: 1, issuers: publishedComputeEmailIssuers() }, { didMethods });
+    const kb = readKeyBinding(call.proof, audience, now);
+    if (kb.nonce !== call.invocationCid) refuse("bad-nonce", "presentation does not identify this call");
+    const { claims } = verifyBoundKeyCredential(kb, { now, issuerSet, didMethods, rows: [row],
+      acceptedIssuers: [{ issuerDid: "did:web:issuer.credentials.org" }],
+      acceptedProfiles: [{ profile: row.profile, profileVersion: row.profileVersion }] });
+    if (Object.keys(claims).join() !== "emailDomain" || claims.emailDomain !== domain || Date.now() >= call.validUntil) {
+      refuse("bad-presentation", "presentation does not prove this domain for this call");
+    }
+    return { answer: "yes", proof: kb.presentation };
+  } catch {
+    throw new ComputeError("PRESENTATION_UNAVAILABLE", "email-domain presentation has not been verified");
+  }
 }

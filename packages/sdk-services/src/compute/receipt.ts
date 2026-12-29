@@ -203,32 +203,6 @@ export function verifyComputeExecutionReceipt(
   receipt: unknown,
   expected: VerifyComputeExecutionReceiptExpectations,
 ): ComputeExecutionReceipt {
-  return verifyExecutionReceipt(receipt, expected);
-}
-
-// Package-private: only the five-field alias caller admits C1 IDs. Never verifies a presentation.
-export function verifyEmailDomainCallReceipt(
-  receipt: unknown,
-  expected: Required<VerifyComputeExecutionReceiptExpectations>,
-  invocationCid: string,
-): void {
-  if (!isPlainObject(receipt) || receipt.invocationCid !== invocationCid ||
-      !/^C1\.[0-9a-f]{64}$/.test(expected.expectedBindingId)) {
-    throw new ComputeError("RECEIPT_INVALID", "receipt does not identify this email-domain call");
-  }
-  try {
-    verifyExecutionReceipt(receipt, expected, expected.expectedBindingId);
-  } catch {
-    // The alias path never forwards node-supplied receipt fields or nested causes.
-    throw new ComputeError("RECEIPT_INVALID", "invalid email-domain receipt");
-  }
-}
-
-function verifyExecutionReceipt(
-  receipt: unknown,
-  expected: VerifyComputeExecutionReceiptExpectations,
-  approvedBinding?: string,
-): ComputeExecutionReceipt {
   if (!isPlainObject(receipt)) {
     throw new ComputeError("RECEIPT_INVALID", "compute execution receipt must be a JSON object");
   }
@@ -252,7 +226,7 @@ function verifyExecutionReceipt(
     throw new ComputeError("RECEIPT_INVALID", "compute receipt missing bindingId");
   }
   try {
-    if (receipt.bindingId !== approvedBinding) assertOpaqueBindingId(receipt.bindingId);
+    assertOpaqueBindingId(receipt.bindingId);
   } catch (error) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt has invalid bindingId", {
       cause: error,
@@ -321,6 +295,18 @@ function verifyExecutionReceipt(
     throw new ComputeError("RECEIPT_INVALID", "compute receipt outputDigestHex mismatch");
   }
 
+  checkReceiptSignature(receipt, expected.nodeDid, parsedNodeKey.publicKey);
+  return receipt as unknown as ComputeExecutionReceipt;
+}
+
+/** Internal signature primitive; does not validate any function's receipt fields or answer. */
+export function verifyNodeReceiptSignature(receipt: Record<string, unknown>, nodeDid: string): void {
+  const key = parseSigningDidKey(nodeDid);
+  if (!key || receipt.nodeDid !== nodeDid) throw new ComputeError("RECEIPT_INVALID", "invalid receipt node");
+  checkReceiptSignature(receipt, nodeDid, key.publicKey);
+}
+
+function checkReceiptSignature(receipt: Record<string, unknown>, nodeDid: string, publicKey: Uint8Array): void {
   const signature = receipt.signature;
   if (!isPlainObject(signature)) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt missing signature object");
@@ -328,7 +314,7 @@ function verifyExecutionReceipt(
   if (signature.suite !== "Ed25519") {
     throw new ComputeError("RECEIPT_INVALID", "unexpected compute receipt signature suite");
   }
-  if (signature.signerDid !== expected.nodeDid) {
+  if (signature.signerDid !== nodeDid) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt signerDid mismatch");
   }
   if (typeof signature.value !== "string") {
@@ -350,10 +336,9 @@ function verifyExecutionReceipt(
   }
   const canonicalUnsigned = strictCanonicalizeReceipt(unsigned);
   const digest = sha256(utf8Encode(`${COMPUTE_RECEIPT_DOMAIN}${canonicalUnsigned}`));
-  if (!verifyStrictEd25519(sigBytes, digest, parsedNodeKey.publicKey)) {
+  if (!verifyStrictEd25519(sigBytes, digest, publicKey)) {
     throw new ComputeError("RECEIPT_INVALID", "compute execution receipt signature is invalid");
   }
-  return receipt as unknown as ComputeExecutionReceipt;
 }
 
 export interface VerifySignedComputeReceiptExpectations {

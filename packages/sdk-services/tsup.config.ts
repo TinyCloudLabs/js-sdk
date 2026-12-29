@@ -30,6 +30,7 @@ export default defineConfig({
     "secrets/migrate": "src/secrets/migrate.ts",
     "internal/decrypt-transport-response-error":
       "src/encryption/DecryptTransportResponseError.ts",
+    "internal/compute-receipt-signature": "src/compute/receipt-signature.ts",
     "internal/compute-error":
       "src/compute/ComputeError.ts",
   },

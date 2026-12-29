@@ -975,6 +975,8 @@ export {
   type VerifyComputeExecutionReceiptExpectations,
   type VerifySignedComputeReceiptExpectations,
 } from "@tinycloud/sdk-services";
+export { askEmailDomain } from "./held-credentials/verify";
+export { emailDomainRequest, type EmailDomainApproval, type EmailDomainCaller, type EmailDomainTerms } from "./held-credentials/email-domain";
 export type {
   AuthorityRefusal,
   KVListPage,

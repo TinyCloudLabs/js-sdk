@@ -1,7 +1,8 @@
 ---
-"@tinycloud/sdk-services": minor
+"@tinycloud/sdk-core": minor
+"@tinycloud/sdk-services": patch
 ---
 
-Build an exact-domain Compute approval request and call its opaque alias without an owner address or space. A verified nonmatch returns only `{ answer: "no" }` for the chosen credential. A match currently throws until presentation verification is available; errors never count as a nonmatch.
+Use `emailDomainRequest` and `askEmailDomain` from sdk-core to ask about the domain of the owner's chosen credential. A match needs the signed node receipt and the issuer and holder proof for the exact call and site. A nonmatch returns only `{ answer: "no" }`; an unavailable credential or unverified reply throws. Matches remain unavailable until the authorized dated issuer entry is published.
 
 Details: TC-4907

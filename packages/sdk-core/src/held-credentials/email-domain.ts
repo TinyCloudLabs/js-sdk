@@ -1,11 +1,12 @@
 import { isSpaceHost } from "@tinycloud/bootstrap";
-import { sha256 } from "@noble/hashes/sha2";
-import { canonicalize, hexEncode, utf8Encode } from "../encryption/canonical";
-import { parseRfc3339Seconds } from "../signing/rebind";
-import { encodeBase64UrlBytes, parseSigningDidKey, verifyStrictEd25519 } from "../signing/resource";
-import { assertComputeSpaceAlias, functionCidFromWasm, parseFunctionCid } from "./cid";
-import { parseComputeInfo, verifyEmailDomainCallReceipt } from "./receipt";
-import { COMPUTE_EXECUTE_ABILITY, ComputeError } from "./types";
+import { assertComputeSpaceAlias, COMPUTE_EXECUTE_ABILITY, COMPUTE_RECEIPT_SCHEMA, ComputeError, functionCidFromWasm, parseComputeInfo, parseFunctionCid } from "@tinycloud/sdk-services/compute";
+import { verifyNodeReceiptSignature } from "@tinycloud/sdk-services/internal/compute-receipt-signature";
+import { asciiBytes, bytesToHex, encodeBase64Url, isAscii, isObject, parseStrictJson } from "./encoding";
+import { sha256, verifyEd25519Strict } from "./crypto";
+import { parseEd25519DidKey } from "./did";
+import { HELD_LIMITS } from "./credential";
+import { randomNonce } from "./nonce-store";
+import { parseRfc3339 } from "./siwe";
 
 export interface EmailDomainTerms {
   readonly domains: readonly string[];
@@ -25,6 +26,8 @@ export interface EmailDomainCaller {
   /** The site's approval-recipient did:key and its byte signer. No owner session or space. */
   readonly signer: { readonly did: string; sign(bytes: Uint8Array): Promise<Uint8Array> };
   readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** Server-side: this site's canonical HTTPS origin, set by deployment, never from a request. */
+  readonly siteOrigin?: string;
 }
 
 function exactKeys<K extends string>(value: unknown, keys: readonly K[]): value is Record<K, unknown> {
@@ -49,10 +52,9 @@ function checkDomain(domain: string): void {
 }
 
 function checkEnd(value: string): number {
-  parseRfc3339Seconds(value, "expiresAt");
-  const end = Date.parse(value);
+  const end = typeof value === "string" ? parseRfc3339(value) : null;
   const now = Date.now();
-  if (!Number.isFinite(end) || end <= now || end - now > 30 * 86400_000) {
+  if (end === null || end <= now || end - now > 30 * 86400_000) {
     throw new ComputeError("INVALID_INPUT", "approval end must be in the next 30 days");
   }
   return end;
@@ -72,8 +74,15 @@ export function emailDomainRequest({ domains, maxDailyCalls, expiresAt }: EmailD
 const FUNCTION_CID = "bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym";
 const SCHEMA_HASH = "8823b24d06286eebb14d10cc7db714169918cbc57efe732aa999895f3d437e7f";
 
-/** A no refers only to the owner's chosen credential. Until proof verification is available, a yes throws. */
-export async function askEmailDomain(approval: EmailDomainApproval, domain: string, caller: EmailDomainCaller): Promise<{ answer: "no" }> {
+const RECEIPT_KEYS = ["schema", "nodeDid", "space", "bindingId", "functionCid", "outputSchemaHashHex",
+  "inputDigestHex", "outputDigestHex", "invocationCid", "invokedAt", "signature"] as const;
+
+function digestAscii(text: string): string {
+  return bytesToHex(sha256(asciiBytes(text)));
+}
+
+// Internal to sdk-core. Only askEmailDomain consumes this; a receipt alone is not a yes.
+export async function receiveEmailDomainCall(approval: EmailDomainApproval, domain: string, caller: EmailDomainCaller) {
   if (!exactKeys(approval, ["nodeUrl", "spaceAlias", "bindingId", "approvalCid", "expiresAt"])) {
     throw new ComputeError("INVALID_INPUT", "expected the five-field Compute approval");
   }
@@ -85,48 +94,71 @@ export async function askEmailDomain(approval: EmailDomainApproval, domain: stri
   parseFunctionCid(approvalCid); // Approvals use the same raw BLAKE3 CID codec.
   const end = checkEnd(expiresAt);
   checkDomain(domain);
-  const key = parseSigningDidKey(caller.signer.did);
+  const key = parseEd25519DidKey(caller.signer.did);
   if (!key) throw new ComputeError("INVALID_INPUT", "expected an Ed25519 asking DID");
   const send = caller.fetch ?? globalThis.fetch;
   const infoResponse = await send(`${nodeUrl}/info`, { redirect: "error" });
   if (!infoResponse.ok) throw new ComputeError("NODE_ERROR", "could not read Compute node info", { status: infoResponse.status });
   const info = parseComputeInfo(await readJson(infoResponse));
-  if (!parseSigningDidKey(info.nodeId)) throw new ComputeError("NODE_IDENTITY_MISMATCH", "invalid Compute node identity");
+  if (!parseEd25519DidKey(info.nodeId)) throw new ComputeError("NODE_IDENTITY_MISMATCH", "invalid Compute node identity");
   if (!info.features.includes("compute-credential-approval-v1")) throw new ComputeError("COMPUTE_UNSUPPORTED", "node does not offer email-domain checks");
 
   const now = Math.floor(Date.now() / 1000);
   const exp = Math.min(now + 60, Math.floor(end / 1000));
   if (exp <= now) throw new ComputeError("INVALID_INPUT", "approval ended");
   const resource = `urn:tinycloud:compute:${spaceAlias}/bindings/${bindingId}`;
-  const header = { alg: "EdDSA", jwk: { alg: "EdDSA", ...key.jwk }, typ: "JWT", ucv: "0.10.0" };
-  const payload = { iss: `${key.did}#${key.did.slice(8)}`, aud: info.nodeId, nbf: now - 1, exp, nnc: crypto.randomUUID(),
+  const header = { alg: "EdDSA", jwk: { alg: "EdDSA", kty: "OKP", crv: "Ed25519", x: key.jwk.x }, typ: "JWT", ucv: "0.10.0" };
+  // The wire examples use grouped hex. Preserve all 128 random bits (no UUID version/variant masks).
+  const nonce = randomNonce().replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5");
+  const payload = { iss: `${key.did}#${key.did.slice(8)}`, aud: info.nodeId, nbf: now - 1, exp, nnc: nonce,
     fct: [], prf: [approvalCid], att: { [resource]: { [COMPUTE_EXECUTE_ABILITY]: [{}] } } };
-  const segment = (obj: object) => encodeBase64UrlBytes(utf8Encode(JSON.stringify(obj)));
+  const segment = (obj: object) => encodeBase64Url(asciiBytes(JSON.stringify(obj)));
   const signingInput = `${segment(header)}.${segment(payload)}`;
-  const bytes = utf8Encode(signingInput);
+  const bytes = asciiBytes(signingInput);
   const signature = await caller.signer.sign(bytes);
-  if (!verifyStrictEd25519(signature, bytes, key.publicKey)) {
+  if (!verifyEd25519Strict(signature, bytes, key.publicKey)) {
     throw new ComputeError("INVALID_INPUT", "signer did not sign for the asking DID");
   }
-  const authorization = `${signingInput}.${encodeBase64UrlBytes(signature)}`;
-  const invocationCid = functionCidFromWasm(utf8Encode(authorization));
-  const body = canonicalize({ domain });
+  const authorization = `${signingInput}.${encodeBase64Url(signature)}`;
+  const invocationCid = functionCidFromWasm(asciiBytes(authorization));
+  const body = JSON.stringify({ domain });
+  const validUntil = exp * 1000; // clamped to the fixed approval end
+  if (Date.now() >= validUntil) throw new ComputeError("INVALID_INPUT", "email-domain call expired before sending");
   const response = await send(`${nodeUrl}/${spaceAlias}/compute/bindings/${bindingId}/invoke`, {
     method: "POST", redirect: "error", headers: { Authorization: authorization, "Content-Type": "application/json" }, body,
   });
   if (response.status !== 200) throw new ComputeError("NODE_ERROR", "email-domain call failed", { status: response.status });
-  const result = await readJson(response);
+  let result;
+  try {
+    result = parseStrictJson(await response.text(), "bad-presentation");
+  } catch {
+    throw new ComputeError("INVALID_RESPONSE", "expected a strict JSON answer");
+  }
   if (!(exactKeys(result, ["output", "receipt"]) || exactKeys(result, ["output", "receipt", "presentation"])) ||
       !exactKeys(result.output, ["match"]) || typeof result.output.match !== "boolean" ||
       (result.output.match ? !("presentation" in result && typeof result.presentation === "string") : "presentation" in result)) {
     throw new ComputeError("INVALID_RESPONSE", "invalid email-domain answer");
   }
-  verifyEmailDomainCallReceipt(result.receipt, {
-    nodeDid: info.nodeId, expectedSpaceAlias: spaceAlias, expectedBindingId: bindingId, expectedFunctionCid: FUNCTION_CID,
-    expectedOutputSchemaHashHex: SCHEMA_HASH, expectedInputDigestHex: hexEncode(sha256(utf8Encode(body))),
-    expectedOutputDigestHex: hexEncode(sha256(utf8Encode(canonicalize({ match: result.output.match })))),
-  }, invocationCid);
-  if (Date.now() >= exp * 1000) throw new ComputeError("INVALID_RESPONSE", "email-domain call expired");
-  if (result.output.match) throw new ComputeError("PRESENTATION_UNAVAILABLE", "email-domain presentation has not been verified");
-  return { answer: "no" };
+  const proof = "presentation" in result ? result.presentation : undefined;
+  const receipt = result.receipt;
+  const expectedKeys = proof === undefined ? RECEIPT_KEYS : [...RECEIPT_KEYS, "presentationDigestHex"];
+  if (!isObject(receipt) || !exactKeys(receipt, expectedKeys) ||
+      !exactKeys(receipt.signature, ["suite", "signerDid", "value"]) ||
+      receipt.schema !== COMPUTE_RECEIPT_SCHEMA || receipt.space !== spaceAlias || receipt.bindingId !== bindingId ||
+      receipt.functionCid !== FUNCTION_CID || receipt.outputSchemaHashHex !== SCHEMA_HASH ||
+      receipt.invocationCid !== invocationCid || receipt.inputDigestHex !== digestAscii(body) ||
+      receipt.outputDigestHex !== digestAscii(JSON.stringify({ match: result.output.match })) ||
+      typeof receipt.invokedAt !== "string" ||
+      (proof !== undefined && (typeof proof !== "string" || proof.length > HELD_LIMITS.sdJwtChars ||
+        !isAscii(proof) || receipt.presentationDigestHex !== digestAscii(proof)))) {
+    throw new ComputeError("RECEIPT_INVALID", "invalid email-domain receipt");
+  }
+  try {
+    verifyNodeReceiptSignature(receipt, info.nodeId);
+  } catch {
+    throw new ComputeError("RECEIPT_INVALID", "invalid email-domain receipt signature");
+  }
+  const invokedAt = parseRfc3339(receipt.invokedAt);
+  if (invokedAt === null) throw new ComputeError("RECEIPT_INVALID", "invalid receipt time");
+  return { invocationCid, invokedAt, validUntil, proof };
 }

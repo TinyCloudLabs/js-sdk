@@ -795,11 +795,6 @@ export {
   formatSpaceHostResource,
   buildComputeBindingRootFacts,
   ComputeClient,
-  askEmailDomain,
-  emailDomainRequest,
-  type EmailDomainApproval,
-  type EmailDomainCaller,
-  type EmailDomainTerms,
 } from "./compute";
 export type {
   ComputeErrorCode,

@@ -196,6 +196,11 @@
       "import": "./dist/internal/decrypt-transport-response-error.cjs",
       "require": "./dist/internal/decrypt-transport-response-error.cjs"
     },
+    "./internal/compute-receipt-signature": {
+      "types": "./dist/internal/compute-receipt-signature.d.ts",
+      "import": "./dist/internal/compute-receipt-signature.js",
+      "require": "./dist/internal/compute-receipt-signature.cjs"
+    },
     "./internal/compute-error": {
       "types": "./dist/internal/compute-error.d.cts",
       "import": "./dist/internal/compute-error.cjs",

@@ -441,11 +441,12 @@
         "nodeDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
         "outputDigestHex": "7c67a6555f439aef3c03d5ca08cb295898ea42592f613f9a2756f13f2888b215",
         "outputSchemaHashHex": "8823b24d06286eebb14d10cc7db714169918cbc57efe732aa999895f3d437e7f",
+        "presentationDigestHex": "473a1efadd9a9a1cbe21e8ea9c8f17bf84ea5579b3e679b594e858b347766d5e",
         "schema": "tinycloud.compute/receipt/v1",
         "signature": {
           "signerDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
           "suite": "Ed25519",
-          "value": "L5yNXD4p82IxwmYpM_HKfRuF2Wsz5S2j6b5igCQ1VFnEdbVQSSgEGXgwns-XKvHUBZhc1Kx1UYjQIxvc4AuTDw"
+          "value": "eiaaR3S5Vs8iooaL4ijgLjvMnOGKb7uicUeuvGR-DlNsAMwyZ0l9GRJn0EK65JlsOGkwHsHhut9DmvXZLR8kDA"
         },
         "space": "ca_00112233445566778899aabbccddeeff"
       }
