@@ -203,6 +203,32 @@ export function verifyComputeExecutionReceipt(
   receipt: unknown,
   expected: VerifyComputeExecutionReceiptExpectations,
 ): ComputeExecutionReceipt {
+  return verifyExecutionReceipt(receipt, expected);
+}
+
+// Package-private: only the five-field alias caller admits C1 IDs. Never verifies a presentation.
+export function verifyEmailDomainCallReceipt(
+  receipt: unknown,
+  expected: Required<VerifyComputeExecutionReceiptExpectations>,
+  invocationCid: string,
+): void {
+  if (!isPlainObject(receipt) || receipt.invocationCid !== invocationCid ||
+      !/^C1\.[0-9a-f]{64}$/.test(expected.expectedBindingId)) {
+    throw new ComputeError("RECEIPT_INVALID", "receipt does not identify this email-domain call");
+  }
+  try {
+    verifyExecutionReceipt(receipt, expected, expected.expectedBindingId);
+  } catch {
+    // The alias path never forwards node-supplied receipt fields or nested causes.
+    throw new ComputeError("RECEIPT_INVALID", "invalid email-domain receipt");
+  }
+}
+
+function verifyExecutionReceipt(
+  receipt: unknown,
+  expected: VerifyComputeExecutionReceiptExpectations,
+  approvedBinding?: string,
+): ComputeExecutionReceipt {
   if (!isPlainObject(receipt)) {
     throw new ComputeError("RECEIPT_INVALID", "compute execution receipt must be a JSON object");
   }
@@ -226,7 +252,7 @@ export function verifyComputeExecutionReceipt(
     throw new ComputeError("RECEIPT_INVALID", "compute receipt missing bindingId");
   }
   try {
-    assertOpaqueBindingId(receipt.bindingId);
+    if (receipt.bindingId !== approvedBinding) assertOpaqueBindingId(receipt.bindingId);
   } catch (error) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt has invalid bindingId", {
       cause: error,

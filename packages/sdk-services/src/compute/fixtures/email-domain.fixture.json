@@ -1,0 +1,479 @@
+{
+  "about": "One approval of email-domain.v1, a call of it and every answer, checked by tinycloud-node-server/tests/compute_email_domain_fixture.rs. Everything is made up: the keys, the addresses, the domains and the time of the issuer's key change. No key here is or was in use. The list is catalog.fixture.json. `authorization` is the value of the Authorization header, `text` and `body` are request bodies.",
+  "approval": {
+    "answer": {
+      "approvalCid": "bafkr4icmgun6dx3ytd2kyztf3n7uj2b4wexkc72lv6lgqgh35cgviutpci",
+      "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+      "functionCid": "bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym",
+      "invokePath": "/ca_00112233445566778899aabbccddeeff/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694/invoke",
+      "outputSchemaHashHex": "8823b24d06286eebb14d10cc7db714169918cbc57efe732aa999895f3d437e7f",
+      "spaceAlias": "ca_00112233445566778899aabbccddeeff"
+    },
+    "authorization": "o2FooWF0Z2VpcDQzNjFhcKpjYXVkeDhkaWQ6a2V5Ono2TWtxR0MzbldaaFlpZUVWVFZES1c1djU4OENpR2ZzRFNtUlZHOVp3d1dUdkxTS2NleHB0MjAyNy0wMS0zMVQwMDowNTowMFpjaWF0dDIwMjctMDEtMDFUMDA6MDU6MDBaY2lzc3g7ZGlkOnBraDplaXAxNTU6MToweDE5RTdFMzc2RTdDMjEzQjdFN2U3ZTQ2Y2M3MEE1ZEQwODZEQWZmMkFlbm9uY2VuYXBwcm92YWxub25jZTFmZG9tYWlub29wZW5rZXkuaW52YWxpZGZzY2hlbWVlaHR0cHNndmVyc2lvbgFpcmVzb3VyY2VzgXkBbnVybjpyZWNhcDpleUpoZEhRaU9uc2lkR2x1ZVdOc2IzVmtPbkJyYURwbGFYQXhOVFU2TVRvd2VERTVSVGRGTXpjMlJUZERNakV6UWpkRk4yVTNaVFEyWTJNM01FRTFaRVF3T0RaRVFXWm1Na0U2WTNKbFpHVnVkR2xoYkhNdlkyOXRjSFYwWlM5aWFXNWthVzVuY3k5RE1TNDRZMlkwTjJWalpXVXdaRFkzWkRJeU9HSXhNREk1T1Roak1EVTNabUU0TTJGa1pHTTVNamt6TnpFeU1XVTROV1kyTjJVMFl6STNNVEV4WmpOa05qazBJanA3SW5ScGJubGpiRzkxWkM1amIyMXdkWFJsTDJWNFpXTjFkR1VpT2x0N2ZWMTlmU3dpY0hKbUlqcGJYU3dpZUhsNkxuUnBibmxqYkc5MVpDNXdiMnhwWTNrdlpHVnNaV2RoZEdsdmJrMXZaR1VpT2lKMFpYSnRhVzVoYkNKOWlzdGF0ZW1lbnR5AR5JIGZ1cnRoZXIgYXV0aG9yaXplIHRoZSBzdGF0ZWQgVVJJIHRvIHBlcmZvcm0gdGhlIGZvbGxvd2luZyBhY3Rpb25zIG9uIG15IGJlaGFsZjogKDEpICd0aW55Y2xvdWQuY29tcHV0ZSc6ICdleGVjdXRlJyBmb3IgJ3RpbnljbG91ZDpwa2g6ZWlwMTU1OjE6MHgxOUU3RTM3NkU3QzIxM0I3RTdlN2U0NmNjNzBBNWREMDg2REFmZjJBOmNyZWRlbnRpYWxzL2NvbXB1dGUvYmluZGluZ3MvQzEuOGNmNDdlY2VlMGQ2N2QyMjhiMTAyOTk4YzA1N2ZhODNhZGRjOTI5MzcxMjFlODVmNjdlNGMyNzExMWYzZDY5NCcuYXOiYXNYQXR3YXNrNoOTMJQL3LvGPI1Wocw64uCD-uKD54LXZyKOHiAlMksMYKIudfHWb0qghvb32fSZAyNjxb51WXFT-NIbYXRmZWlwMTkx",
+    "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+    "content": {
+      "functionCid": "bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "acme.example",
+              "acme.org"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain"
+        ],
+        "type": "object"
+      },
+      "maxDailyCalls": 10,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "match": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "match"
+        ],
+        "type": "object"
+      },
+      "primary": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+      "reads": {
+        "audience": "https://app.example",
+        "claim": "emailDomain",
+        "credential": "email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91",
+        "issuer": "did:web:issuer.credentials.org",
+        "profile": "tinycloud.email-key-held/v1",
+        "type": "opencredentials.email/v1"
+      },
+      "space": "tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials",
+      "templateId": "email-domain.v1",
+      "type": "xyz.tinycloud.compute/binding-content/v1"
+    },
+    "message": "https://openkey.invalid wants you to sign in with your Ethereum account:\n0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A\n\nI further authorize the stated URI to perform the following actions on my behalf: (1) 'tinycloud.compute': 'execute' for 'tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694'.\n\nURI: did:key:z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK\nVersion: 1\nChain ID: 1\nNonce: approvalnonce1\nIssued At: 2027-01-01T00:05:00Z\nExpiration Time: 2027-01-31T00:05:00Z\nResources:\n- urn:recap:eyJhdHQiOnsidGlueWNsb3VkOnBraDplaXAxNTU6MToweDE5RTdFMzc2RTdDMjEzQjdFN2U3ZTQ2Y2M3MEE1ZEQwODZEQWZmMkE6Y3JlZGVudGlhbHMvY29tcHV0ZS9iaW5kaW5ncy9DMS44Y2Y0N2VjZWUwZDY3ZDIyOGIxMDI5OThjMDU3ZmE4M2FkZGM5MjkzNzEyMWU4NWY2N2U0YzI3MTExZjNkNjk0Ijp7InRpbnljbG91ZC5jb21wdXRlL2V4ZWN1dGUiOlt7fV19fSwicHJmIjpbXSwieHl6LnRpbnljbG91ZC5wb2xpY3kvZGVsZWdhdGlvbk1vZGUiOiJ0ZXJtaW5hbCJ9",
+    "path": "/tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694/approve",
+    "recap": "{\"att\":{\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694\":{\"tinycloud.compute/execute\":[{}]}},\"prf\":[],\"xyz.tinycloud.policy/delegationMode\":\"terminal\"}",
+    "resource": "tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+    "space": "tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials",
+    "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+  },
+  "asker": {
+    "did": "did:key:z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK",
+    "privateKeyHex": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "credential": {
+    "copy": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNmaXh0dXJlLW5ldyIsInR5cCI6InZjK3NkLWp3dCJ9.eyJfc2QiOlsiYVllbWhxTnhoSE5YbzE3Z0RGaFhKekQtMkZHUmREZmQ2VVAtek1CT19iYyIsInZ4bk42VTVKYnJBY054TDFpTExTcFJaQXpoUU5PaFUwNFo4ZnEwYWNOYXMiXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJjbmYiOnsiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoiNHY0cU9iY3laa0tDZlcyQzFKZGlMTmJDbF81NEp3NnFRMnNCOElhMjg4cyJ9fSwiZXhwIjoxODMwMjk3NjAwLCJob2xkZXJCaW5kaW5nIjp7ImRpZCI6ImRpZDprZXk6ejZNa3VqTHlEODlSSkw0WHRka21KNFZHZ0hBYThYSG1wNVB0empRM1hoNGJKbXFMIiwic2lnbmluZ0RvbWFpbiI6InRpbnljbG91ZC5jcmVkZW50aWFscy9rZXktYmluZGluZy92MSJ9LCJpYXQiOjE3OTg3NjE2MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMCIsIm5iZiI6MTc5ODc2MTYwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1rZXktaGVsZC92MSIsInByb2ZpbGVWZXJzaW9uIjoxLCJzdGF0dXMiOnsibWV0aG9kIjoibm9uZSJ9LCJzdWIiOiJkaWQ6a2V5Ono2TWt1akx5RDg5UkpMNFh0ZGttSjRWR2dIQWE4WEhtcDVQdHpqUTNYaDRiSm1xTCIsInZjdCI6Im9wZW5jcmVkZW50aWFscy5lbWFpbC92MSJ9.3ncWz5JgTH2uVgswUhPGYXasrukaWZC264NG_NzAGvvD8eYqAjYttHksNW_r3UYmMpJ10m7-fhXrZxIJQRoxBQ~WyJYRTNFLWFDbGl5SURuMHFBV1NqX1lBIiwiZW1haWxEb21haW4iLCJhY21lLmV4YW1wbGUiXQ~",
+    "copySignedByOldKey": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNmaXh0dXJlLW9sZCIsInR5cCI6InZjK3NkLWp3dCJ9.eyJfc2QiOlsiYVllbWhxTnhoSE5YbzE3Z0RGaFhKekQtMkZHUmREZmQ2VVAtek1CT19iYyIsInZ4bk42VTVKYnJBY054TDFpTExTcFJaQXpoUU5PaFUwNFo4ZnEwYWNOYXMiXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJjbmYiOnsiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoiNHY0cU9iY3laa0tDZlcyQzFKZGlMTmJDbF81NEp3NnFRMnNCOElhMjg4cyJ9fSwiZXhwIjoxODI4ODI4ODAwLCJob2xkZXJCaW5kaW5nIjp7ImRpZCI6ImRpZDprZXk6ejZNa3VqTHlEODlSSkw0WHRka21KNFZHZ0hBYThYSG1wNVB0empRM1hoNGJKbXFMIiwic2lnbmluZ0RvbWFpbiI6InRpbnljbG91ZC5jcmVkZW50aWFscy9rZXktYmluZGluZy92MSJ9LCJpYXQiOjE3OTcyOTI4MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMCIsIm5iZiI6MTc5NzI5MjgwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1rZXktaGVsZC92MSIsInByb2ZpbGVWZXJzaW9uIjoxLCJzdGF0dXMiOnsibWV0aG9kIjoibm9uZSJ9LCJzdWIiOiJkaWQ6a2V5Ono2TWt1akx5RDg5UkpMNFh0ZGttSjRWR2dIQWE4WEhtcDVQdHpqUTNYaDRiSm1xTCIsInZjdCI6Im9wZW5jcmVkZW50aWFscy5lbWFpbC92MSJ9.Ydk1NVMExhnW4OBsmwCKfiLAVPgkXx-AaMKIADvGgFM1k7CUY5HhWBeFj9AOIXqzFkk1vJxOX-wDJF2Z_TxRCQ~WyJYRTNFLWFDbGl5SURuMHFBV1NqX1lBIiwiZW1haWxEb21haW4iLCJhY21lLmV4YW1wbGUiXQ~",
+    "email": "alice@acme.example",
+    "holder": {
+      "did": "did:key:z6MkujLyD89RJL4XtdkmJ4VGgHAa8XHmp5PtzjQ3Xh4bJmqL",
+      "privateKeyHex": "7171717171717171717171717171717171717171717171717171717171717171"
+    },
+    "issued": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNmaXh0dXJlLW5ldyIsInR5cCI6InZjK3NkLWp3dCJ9.eyJfc2QiOlsiYVllbWhxTnhoSE5YbzE3Z0RGaFhKekQtMkZHUmREZmQ2VVAtek1CT19iYyIsInZ4bk42VTVKYnJBY054TDFpTExTcFJaQXpoUU5PaFUwNFo4ZnEwYWNOYXMiXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJjbmYiOnsiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoiNHY0cU9iY3laa0tDZlcyQzFKZGlMTmJDbF81NEp3NnFRMnNCOElhMjg4cyJ9fSwiZXhwIjoxODMwMjk3NjAwLCJob2xkZXJCaW5kaW5nIjp7ImRpZCI6ImRpZDprZXk6ejZNa3VqTHlEODlSSkw0WHRka21KNFZHZ0hBYThYSG1wNVB0empRM1hoNGJKbXFMIiwic2lnbmluZ0RvbWFpbiI6InRpbnljbG91ZC5jcmVkZW50aWFscy9rZXktYmluZGluZy92MSJ9LCJpYXQiOjE3OTg3NjE2MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMCIsIm5iZiI6MTc5ODc2MTYwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1rZXktaGVsZC92MSIsInByb2ZpbGVWZXJzaW9uIjoxLCJzdGF0dXMiOnsibWV0aG9kIjoibm9uZSJ9LCJzdWIiOiJkaWQ6a2V5Ono2TWt1akx5RDg5UkpMNFh0ZGttSjRWR2dIQWE4WEhtcDVQdHpqUTNYaDRiSm1xTCIsInZjdCI6Im9wZW5jcmVkZW50aWFscy5lbWFpbC92MSJ9.3ncWz5JgTH2uVgswUhPGYXasrukaWZC264NG_NzAGvvD8eYqAjYttHksNW_r3UYmMpJ10m7-fhXrZxIJQRoxBQ~WyIxcHcxV09zSkZtdVBsSnBEeUxNMGxnIiwiZW1haWwiLCJhbGljZUBhY21lLmV4YW1wbGUiXQ~WyJYRTNFLWFDbGl5SURuMHFBV1NqX1lBIiwiZW1haWxEb21haW4iLCJhY21lLmV4YW1wbGUiXQ~",
+    "keyPath": "email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91",
+    "kvPath": "credentials/email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91",
+    "sourceRecordId": "Zml4dHVyZS1yZWNvcmQtaWQtb2YtNDMtY2hhcmFjdGU"
+  },
+  "domains": {
+    "invalid": [
+      "",
+      "acme",
+      "Acme.example",
+      "acme.example.",
+      ".acme.example",
+      "acme..example",
+      "-acme.example",
+      "acme-.example",
+      "acme.e",
+      "acme.12",
+      "ac_me.example",
+      "*.example",
+      "alice@acme.example",
+      "münchen.example"
+    ],
+    "valid": [
+      "acme.example",
+      "acme.org",
+      "mail-1.acme.example",
+      "1.2.example",
+      "xn--mnchen-3ya.example",
+      "example.xn--p1ai"
+    ]
+  },
+  "errors": [
+    {
+      "body": {
+        "error": "invalid_input",
+        "message": "the input is not one of the approved domains"
+      },
+      "name": "invalid_input",
+      "status": 400,
+      "when": "The body is not exactly {\"domain\":…} with a domain of the content."
+    },
+    {
+      "body": {
+        "error": "compute_access_denied",
+        "message": "invocation is not authorized for this compute binding"
+      },
+      "name": "compute_access_denied",
+      "status": 403,
+      "when": "The right to call: a wrong signature, time, audience, sender, alias, binding ID or citation, an approval that ended or was revoked, a session that signed out, a space that is being deleted."
+    },
+    {
+      "body": {
+        "error": "compute_approval_refused",
+        "message": "this node does not offer the function",
+        "reason": "function-not-listed"
+      },
+      "name": "function-not-listed",
+      "status": 403,
+      "when": "The node does not offer the function, or has no issuer set for it."
+    },
+    {
+      "body": {
+        "error": "duplicate_invocation",
+        "message": "this invocation was already used"
+      },
+      "name": "duplicate_invocation",
+      "status": 409,
+      "when": "The same UCAN a second time. Sign a new one for each call."
+    },
+    {
+      "body": {
+        "error": "credential_unavailable",
+        "message": "the credential for this check is not available"
+      },
+      "name": "credential_unavailable",
+      "status": 409,
+      "when": "Anything wrong with the copy, its dates, the issuer's key or the paired key. It does not count as one of the day's calls. The site asks the person again."
+    },
+    {
+      "body": {
+        "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+        "error": "compute_quota_exhausted",
+        "limit": 10,
+        "retryAfterSecs": 85800,
+        "scope": "approval",
+        "spaceAlias": "ca_00112233445566778899aabbccddeeff"
+      },
+      "name": "compute_quota_exhausted",
+      "status": 429,
+      "when": "The approved calls of this UTC day are used up. `limit` is the content's maxDailyCalls; `retryAfterSecs` varies."
+    },
+    {
+      "body": {
+        "error": "compute_execution_failed",
+        "message": "the function gave no answer"
+      },
+      "name": "compute_execution_failed",
+      "status": 422,
+      "when": "The function failed."
+    },
+    {
+      "body": {
+        "error": "compute_output_schema_violation",
+        "message": "the function gave no valid answer"
+      },
+      "name": "compute_output_schema_violation",
+      "status": 502,
+      "when": "The function's answer does not fit the approved output schema."
+    },
+    {
+      "body": {
+        "error": "compute_busy",
+        "message": "the check cannot run now; try again later"
+      },
+      "name": "compute_busy",
+      "status": 503,
+      "when": "No free worker, no storage, or any other failure of the node."
+    },
+    {
+      "body": {
+        "error": "compute_timeout",
+        "message": "the function took too long"
+      },
+      "name": "compute_timeout",
+      "status": 504,
+      "when": "The function took too long."
+    }
+  ],
+  "infoFeature": "compute-credential-approval-v1",
+  "issuer": {
+    "did": "did:web:issuer.credentials.org",
+    "keyChangedAt": "2027-01-01T00:00:00Z",
+    "new": {
+      "entry": {
+        "alg": "EdDSA",
+        "issuerDid": "did:web:issuer.credentials.org",
+        "kid": "did:web:issuer.credentials.org#fixture-new",
+        "notAfter": null,
+        "notBefore": "2027-01-01T00:00:00Z",
+        "profiles": [
+          "tinycloud.email-key-held/v1"
+        ],
+        "publicKey": "LfBBJfABWvtHzoU674dyCU_5SYwUyxueEpc8KSfaD6Y",
+        "retiredAt": null,
+        "vcts": [
+          "opencredentials.email/v1"
+        ]
+      },
+      "privateKeyHex": "6262626262626262626262626262626262626262626262626262626262626262",
+      "setting": "W3siYWxnIjoiRWREU0EiLCJpc3N1ZXJEaWQiOiJkaWQ6d2ViOmlzc3Vlci5jcmVkZW50aWFscy5vcmciLCJraWQiOiJkaWQ6d2ViOmlzc3Vlci5jcmVkZW50aWFscy5vcmcjZml4dHVyZS1uZXciLCJub3RBZnRlciI6bnVsbCwibm90QmVmb3JlIjoiMjAyNy0wMS0wMVQwMDowMDowMFoiLCJwcm9maWxlcyI6WyJ0aW55Y2xvdWQuZW1haWwta2V5LWhlbGQvdjEiXSwicHVibGljS2V5IjoiTGZCQkpmQUJXdnRIem9VNjc0ZHlDVV81U1l3VXl4dWVFcGM4S1NmYUQ2WSIsInJldGlyZWRBdCI6bnVsbCwidmN0cyI6WyJvcGVuY3JlZGVudGlhbHMuZW1haWwvdjEiXX1d"
+    },
+    "old": {
+      "entry": {
+        "alg": "EdDSA",
+        "issuerDid": "did:web:issuer.credentials.org",
+        "kid": "did:web:issuer.credentials.org#fixture-old",
+        "notAfter": "2027-01-01T00:00:00Z",
+        "notBefore": "2026-01-01T00:00:00Z",
+        "profiles": [
+          "tinycloud.email-key-held/v1"
+        ],
+        "publicKey": "rwaj4ykXFOTzVsGcmxXNGVHsbmZiqne-B1R_KJODNB0",
+        "retiredAt": null,
+        "vcts": [
+          "opencredentials.email/v1"
+        ]
+      },
+      "privateKeyHex": "6161616161616161616161616161616161616161616161616161616161616161",
+      "setting": "W3siYWxnIjoiRWREU0EiLCJpc3N1ZXJEaWQiOiJkaWQ6d2ViOmlzc3Vlci5jcmVkZW50aWFscy5vcmciLCJraWQiOiJkaWQ6d2ViOmlzc3Vlci5jcmVkZW50aWFscy5vcmcjZml4dHVyZS1vbGQiLCJub3RBZnRlciI6IjIwMjctMDEtMDFUMDA6MDA6MDBaIiwibm90QmVmb3JlIjoiMjAyNi0wMS0wMVQwMDowMDowMFoiLCJwcm9maWxlcyI6WyJ0aW55Y2xvdWQuZW1haWwta2V5LWhlbGQvdjEiXSwicHVibGljS2V5IjoicndhajR5a1hGT1R6VnNHY214WE5HVkhzYm1aaXFuZS1CMVJfS0pPRE5CMCIsInJldGlyZWRBdCI6bnVsbCwidmN0cyI6WyJvcGVuY3JlZGVudGlhbHMuZW1haWwvdjEiXX1d"
+    }
+  },
+  "issuerCases": [
+    {
+      "answer": "yes",
+      "at": "2026-12-31T23:59:59Z",
+      "configured": "old",
+      "credentialSignedBy": "old",
+      "infoShowsFeature": true
+    },
+    {
+      "answer": "credential_unavailable",
+      "at": "2027-01-01T00:00:00Z",
+      "configured": "old",
+      "credentialSignedBy": "old",
+      "infoShowsFeature": false
+    },
+    {
+      "answer": "credential_unavailable",
+      "at": "2027-01-01T00:00:01Z",
+      "configured": "new",
+      "credentialSignedBy": "old",
+      "infoShowsFeature": true
+    },
+    {
+      "answer": "credential_unavailable",
+      "at": "2026-12-31T23:59:59Z",
+      "configured": "new",
+      "credentialSignedBy": "new",
+      "infoShowsFeature": false
+    },
+    {
+      "answer": "yes",
+      "at": "2027-01-01T00:00:00Z",
+      "configured": "new",
+      "credentialSignedBy": "new",
+      "infoShowsFeature": true
+    },
+    {
+      "answer": "yes",
+      "at": "2027-01-01T00:00:01Z",
+      "configured": "new",
+      "credentialSignedBy": "new",
+      "infoShowsFeature": true
+    },
+    {
+      "answer": "function-not-listed",
+      "at": "2027-01-01T00:00:00Z",
+      "configured": null,
+      "credentialSignedBy": "new",
+      "infoShowsFeature": false
+    }
+  ],
+  "no": {
+    "answer": {
+      "output": {
+        "match": false
+      },
+      "receipt": {
+        "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+        "functionCid": "bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym",
+        "inputDigestHex": "9b787b14de4da53e74c2c2283afa3a82774f2f1df2750f66f85d131be20ecc55",
+        "invocationCid": "bafkr4ibtlibkmje72latf2mfyeoqpzufuvakapbamrklgcy3nlndzjxklq",
+        "invokedAt": "2027-01-01T00:10:00Z",
+        "nodeDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+        "outputDigestHex": "695e2ec8fd54dce7055af5b1fdc11af193584a3503fabb4804afdd0272a745f2",
+        "outputSchemaHashHex": "8823b24d06286eebb14d10cc7db714169918cbc57efe732aa999895f3d437e7f",
+        "schema": "tinycloud.compute/receipt/v1",
+        "signature": {
+          "signerDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+          "suite": "Ed25519",
+          "value": "1NlPNwhcvx9ZZzgPpI3Hfmsa9M_g6CSRurA5RdeXdnWodecZv6HMRSW4QtWHLKdyb6jXPMWsMFkDM-28uOXeAQ"
+        },
+        "space": "ca_00112233445566778899aabbccddeeff"
+      }
+    },
+    "call": {
+      "authorization": "eyJhbGciOiJFZERTQSIsImp3ayI6eyJhbGciOiJFZERTQSIsImt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4Ijoib0pxbDlIcG5XWUF2LVZYNDNDMHFGS1hKblNPLWxfaGtFbl81T0RSVnBQQSJ9LCJ0eXAiOiJKV1QiLCJ1Y3YiOiIwLjEwLjAifQ.eyJpc3MiOiJkaWQ6a2V5Ono2TWtxR0MzbldaaFlpZUVWVFZES1c1djU4OENpR2ZzRFNtUlZHOVp3d1dUdkxTSyN6Nk1rcUdDM25XWmhZaWVFVlRWREtXNXY1ODhDaUdmc0RTbVJWRzlad3dXVHZMU0siLCJhdWQiOiJkaWQ6a2V5Ono2TWtwWHZlVXlqcENEZTZQODNyTllxQVptb1RjOXFvcEo2R0J1UlFSb3R6M3pGNyIsIm5iZiI6MTc5ODc2MjE5OSwiZXhwIjoxNzk4NzYyMjYwLCJubmMiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJmY3QiOltdLCJwcmYiOlsiYmFma3I0aWNtZ3VuNmR4M3l0ZDJreXp0ZjNuN3VqMmI0d2V4a2M3Mmx2NmxncWdoMzVjZ3ZpdXRwY2kiXSwiYXR0Ijp7InVybjp0aW55Y2xvdWQ6Y29tcHV0ZTpjYV8wMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZi9iaW5kaW5ncy9DMS44Y2Y0N2VjZWUwZDY3ZDIyOGIxMDI5OThjMDU3ZmE4M2FkZGM5MjkzNzEyMWU4NWY2N2U0YzI3MTExZjNkNjk0Ijp7InRpbnljbG91ZC5jb21wdXRlL2V4ZWN1dGUiOlt7fV19fX0.3e6m6T5ovFq4LDU7p8Megy9kOSVMskg-pvAUEkI6aE2WR8Qg_UQFYlhjUoQ1veR_c0mWJTw75EuqgootOtxtAQ",
+      "body": "{\"domain\":\"acme.org\"}",
+      "invocationCid": "bafkr4ibtlibkmje72latf2mfyeoqpzufuvakapbamrklgcy3nlndzjxklq",
+      "path": "/ca_00112233445566778899aabbccddeeff/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694/invoke",
+      "payload": {
+        "att": {
+          "urn:tinycloud:compute:ca_00112233445566778899aabbccddeeff/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694": {
+            "tinycloud.compute/execute": [
+              {}
+            ]
+          }
+        },
+        "aud": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+        "exp": 1798762260,
+        "fct": [],
+        "iss": "did:key:z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK#z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK",
+        "nbf": 1798762199,
+        "nnc": "00000000-0000-4000-8000-000000000002",
+        "prf": [
+          "bafkr4icmgun6dx3ytd2kyztf3n7uj2b4wexkc72lv6lgqgh35cgviutpci"
+        ]
+      }
+    },
+    "status": 200
+  },
+  "node": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+  "now": "2027-01-01T00:10:00Z",
+  "owner": {
+    "did": "did:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+    "privateKeyHex": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "refusedContents": [
+    {
+      "bindingId": "C1.23babeca73395d47c84ba18fa16b6e8b7d2f34fec176867836f3e95a4bf93127",
+      "name": "nine domains",
+      "reason": "content-domains",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"a0.example\",\"a1.example\",\"a2.example\",\"a3.example\",\"a4.example\",\"a5.example\",\"a6.example\",\"a7.example\",\"a8.example\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.53a43a31d0417a54ffd6a40dbbae75ebda7f0858871cf82fe3c3479f6cfad8ce",
+      "name": "a domain twice",
+      "reason": "content-domains",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.example\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.19321be01282da850645d6cd40f183a090615e873cb2069b3886f4aaa07209a1",
+      "name": "a domain in capitals",
+      "reason": "content-domains",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"Acme.example\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.44d28450957a9d52f67f23456105ebff03f92fc0ef4a5de16a029912d2cf5885",
+      "name": "a domain of one label",
+      "reason": "content-domains",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"localhost\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.6c25962c0103a007b697eb40745fab6f45bb6de384a7f7a92190794111df3d23",
+      "name": "a credential under another prefix",
+      "reason": "content-credential",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"credentials/email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.f11b908f85df6c7de21f9bcf4651dff8cd8471cca497f736ae6d826c1a8d5920",
+      "name": "a credential's hash in capitals",
+      "reason": "content-credential",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460E931C82AF7F6D67295AC73C7E4ACBA54A86FAD7C11B7B7A840436CD91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.9c43b2aedd73c3954a4c6fd45e4c2c7bd9d541c3d58f917cee4264aa1e806e13",
+      "name": "an audience with a path",
+      "reason": "content-audience",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example/\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.b903eb381430798e600dee1ea76e45995243f2f22a71c297ff9c5a017cd87970",
+      "name": "the issuer as the audience",
+      "reason": "content-audience",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://issuer.credentials.org\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.c444fdddd72323e4fd6be0a6d9cee910fc76f2c3f4d474894a2e17b5758d5b13",
+      "name": "another claim",
+      "reason": "content-reads",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"email\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.0e83ebcfd3d1b5c4554ff18149630865c3f391c5778ac46cd10b82bdfc98d2ca",
+      "name": "another issuer",
+      "reason": "content-reads",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:example.com\",\"profile\":\"tinycloud.email-key-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    },
+    {
+      "bindingId": "C1.284863ab637a23986d4960ea370b72356ac2b57f3b03dd5afe33c80189202264",
+      "name": "another profile",
+      "reason": "content-reads",
+      "text": "{\"functionCid\":\"bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"domain\":{\"enum\":[\"acme.example\",\"acme.org\"],\"type\":\"string\"}},\"required\":[\"domain\"],\"type\":\"object\"},\"maxDailyCalls\":10,\"outputSchema\":{\"additionalProperties\":false,\"properties\":{\"match\":{\"type\":\"boolean\"}},\"required\":[\"match\"],\"type\":\"object\"},\"primary\":\"did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7\",\"reads\":{\"audience\":\"https://app.example\",\"claim\":\"emailDomain\",\"credential\":\"email/8249460e931c82af7f6d67295ac73c7e4acba54a86fad7c11b7b7a840436cd91\",\"issuer\":\"did:web:issuer.credentials.org\",\"profile\":\"tinycloud.email-held/v1\",\"type\":\"opencredentials.email/v1\"},\"space\":\"tinycloud:pkh:eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A:credentials\",\"templateId\":\"email-domain.v1\",\"type\":\"xyz.tinycloud.compute/binding-content/v1\"}"
+    }
+  ],
+  "toSite": {
+    "approvalCid": "bafkr4icmgun6dx3ytd2kyztf3n7uj2b4wexkc72lv6lgqgh35cgviutpci",
+    "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+    "expiresAt": "2027-01-31T00:05:00Z",
+    "nodeUrl": "https://node.example",
+    "spaceAlias": "ca_00112233445566778899aabbccddeeff"
+  },
+  "yes": {
+    "answer": {
+      "output": {
+        "match": true
+      },
+      "presentation": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyNmaXh0dXJlLW5ldyIsInR5cCI6InZjK3NkLWp3dCJ9.eyJfc2QiOlsiYVllbWhxTnhoSE5YbzE3Z0RGaFhKekQtMkZHUmREZmQ2VVAtek1CT19iYyIsInZ4bk42VTVKYnJBY054TDFpTExTcFJaQXpoUU5PaFUwNFo4ZnEwYWNOYXMiXSwiX3NkX2FsZyI6InNoYS0yNTYiLCJjbmYiOnsiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoiNHY0cU9iY3laa0tDZlcyQzFKZGlMTmJDbF81NEp3NnFRMnNCOElhMjg4cyJ9fSwiZXhwIjoxODMwMjk3NjAwLCJob2xkZXJCaW5kaW5nIjp7ImRpZCI6ImRpZDprZXk6ejZNa3VqTHlEODlSSkw0WHRka21KNFZHZ0hBYThYSG1wNVB0empRM1hoNGJKbXFMIiwic2lnbmluZ0RvbWFpbiI6InRpbnljbG91ZC5jcmVkZW50aWFscy9rZXktYmluZGluZy92MSJ9LCJpYXQiOjE3OTg3NjE2MDAsImlzcyI6ImRpZDp3ZWI6aXNzdWVyLmNyZWRlbnRpYWxzLm9yZyIsImp0aSI6InVybjp1dWlkOjEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMCIsIm5iZiI6MTc5ODc2MTYwMCwicHJvZmlsZSI6InRpbnljbG91ZC5lbWFpbC1rZXktaGVsZC92MSIsInByb2ZpbGVWZXJzaW9uIjoxLCJzdGF0dXMiOnsibWV0aG9kIjoibm9uZSJ9LCJzdWIiOiJkaWQ6a2V5Ono2TWt1akx5RDg5UkpMNFh0ZGttSjRWR2dIQWE4WEhtcDVQdHpqUTNYaDRiSm1xTCIsInZjdCI6Im9wZW5jcmVkZW50aWFscy5lbWFpbC92MSJ9.3ncWz5JgTH2uVgswUhPGYXasrukaWZC264NG_NzAGvvD8eYqAjYttHksNW_r3UYmMpJ10m7-fhXrZxIJQRoxBQ~WyJYRTNFLWFDbGl5SURuMHFBV1NqX1lBIiwiZW1haWxEb21haW4iLCJhY21lLmV4YW1wbGUiXQ~eyJhbGciOiJFZERTQSIsInR5cCI6ImtiK2p3dCJ9.eyJhdWQiOiJodHRwczovL2FwcC5leGFtcGxlIiwiaWF0IjoxNzk4NzYyMjAwLCJub25jZSI6ImJhZmtyNGlhanRjZjNldnNyaDdyZGY2aDcybXZnaW16bDZraTU2M255dGt5enBpdnZ6eGRjbHEzcWZpIiwic2RfaGFzaCI6IkhJRlNsOFB4VDdvNlcwQW5oR29RWkdJazNKN2dzX1dFQTcwc1UwaHBQSEUifQ.TmbaL8MftBBjth2BreHAQI_3Y99W_9xvmGBar6XIUJumWBfCuUjAfUQT77pKZ-46DR1QzVa7cKIbo-3lJe1GDg",
+      "receipt": {
+        "bindingId": "C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694",
+        "functionCid": "bafkr4iae7kksbfmmtzxp63g72xtmsaljbtdj62qzilbf77rbz4mcqbbqym",
+        "inputDigestHex": "92326ea875e55d9ead16099c269a07733aaa6fafeb0e7c1f4a820dee5d25fe6f",
+        "invocationCid": "bafkr4iajtcf3evsrh7rdf6h72mvgimzl6ki563nytkyzpivvzxdclq3qfi",
+        "invokedAt": "2027-01-01T00:10:00Z",
+        "nodeDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+        "outputDigestHex": "7c67a6555f439aef3c03d5ca08cb295898ea42592f613f9a2756f13f2888b215",
+        "outputSchemaHashHex": "8823b24d06286eebb14d10cc7db714169918cbc57efe732aa999895f3d437e7f",
+        "schema": "tinycloud.compute/receipt/v1",
+        "signature": {
+          "signerDid": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+          "suite": "Ed25519",
+          "value": "L5yNXD4p82IxwmYpM_HKfRuF2Wsz5S2j6b5igCQ1VFnEdbVQSSgEGXgwns-XKvHUBZhc1Kx1UYjQIxvc4AuTDw"
+        },
+        "space": "ca_00112233445566778899aabbccddeeff"
+      }
+    },
+    "call": {
+      "authorization": "eyJhbGciOiJFZERTQSIsImp3ayI6eyJhbGciOiJFZERTQSIsImt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4Ijoib0pxbDlIcG5XWUF2LVZYNDNDMHFGS1hKblNPLWxfaGtFbl81T0RSVnBQQSJ9LCJ0eXAiOiJKV1QiLCJ1Y3YiOiIwLjEwLjAifQ.eyJpc3MiOiJkaWQ6a2V5Ono2TWtxR0MzbldaaFlpZUVWVFZES1c1djU4OENpR2ZzRFNtUlZHOVp3d1dUdkxTSyN6Nk1rcUdDM25XWmhZaWVFVlRWREtXNXY1ODhDaUdmc0RTbVJWRzlad3dXVHZMU0siLCJhdWQiOiJkaWQ6a2V5Ono2TWtwWHZlVXlqcENEZTZQODNyTllxQVptb1RjOXFvcEo2R0J1UlFSb3R6M3pGNyIsIm5iZiI6MTc5ODc2MjE5OSwiZXhwIjoxNzk4NzYyMjYwLCJubmMiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJmY3QiOltdLCJwcmYiOlsiYmFma3I0aWNtZ3VuNmR4M3l0ZDJreXp0ZjNuN3VqMmI0d2V4a2M3Mmx2NmxncWdoMzVjZ3ZpdXRwY2kiXSwiYXR0Ijp7InVybjp0aW55Y2xvdWQ6Y29tcHV0ZTpjYV8wMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZi9iaW5kaW5ncy9DMS44Y2Y0N2VjZWUwZDY3ZDIyOGIxMDI5OThjMDU3ZmE4M2FkZGM5MjkzNzEyMWU4NWY2N2U0YzI3MTExZjNkNjk0Ijp7InRpbnljbG91ZC5jb21wdXRlL2V4ZWN1dGUiOlt7fV19fX0.2Ws3zBWv3PdyHQaSMm_ydGoexH4tbsoJzWwWntimuydLMtOj26rO9PK-q_WWPbiT4c_GnNa5OSaFfk-w9RkeCQ",
+      "body": "{\"domain\":\"acme.example\"}",
+      "invocationCid": "bafkr4iajtcf3evsrh7rdf6h72mvgimzl6ki563nytkyzpivvzxdclq3qfi",
+      "path": "/ca_00112233445566778899aabbccddeeff/compute/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694/invoke",
+      "payload": {
+        "att": {
+          "urn:tinycloud:compute:ca_00112233445566778899aabbccddeeff/bindings/C1.8cf47ecee0d67d228b102998c057fa83addc92937121e85f67e4c27111f3d694": {
+            "tinycloud.compute/execute": [
+              {}
+            ]
+          }
+        },
+        "aud": "did:key:z6MkpXveUyjpCDe6P83rNYqAZmoTc9qopJ6GBuRQRotz3zF7",
+        "exp": 1798762260,
+        "fct": [],
+        "iss": "did:key:z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK#z6MkqGC3nWZhYieEVTVDKW5v588CiGfsDSmRVG9ZwwWTvLSK",
+        "nbf": 1798762199,
+        "nnc": "00000000-0000-4000-8000-000000000001",
+        "prf": [
+          "bafkr4icmgun6dx3ytd2kyztf3n7uj2b4wexkc72lv6lgqgh35cgviutpci"
+        ]
+      }
+    },
+    "status": 200
+  }
+}

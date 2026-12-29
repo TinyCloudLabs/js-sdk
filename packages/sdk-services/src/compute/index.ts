@@ -1,4 +1,12 @@
 export {
+  askEmailDomain,
+  emailDomainRequest,
+  type EmailDomainApproval,
+  type EmailDomainCaller,
+  type EmailDomainTerms,
+} from "./email-domain";
+
+export {
   COMPUTE_SPACE_ALIAS_RE,
   CREDENTIAL_SPACE_ALIAS_RE,
   functionCidFromWasm,
