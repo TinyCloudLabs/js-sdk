@@ -305,12 +305,14 @@ function prepareSkillPlan(agent?: string) {
         const before = readOptional(path);
         // Latin-1 is a 1:1 byte view, not the instructions file's encoding.
         const original = before?.toString("latin1") ?? "";
-        if (!MARKED_LINE.test(original)) {
+        const owned = receipt.instructions.find(entry => entry.path === path);
+        if (owned && before !== undefined) {
+          instructions = { path, action: ownedLineStart(original, owned) >= 0 ? "already-present" : "keep-existing" };
+        } else if (!MARKED_LINE.test(original)) {
           instructions = { path, action: "add-default" };
           additions.set(path, before);
         } else {
-          const owned = receipt.instructions.find(entry => entry.path === path);
-          instructions = { path, action: owned && ownedLineStart(original, owned) >= 0 ? "already-present" : "keep-existing" };
+          instructions = { path, action: "keep-existing" };
         }
         instructionActions.set(path, instructions);
       }
