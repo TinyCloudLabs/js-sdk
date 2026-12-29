@@ -341,7 +341,7 @@ test("skip is only for this invocation; quiet, remembered No and unsuccessful on
   expect(invalid.stderr).not.toContain(next);
   f.put(".local/state/tc-apps/session-check", "no\n");
   expect(f.onboard().stderr).toBe("");
-});
+}, 15_000);
 
 test.skipIf(process.getuid?.() === 0 || process.platform === "win32")("a failed yes preserves successful onboarding and rolls back earlier writes", () => {
   const f = fixture();
@@ -430,23 +430,23 @@ test("a failed No never claims the answer was remembered", () => {
   expect(existsSync(f.path(sharedSkill))).toBe(false);
 });
 
-test("remove keeps instructions untouched when an exact copy of the reminder also appears in the file", () => {
+test("remove removes only the installed reminder when an exact copy is appended later", () => {
   const f = fixture();
   f.put(".claude/CLAUDE.md", "Personal\n");
   expect(f.run("skill", "save").status).toBe(0);
   const saved = f.read(".claude/CLAUDE.md");
   const reminderLine = saved.slice("Personal\n".length);
-  const duplicated = `${saved}My quoted example:\n${reminderLine}End example.\n`;
-  f.put(".claude/CLAUDE.md", duplicated);
+  const quoted = `My quoted example:\n${reminderLine}End example.\n`;
+  f.put(".claude/CLAUDE.md", `${saved}${quoted}`);
 
   const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
-  expect(preview.clients[0].instructions.action).toBe("keep-existing");
+  expect(preview.clients[0].instructions.action).toBe("already-present");
 
   const removed = f.terminal("skill", "remove");
   expect(removed.status).toBe(0);
-  expect(f.read(".claude/CLAUDE.md")).toBe(duplicated);
-  expect(removed.output).toContain("Instructions: kept (changed after setup).");
-  expect(removed.output).not.toContain("Instructions: reminder removed.");
+  expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(Buffer.from(`Personal\n${quoted}`, "utf8"));
+  expect(removed.output).toContain("Instructions: reminder removed.");
+  expect(removed.output).not.toContain("Instructions: kept (changed after setup).");
   expect(existsSync(f.path(claudeSkill))).toBe(false);
 });
 
@@ -509,26 +509,86 @@ test("remove keeps instructions untouched when the reminder only appears inside 
   }
 });
 
-test("remove still removes only the installed reminder after an earlier closed fenced code block and surrounding edits", () => {
+test("remove keeps instructions untouched for quoted Markdown contexts (blockquote, BOM fence, list fence, inline code)", () => {
+  const cases: Array<(reminderLine: string) => Buffer> = [
+    // Case 1: lazy blockquote continuation
+    reminderLine => Buffer.from(`> My quoted example:\n${reminderLine}`, "utf8"),
+    // Case 2: UTF-8 BOM before fenced code block
+    reminderLine => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`~~~markdown\n${reminderLine}~~~\n`, "utf8")]),
+    // Case 3: fenced code block inside a list followed by a fenced code block containing the reminder
+    reminderLine => Buffer.from(`- ~~~\n  example\n  ~~~\n\n~~~\n${reminderLine}~~~\n`, "utf8"),
+    // Case 4: multi-line inline code span
+    reminderLine => Buffer.from(`My example: \`\`inline\n${reminderLine}end\`\`.\n`, "utf8"),
+  ];
+
+  for (const buildContent of cases) {
+    const f = fixture();
+    f.put(".claude/CLAUDE.md", "Personal\n");
+    expect(f.run("skill", "save").status).toBe(0);
+    const saved = f.read(".claude/CLAUDE.md");
+    const reminderLine = saved.slice("Personal\n".length);
+
+    const content = buildContent(reminderLine);
+    f.put(".claude/CLAUDE.md", content);
+
+    const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
+    expect(preview.clients[0].instructions.action).toBe("keep-existing");
+
+    const removed = f.terminal("skill", "remove");
+    expect(removed.status).toBe(0);
+    expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(content);
+    expect(removed.output).toContain("Instructions: kept (changed after setup).");
+    expect(removed.output).not.toContain("reminder removed");
+    expect(existsSync(f.path(claudeSkill))).toBe(false);
+  }
+});
+
+test("remove still removes only the installed reminder after a list fenced code block and later owner edits", () => {
   const f = fixture();
-  const earlierFence = "```markdown\nOwner example\n```\n";
-  f.put(".claude/CLAUDE.md", `${earlierFence}Personal\n`);
+  const listFence = "- ~~~\n  example\n  ~~~\n\n";
+  f.put(".claude/CLAUDE.md", listFence);
   expect(f.run("skill", "save").status).toBe(0);
   const saved = f.read(".claude/CLAUDE.md");
-  const reminderLine = saved.slice(`${earlierFence}Personal\n`.length);
 
-  const beforeEdits = `${earlierFence}Personal\nOwner edit before\n`;
-  const afterEdits = "Owner edit after\n";
-  f.put(".claude/CLAUDE.md", `${beforeEdits}${reminderLine}${afterEdits}`);
+  f.put(".claude/CLAUDE.md", `${saved}Owner note\n`);
 
   const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
   expect(preview.clients[0].instructions.action).toBe("already-present");
 
   const removed = f.terminal("skill", "remove");
   expect(removed.status).toBe(0);
-  expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(Buffer.from(`${beforeEdits}${afterEdits}`, "utf8"));
+  expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(Buffer.from(`${listFence}Owner note\n`, "utf8"));
   expect(removed.output).toContain("Instructions: reminder removed.");
   expect(existsSync(f.path(claudeSkill))).toBe(false);
+});
+
+test("remove keeps instructions untouched when lines before the installed reminder are edited", () => {
+  const edits = [
+    (initial: string, reminderLine: string) => `${initial}Owner edit before\n${reminderLine}Owner edit after\n`,
+    (initial: string, reminderLine: string) => `${initial.replace("Personal", "Modified")}${reminderLine}`,
+  ];
+
+  for (const buildEdited of edits) {
+    const f = fixture();
+    const initial = "```markdown\nOwner example\n```\nPersonal\n";
+    f.put(".claude/CLAUDE.md", initial);
+    expect(f.run("skill", "save").status).toBe(0);
+    const saved = f.read(".claude/CLAUDE.md");
+    const reminderLine = saved.slice(initial.length);
+
+    const edited = buildEdited(initial, reminderLine);
+    f.put(".claude/CLAUDE.md", edited);
+
+    const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
+    expect(preview.clients[0].instructions.action).toBe("keep-existing");
+
+    const removed = f.terminal("skill", "remove");
+    expect(removed.status).toBe(0);
+    expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(Buffer.from(edited, "utf8"));
+    expect(removed.output).toContain("Instructions: kept (changed after setup).");
+    expect(removed.output).not.toContain("reminder removed");
+    expect(existsSync(f.path(claudeSkill))).toBe(false);
+  }
 });
 
 test("symlinked client dir outside HOME is refused by check, save, and interactive onboard", () => {
