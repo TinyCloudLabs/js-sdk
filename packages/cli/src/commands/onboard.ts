@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { CLI_NAME } from "@tinycloud/operations/cli-name";
 import type { PermissionEntry, TinyCloudNode } from "@tinycloud/node-sdk";
 import { ExitCode } from "../config/constants.js";
@@ -7,6 +7,7 @@ import { resolveProfilePosture } from "../config/types.js";
 import { CLIError, handleError } from "../output/errors.js";
 import { output } from "../output/formatter.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION } from "../auth/approval-wait.js";
+import { offerSkillSetup } from "../skill/offer.js";
 import type { OpenKeyAcquisition } from "./auth.js";
 
 
@@ -18,6 +19,7 @@ export function registerOnboardCommand(program: Command): void {
     .option("--expiry <duration>", "How long the approval lasts: a number and m, h, d or w, at most 30d. Default 7d; every lifetime renews for up to 90 days unless the owner approves without renewal")
     .option("--code <code>", "Manual fallback return code only; automatic short-link approvals do not produce a code")
     .option("--timeout <duration>", APPROVAL_TIMEOUT_OPTION_DESCRIPTION)
+    .addOption(new Option("--skill-offer <mode>", "Use interactive to answer the skill offer in your terminal, or skip if already asked this time").choices(["interactive", "skip"]))
     .action(async (options, cmd) => {
       try {
         const [
@@ -177,7 +179,7 @@ export function registerOnboardCommand(program: Command): void {
           ...(plan.next === undefined ? {} : { next: plan.next }),
         }, () => `Onboarded: profile ${ctx.profile} acts for ${profile.ownerDid ?? "the owner"}.\n  ${asks}\n${"url" in handoff ? handoff.url : handoff.message}`);
         // Courier asks the owner for its own access; onboarding only names that step (TC-4598).
-        if (plan.next !== undefined) process.stderr.write(`Next: run \`${plan.next}\` to ask the owner for Courier's own access.\n`);
+        await offerSkillSetup(options.skillOffer, { ...globalOpts, courierNext: plan.next });
       } catch (error) {
         return handleError(error);
       }

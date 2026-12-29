@@ -24,6 +24,7 @@ export const COMMAND_STUB_METADATA: readonly CommandStubMetadata[] = [
       "Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.",
     hasOptions: true,
   },
+  { name: "skill", description: "Manage TinyCloud setup for future agent sessions" },
   { name: "context", description: "Report selected identity, host, space and local session state as JSON (does not test access)", hasOptions: true },
   { name: "auth", description: "Authentication management" },
   { name: "enable", description: "Enable a narrowly scoped TinyCloud service" },

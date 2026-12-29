@@ -131,5 +131,6 @@ test("onboard --timeout names the owner once, in the pending exit, before its fi
   expect(shown).not.toContain(notice);
   const ours = text.split("\n").filter((line) => line !== "" && !/^\(node:\d+\) /.test(line) && !/^\s+at /.test(line));
   expect(ours.at(-1)!.startsWith("Next: ")).toBe(true);
+  expect(text).not.toContain("skill save");
   expect(text.indexOf(notice)).toBeLessThan(text.lastIndexOf("Next: "));
 });
