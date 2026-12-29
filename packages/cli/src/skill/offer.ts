@@ -3,7 +3,8 @@ import { applySkillDecision, OPENKEY_UNCHANGED } from "../commands/skill.js";
 import { safeInline } from "../output/safe-text.js";
 import { checkSkill, needsSkillOffer, type SkillPlan } from "./setup.js";
 
-const NEXT = "Next: resume the owner's original task first. When it won't get in the way, run `tinycloud skill save --check` and ask whether to save the listed setup, naming each client and its changes. On yes, run `tinycloud skill save --expect <plan-id>` with the returned planId; on no, run `tinycloud skill decline`.";
+const SKILL_HINT = "it won't get in the way, run `tinycloud skill save --check` and ask whether to save the listed setup, naming each client and its changes. On yes, run `tinycloud skill save --expect <plan-id>` with the returned planId; on no, run `tinycloud skill decline`.";
+const NEXT = `Next: resume the owner's original task first. When ${SKILL_HINT}`;
 const CHOICES = " y      Yes, save setup\n n      No, remember my answer\n Enter  Not now\n\nChoice: ";
 
 function renderPlan(plan: SkillPlan): string {
@@ -51,18 +52,36 @@ async function askSkillDecision(prompt: string): Promise<string | undefined> {
 }
 
 /** Onboarding has already succeeded. An unknown caller (including a PTY) never reads stdin. */
-export async function offerSkillSetup(mode: "interactive" | "skip" | undefined, options: { quiet?: boolean; json?: boolean }): Promise<void> {
-  if (mode === "skip" || options.quiet) return;
+export async function offerSkillSetup(
+  mode: "interactive" | "skip" | undefined,
+  options: { quiet?: boolean; json?: boolean; courierNext?: string },
+): Promise<void> {
+  const courierLine = options.courierNext === undefined
+    ? undefined
+    : `Next: run \`${options.courierNext}\` to ask the owner for Courier's own access.`;
+  const writeCourier = () => {
+    if (courierLine !== undefined) process.stderr.write(`${courierLine}\n`);
+  };
+
+  if (mode === "skip" || options.quiet) {
+    writeCourier();
+    return;
+  }
   try {
-    if (!needsSkillOffer()) return;
+    if (!needsSkillOffer()) {
+      writeCourier();
+      return;
+    }
   } catch {
     // If the local decision is unreadable, don't risk asking again or changing the result of onboarding.
+    writeCourier();
     return;
   }
   if (mode !== "interactive" || options.json || !process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY) {
-    process.stderr.write(`${NEXT}\n`);
+    process.stderr.write(courierLine === undefined ? `${NEXT}\n` : `${courierLine} After that, when ${SKILL_HINT}\n`);
     return;
   }
+  writeCourier();
   let plan: SkillPlan;
   try {
     plan = checkSkill();
