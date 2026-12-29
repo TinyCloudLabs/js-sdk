@@ -342,4 +342,4 @@ an installed feed watch service for the same agent should be uninstalled to avoi
 export {
   registerWatchCommand
 };
-//# sourceMappingURL=watch-JIVJ6RTL.js.map
+//# sourceMappingURL=watch-7FZVV7V7.js.map

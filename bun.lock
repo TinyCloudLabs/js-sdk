@@ -199,7 +199,7 @@
     },
     "packages/cli": {
       "name": "@tinycloud/cli",
-      "version": "1.33.9",
+      "version": "1.34.0",
       "bin": {
         "tc": "./bin/tinycloud",
         "tinycloud": "./bin/tinycloud",

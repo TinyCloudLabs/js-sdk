@@ -9,6 +9,7 @@ var COMMAND_STUB_METADATA = [
     description: "Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.",
     hasOptions: true
   },
+  { name: "skill", description: "Manage TinyCloud setup for future agent sessions" },
   { name: "context", description: "Report selected identity, host, space and local session state as JSON (does not test access)", hasOptions: true },
   { name: "auth", description: "Authentication management" },
   { name: "enable", description: "Enable a narrowly scoped TinyCloud service" },
@@ -51,8 +52,12 @@ var COMMAND_LOADERS = {
     registerInitCommand(program);
   },
   onboard: async (program) => {
-    const { registerOnboardCommand } = await import("./onboard-US2J5HFX.js");
+    const { registerOnboardCommand } = await import("./onboard-XMPYGEMP.js");
     registerOnboardCommand(program);
+  },
+  skill: async (program) => {
+    const { registerSkillCommand } = await import("./skill-OICCNZO5.js");
+    registerSkillCommand(program);
   },
   context: async (program) => {
     const { registerContextCommand } = await import("./context-64QDOPBR.js");
@@ -79,7 +84,7 @@ var COMMAND_LOADERS = {
     registerReplicaCommand(program);
   },
   courier: async (program) => {
-    const { registerCourierCommand } = await import("./courier-7PJ6YWEA.js");
+    const { registerCourierCommand } = await import("./courier-YWEYEL4K.js");
     registerCourierCommand(program);
   },
   space: async (program) => {
@@ -171,7 +176,7 @@ var COMMAND_LOADERS = {
     registerBugReportCommand(program);
   },
   watch: async (program) => {
-    const { registerWatchCommand } = await import("./watch-JIVJ6RTL.js");
+    const { registerWatchCommand } = await import("./watch-7FZVV7V7.js");
     registerWatchCommand(program);
   }
 };
@@ -211,4 +216,4 @@ export {
   TC_OPTIONS_BEFORE_COURIER,
   loadCommand
 };
-//# sourceMappingURL=chunk-DKLIREZT.js.map
+//# sourceMappingURL=chunk-UH6TX37Y.js.map

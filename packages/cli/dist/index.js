@@ -1595,6 +1595,7 @@ var COMMAND_STUB_METADATA = [
     description: "Sets up this computer with its owner's OpenKey approval: a 7-day starting grant that renews for up to 90 days (with --with feed, only what the Feed needs). Prints a short approval link, then collects, checks and saves the result. An interrupted run resumes when the same command runs again.",
     hasOptions: true
   },
+  { name: "skill", description: "Manage TinyCloud setup for future agent sessions" },
   { name: "context", description: "Report selected identity, host, space and local session state as JSON (does not test access)", hasOptions: true },
   { name: "auth", description: "Authentication management" },
   { name: "enable", description: "Enable a narrowly scoped TinyCloud service" },
@@ -2025,7 +2026,7 @@ function fullCommandName(command) {
 program.name(CLI_NAME3).description("TinyCloud CLI \u2014 self-sovereign storage from the terminal").version(version).option("-p, --profile <name>", "Profile to use").option("-H, --host <url>", "TinyCloud node URL").option("-v, --verbose", "Enable verbose output").option("--no-cache", "Disable caching").option("-q, --quiet", "Suppress non-essential output").option("--json", "Force JSON output").option("--no-retry", "Do not retry node busy/timeout answers (monitors and probes); same as TINYCLOUD_RETRY=0").option("--replication", "Enable read-through replication for this invocation").option("--no-replication", "Disable read-through replication for this invocation").option("--replication-debug", "Write replication diagnostics to stderr").option("--no-diagnostic-logs", "Don't record a CLI log for this command");
 program.hook("preAction", async (hookedCommand, actionCommand) => {
   const opts = hookedCommand.optsWithGlobals();
-  setJsonOutputRequested(opts.json === true);
+  setJsonOutputRequested(opts.json === true || isSkillPlan);
   applyNoRetryFlag(opts);
   const parentName = hookedCommand.parent?.name();
   const isShareCommand = parentName === "share" || hookedCommand.name() === "share";
@@ -2044,7 +2045,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
   });
   commandStartedAt = Date.now();
   const actionFullCommand = fullCommandName(actionCommand);
-  const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) || actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") || fullCommand === "profile create" || fullCommand === "registry show";
+  const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) || actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") || actionCommand.parent?.name() === "skill" || fullCommand === "profile create" || fullCommand === "registry show";
   if (!skipGuard && !opts.quiet && !shouldOutputJson()) {
     try {
       const { ProfileManager } = await loadLegacyEntry();
@@ -2065,7 +2066,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
 });
 program.hook("postAction", async (_hookedCommand, actionCommand) => {
   outputWarnings([]);
-  if (actionCommand.name() === "bug-report") return;
+  if (actionCommand.name() === "bug-report" || actionCommand.parent?.name() === "skill") return;
   await appendDiagnosticLog({
     root: CONFIG_DIR,
     disabled: process.env.TINYCLOUD_CLI_LOGS === "0" || actionCommand.optsWithGlobals().diagnosticLogs === false,
@@ -2134,6 +2135,7 @@ ${theme.muted("Repo:")} ${theme.accent("https://github.com/tinycloudlabs/web-sdk
 `;
 });
 var { tokens: [commandToken, subcommandToken], rootShortCircuit } = parseLeadingTokens(argv, 2);
+var isSkillPlan = commandToken === "skill" && subcommandToken === "save" && argv.includes("--check");
 setDiagnosticCommandContext({
   command: commandToken ?? "unknown",
   args: argv,
@@ -2141,6 +2143,7 @@ setDiagnosticCommandContext({
   cliVersion: version
 });
 async function showUpdateNotice() {
+  if (isSkillPlan) return;
   const autoUpdateEnabled = isAutoUpdateEnabled(process.env);
   const shouldRenderNotice = autoUpdateEnabled && Number(process.exitCode ?? 0) === 0 && program.opts().quiet !== true && !shouldOutputJson() && process.stderr.isTTY === true;
   if (!selfUpdating && !shouldRenderNotice) return;
@@ -2201,7 +2204,7 @@ function pinnedHere() {
 }
 var isFeedWatchDaemon = commandToken === "feed" && subcommandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
 var isUnifiedWatchDaemon = commandToken === "watch" && !argv.includes("--install-service") && !argv.includes("--uninstall-service") && !argv.includes("--service-status");
-if (selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
+if (!isSkillPlan && selfUpdating && (argv[0] === "courier" || isFeedWatchDaemon || isUnifiedWatchDaemon || version !== base.version)) {
   writeLease(base.root, { version, courier: argv[0] === "courier" });
 }
 if (argv[0] === "courier") {
