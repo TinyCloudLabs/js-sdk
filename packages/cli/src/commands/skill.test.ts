@@ -450,6 +450,36 @@ test("remove keeps instructions untouched when an exact copy of the reminder als
   expect(existsSync(f.path(claudeSkill))).toBe(false);
 });
 
+test("remove keeps instructions untouched when the installed line was edited and an exact quoted copy remains", () => {
+  const edits = [
+    (line: string) => line.replace("Use TinyCloud", "Ask about TinyCloud"),
+    (line: string) => line.replace(marker, `${marker} (owner note)`),
+  ];
+
+  for (const editInstalled of edits) {
+    const f = fixture();
+    f.put(".claude/CLAUDE.md", "Personal\n");
+    expect(f.run("skill", "save").status).toBe(0);
+    const saved = f.read(".claude/CLAUDE.md");
+    const reminderLine = saved.slice("Personal\n".length);
+    const editedInstalled = editInstalled(reminderLine);
+    expect(editedInstalled).not.toBe(reminderLine);
+
+    const content = `Personal\n${editedInstalled}My quoted example:\n${reminderLine}End example.\n`;
+    f.put(".claude/CLAUDE.md", content);
+
+    const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
+    expect(preview.clients[0].instructions.action).toBe("keep-existing");
+
+    const removed = f.terminal("skill", "remove");
+    expect(removed.status).toBe(0);
+    expect(readFileSync(f.path(".claude/CLAUDE.md"))).toEqual(Buffer.from(content, "utf8"));
+    expect(removed.output).toContain("Instructions: kept (changed after setup).");
+    expect(removed.output).not.toContain("reminder removed");
+    expect(existsSync(f.path(claudeSkill))).toBe(false);
+  }
+});
+
 test("symlinked client dir outside HOME is refused by check, save, and interactive onboard", () => {
   const f = fixture();
   const external = mkdtempSync(join(tmpdir(), "tc-skill-ext-"));
