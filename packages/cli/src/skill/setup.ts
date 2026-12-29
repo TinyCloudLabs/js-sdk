@@ -246,16 +246,10 @@ export interface SkillPlan {
 
 function ownedLineStart(original: string, entry: Instruction): number {
   if (!entry.line) return -1;
-  let match = -1;
-  for (let from = 0; ; ) {
-    const start = original.indexOf(entry.line, from);
-    if (start < 0) return match;
-    if (start === 0 || original[start - 1] === "\n") {
-      if (match >= 0) return -1;
-      match = start;
-    }
-    from = start + 1;
-  }
+  const firstMarker = original.indexOf(MARKER);
+  if (firstMarker < 0 || original.indexOf(MARKER, firstMarker + MARKER.length) >= 0) return -1;
+  const start = original.indexOf(entry.line);
+  return start === 0 || (start > 0 && original[start - 1] === "\n") ? start : -1;
 }
 
 function prepareSkillPlan(agent?: string) {
