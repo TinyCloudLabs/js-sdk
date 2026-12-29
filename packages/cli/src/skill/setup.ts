@@ -244,12 +244,53 @@ export interface SkillPlan {
   openKeyAccess: "unchanged";
 }
 
+function countOccurrences(text: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  for (let from = 0; ; ) {
+    const index = text.indexOf(needle, from);
+    if (index < 0) return count;
+    count += 1;
+    from = index + needle.length;
+  }
+}
+
+function isInsideFencedCodeBlock(text: string, offset: number): boolean {
+  let fence: { char: string; length: number } | undefined;
+  let pos = 0;
+  while (pos < offset) {
+    const nl = text.indexOf("\n", pos);
+    const lineEnd = nl < 0 || nl >= offset ? offset : nl;
+    const rawLine = text.slice(pos, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    pos = lineEnd + 1;
+
+    if (!fence) {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open) {
+        const marker = open[1]!;
+        const info = open[2]!;
+        if (marker[0] !== "`" || !info.includes("`")) {
+          fence = { char: marker[0]!, length: marker.length };
+        }
+      }
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+        fence = undefined;
+      }
+    }
+  }
+  return fence !== undefined;
+}
+
 function ownedLineStart(original: string, entry: Instruction): number {
-  if (!entry.line) return -1;
-  const firstMarker = original.indexOf(MARKER);
-  if (firstMarker < 0 || original.indexOf(MARKER, firstMarker + MARKER.length) >= 0) return -1;
+  if (!entry.line || countOccurrences(original, MARKER) !== 1) return -1;
+  const body = entry.line.includes(MARKER) ? entry.line.slice(0, entry.line.indexOf(MARKER)).trimEnd() : "";
+  if (body && countOccurrences(original, body) !== 1) return -1;
   const start = original.indexOf(entry.line);
-  return start === 0 || (start > 0 && original[start - 1] === "\n") ? start : -1;
+  if (start < 0 || (start > 0 && original[start - 1] !== "\n")) return -1;
+  return isInsideFencedCodeBlock(original, start) ? -1 : start;
 }
 
 function prepareSkillPlan(agent?: string) {
