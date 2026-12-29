@@ -61,7 +61,6 @@ const resolveConfig = {
   mainFields: ["browser", "module", "main"],
   fallback: {
     // Unused / Node-only fallbacks stay disabled to keep the browser bundle minimal.
-    // crypto-browserify (+ stream/events) stays enabled for the ./credentials browser-target contract (`siwe` -> `brorand`/`@stablelib/random`).
     util: false,
     path: false,
     buffer: require.resolve("buffer/"),
@@ -74,7 +73,8 @@ const resolveConfig = {
     events: require.resolve("events/"),
     process: require.resolve("process/browser"),
 
-    crypto: require.resolve("crypto-browserify"),
+    // Browser signing uses WebCrypto; Node-only crypto is not part of this bundle.
+    crypto: false,
     zlib: false,
     vm: require.resolve("vm-browserify"),
 
