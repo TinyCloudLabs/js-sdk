@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ function fixture() {
   const HOME = mkdtempSync(join(tmpdir(), "tc-skill-"));
   homes.push(HOME);
   const path = (...parts: string[]) => join(HOME, ...parts);
-  const env = {
+  const env: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     HOME,
     TC_HOME: path("tc"),
@@ -44,7 +44,8 @@ function fixture() {
     read: (file: string) => readFileSync(path(file), "utf8"),
     run: (...args: string[]) => spawnSync(process.execPath, ["--no-env-file", entry, ...args], { env, cwd: HOME, encoding: "utf8", timeout: 5000 }),
     onboard(args: string[] = [], ttyAnswer?: string) {
-      const cli = [process.execPath, "--no-env-file", "--preload", onboardFixture, entry, "onboard", "--with", "feed", ...args];
+      const withArgs = args.includes("--with") ? [] : ["--with", "feed"];
+      const cli = [process.execPath, "--no-env-file", "--preload", onboardFixture, entry, "onboard", ...withArgs, ...args];
       const opts = { env, cwd: HOME, encoding: "utf8" as const, timeout: 10_000 };
       if (ttyAnswer === undefined) {
         const { status, stdout, stderr } = spawnSync(cli[0]!, cli.slice(1), { ...opts, input: "yes\n" });
@@ -427,4 +428,166 @@ test("a failed No never claims the answer was remembered", () => {
   expect(run.output).not.toContain("Answer remembered.");
   expect(f.read(".local/state/tc-apps/session-check")).toBe("Other owner's file");
   expect(existsSync(f.path(sharedSkill))).toBe(false);
+});
+
+test("remove keeps instructions untouched when an exact copy of the reminder also appears in the file", () => {
+  const f = fixture();
+  f.put(".claude/CLAUDE.md", "Personal\n");
+  expect(f.run("skill", "save").status).toBe(0);
+  const saved = f.read(".claude/CLAUDE.md");
+  const reminderLine = saved.slice("Personal\n".length);
+  const duplicated = `${saved}My quoted example:\n${reminderLine}End example.\n`;
+  f.put(".claude/CLAUDE.md", duplicated);
+
+  const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
+  expect(preview.clients[0].instructions.action).toBe("keep-existing");
+
+  const removed = f.terminal("skill", "remove");
+  expect(removed.status).toBe(0);
+  expect(f.read(".claude/CLAUDE.md")).toBe(duplicated);
+  expect(removed.output).toContain("Instructions: kept (changed after setup).");
+  expect(removed.output).not.toContain("Instructions: reminder removed.");
+  expect(existsSync(f.path(claudeSkill))).toBe(false);
+});
+
+test("symlinked client dir outside HOME is refused by check, save, and interactive onboard", () => {
+  const f = fixture();
+  const external = mkdtempSync(join(tmpdir(), "tc-skill-ext-"));
+  homes.push(external);
+  const externalAgents = join(realpathSync(external), "AGENTS.md");
+  symlinkSync(external, f.path(".codex"));
+
+  const check = f.run("skill", "save", "--check");
+  expect(check.status).toBe(1);
+  expect(check.stderr).toContain(externalAgents);
+  expect(existsSync(join(external, "AGENTS.md"))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+
+  const save = f.run("skill", "save");
+  expect(save.status).toBe(1);
+  expect(save.stderr).toContain(externalAgents);
+  expect(existsSync(join(external, "AGENTS.md"))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+
+  const onboard = f.onboard(interactive, "");
+  expect(onboard.status).toBe(0);
+  expect(onboard.output).toContain("Onboarded: profile default");
+  expect(onboard.output).toContain("Couldn't read the TinyCloud setup plan:");
+  expect(onboard.output).toContain(externalAgents);
+  expect(onboard.output).not.toContain("Choice:");
+  expect(existsSync(join(external, "AGENTS.md"))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+});
+
+test("explicit CODEX_HOME outside HOME succeeds within CODEX_HOME and refuses symlinks escaping it", () => {
+  const f = fixture();
+  const codexHome = mkdtempSync(join(tmpdir(), "tc-skill-codex-"));
+  const outside = mkdtempSync(join(tmpdir(), "tc-skill-outside-"));
+  homes.push(codexHome, outside);
+  f.env.CODEX_HOME = codexHome;
+
+  const saved = f.run("skill", "save", "--json");
+  expect(saved.status).toBe(0);
+  expect(readFileSync(join(codexHome, "AGENTS.md"), "utf8")).toContain(marker);
+  expect(existsSync(f.path(sharedSkill))).toBe(true);
+
+  expect(f.run("skill", "remove").status).toBe(0);
+  expect(existsSync(join(codexHome, "AGENTS.md"))).toBe(false);
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+
+  const outsideAgents = join(outside, "AGENTS.md");
+  writeFileSync(outsideAgents, "External instructions\n");
+  symlinkSync(outsideAgents, join(codexHome, "AGENTS.md"));
+
+  const refusedCheck = f.run("skill", "save", "--check");
+  expect(refusedCheck.status).toBe(1);
+  expect(refusedCheck.stderr).toContain(realpathSync(outsideAgents));
+
+  const refusedSave = f.run("skill", "save");
+  expect(refusedSave.status).toBe(1);
+  expect(refusedSave.stderr).toContain(realpathSync(outsideAgents));
+  expect(readFileSync(outsideAgents, "utf8")).toBe("External instructions\n");
+  expect(existsSync(f.path(sharedSkill))).toBe(false);
+});
+
+test("an unrelated client whose instruction path is a directory does not break remove", () => {
+  const f = fixture();
+  f.put(".claude/CLAUDE.md", "Personal\n");
+  expect(f.run("skill", "save").status).toBe(0);
+  mkdirSync(f.path(".gemini/GEMINI.md"), { recursive: true });
+
+  const removed = f.terminal("skill", "remove");
+  expect(removed.status).toBe(0);
+  expect(removed.output).toContain("Claude Code:");
+  expect(removed.output).toContain("Skill: removed.");
+  expect(removed.output).toContain("Instructions: reminder removed.");
+  expect(existsSync(f.path(claudeSkill))).toBe(false);
+  expect(f.read(".claude/CLAUDE.md")).toBe("Personal\n");
+});
+
+test("onboard --with courier emits at most one Next line on stderr in text and JSON modes", () => {
+  const f = fixture();
+  const nextLines = (text: string) => text.split("\n").filter(line => line.startsWith("Next: "));
+
+  // Eligible JSON mode (piped): one combined Next line and valid JSON stdout.
+  const jsonRun = f.onboard(["--with", "courier", "--json"]);
+  expect(jsonRun.status).toBe(0);
+  const parsed = JSON.parse(jsonRun.stdout);
+  expect(parsed.onboarded).toBe(true);
+  expect(parsed.next).toMatch(/^(tc|tinycloud) courier init --request$/);
+  const courierPrefix = `Next: run \`${parsed.next}\` to ask the owner for Courier's own access.`;
+  expect(nextLines(jsonRun.stderr)).toEqual([
+    `${courierPrefix} After that, when it won't get in the way, run \`tinycloud skill save --check\` and ask whether to save the listed setup, naming each client and its changes. On yes, run \`tinycloud skill save --expect <plan-id>\` with the returned planId; on no, run \`tinycloud skill decline\`.`,
+  ]);
+
+  // Eligible text mode (TTY, non-interactive): one combined Next line.
+  const textRun = f.onboard(["--with", "courier"], "");
+  expect(textRun.status).toBe(0);
+  expect(textRun.output).toContain("Onboarded: profile default");
+  expect(nextLines(textRun.output)).toEqual([
+    `${courierPrefix} After that, when it won't get in the way, run \`tinycloud skill save --check\` and ask whether to save the listed setup, naming each client and its changes. On yes, run \`tinycloud skill save --expect <plan-id>\` with the returned planId; on no, run \`tinycloud skill decline\`.`,
+  ]);
+
+  // Interactive PTY mode: one Courier Next line before the prompt.
+  const interactiveRun = f.onboard(["--with", "courier", ...interactive], "\n");
+  expect(interactiveRun.status).toBe(0);
+  expect(nextLines(interactiveRun.output)).toEqual([courierPrefix]);
+  expect(interactiveRun.output).toContain(choices);
+
+  // Suppressed via --skill-offer skip: only the original Courier Next line.
+  const skipJson = f.onboard(["--with", "courier", "--json", "--skill-offer", "skip"]);
+  expect(skipJson.status).toBe(0);
+  expect(JSON.parse(skipJson.stdout).next).toBe(parsed.next);
+  expect(nextLines(skipJson.stderr)).toEqual([courierPrefix]);
+
+  const skipText = f.onboard(["--with", "courier", "--skill-offer", "skip"], "");
+  expect(skipText.status).toBe(0);
+  expect(nextLines(skipText.output)).toEqual([courierPrefix]);
+
+  // Suppressed after decline: only the original Courier Next line.
+  expect(f.run("skill", "decline").status).toBe(0);
+  const declinedJson = f.onboard(["--with", "courier", "--json"]);
+  expect(declinedJson.status).toBe(0);
+  expect(JSON.parse(declinedJson.stdout).next).toBe(parsed.next);
+  expect(nextLines(declinedJson.stderr)).toEqual([courierPrefix]);
+}, 15_000);
+
+test("keeps an existing marked reminder with trailing horizontal whitespace and CRLF", () => {
+  const f = fixture();
+  const original = `Read my old TinyCloud context. ${marker}  \r\nKeep this too.\r\n`;
+  f.put(".claude/CLAUDE.md", original);
+
+  const preview = JSON.parse(f.run("skill", "save", "--check").stdout);
+  expect(preview.clients[0].instructions.action).toBe("keep-existing");
+  expect(preview).not.toHaveProperty("instructionsEffect");
+
+  const saved = f.terminal("skill", "save");
+  expect(saved.status).toBe(0);
+  expect(saved.output).toContain("Instructions: existing reminder kept.");
+  expect(f.read(".claude/CLAUDE.md")).toBe(original);
+
+  const removed = f.terminal("skill", "remove");
+  expect(removed.status).toBe(0);
+  expect(removed.output).toContain("Claude Code: kept your existing TinyCloud reminder.");
+  expect(f.read(".claude/CLAUDE.md")).toBe(original);
 });

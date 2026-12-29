@@ -179,8 +179,7 @@ export function registerOnboardCommand(program: Command): void {
           ...(plan.next === undefined ? {} : { next: plan.next }),
         }, () => `Onboarded: profile ${ctx.profile} acts for ${profile.ownerDid ?? "the owner"}.\n  ${asks}\n${"url" in handoff ? handoff.url : handoff.message}`);
         // Courier asks the owner for its own access; onboarding only names that step (TC-4598).
-        if (plan.next !== undefined) process.stderr.write(`Next: run \`${plan.next}\` to ask the owner for Courier's own access.\n`);
-        await offerSkillSetup(options.skillOffer, globalOpts);
+        await offerSkillSetup(options.skillOffer, { ...globalOpts, courierNext: plan.next });
       } catch (error) {
         return handleError(error);
       }
