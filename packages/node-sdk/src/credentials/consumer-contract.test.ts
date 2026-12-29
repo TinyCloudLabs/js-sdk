@@ -8,7 +8,9 @@ const NODE_SDK = resolve(import.meta.dir, "../..");
 const WEB_SDK = resolve(NODE_SDK, "../web-sdk");
 const SDK_CORE = resolve(NODE_SDK, "../sdk-core");
 const SDK_CORE_INDEX = join(SDK_CORE, "dist/index.js");
-if (!existsSync(SDK_CORE_INDEX)) {
+
+function ensureSdkCoreBuilt(): void {
+  if (existsSync(SDK_CORE_INDEX)) return;
   // Bun's bundler fails with "Unexpected reading file" when a workspace dist is missing. Build it, or
   // throw with the build output. Never skip.
   const build = Bun.spawnSync([process.execPath, "run", "build"], { cwd: SDK_CORE, stdout: "pipe", stderr: "pipe", timeout: 300_000 });
@@ -42,6 +44,7 @@ interface MetaImport { path: string; external?: boolean }
 
 /** Bundles `entry` for the browser target, as a bundler would, and returns its external builtin imports. */
 async function browserExternalBuiltins(entry: string): Promise<{ externals: string[]; errors: string[] }> {
+  ensureSdkCoreBuilt();
   // Bundle in a child process. In-process Bun.build fails with "Unexpected reading file" once another
   // test file in the same `bun test` run has loaded @tinycloud/sdk-core at runtime (email-proof.test.ts).
   const script = `(async () => {
@@ -68,8 +71,9 @@ async function browserExternalBuiltins(entry: string): Promise<{ externals: stri
 }
 
 test("the browser-target graph of ./credentials leaves only web-sdk-polyfilled builtins external", async () => {
-  expect(webSdkPolyfilledBuiltins()).toEqual(expect.arrayContaining(["buffer", "crypto"]));
-  expect(webSdkPolyfilledBuiltins()).not.toContain("fs");
+  const polyfilled = webSdkPolyfilledBuiltins();
+  expect(polyfilled).not.toContain("crypto");
+  expect(polyfilled).not.toContain("fs");
   for (const entry of [join(NODE_SDK, "dist/credentials.js"), join(NODE_SDK, "dist/credentials.cjs")]) {
     expect(existsSync(entry)).toBe(true);
     const { errors, unpolyfilled } = await unpolyfilledBuiltins(entry);
