@@ -29,6 +29,8 @@ interface Instruction {
   line: string;
   created: boolean;
   separatorAt?: number;
+  at: number;
+  beforeDigest: string;
 }
 
 interface Receipt {
@@ -244,53 +246,14 @@ export interface SkillPlan {
   openKeyAccess: "unchanged";
 }
 
-function countOccurrences(text: string, needle: string): number {
-  if (!needle) return 0;
-  let count = 0;
-  for (let from = 0; ; ) {
-    const index = text.indexOf(needle, from);
-    if (index < 0) return count;
-    count += 1;
-    from = index + needle.length;
-  }
-}
-
-function isInsideFencedCodeBlock(text: string, offset: number): boolean {
-  let fence: { char: string; length: number } | undefined;
-  let pos = 0;
-  while (pos < offset) {
-    const nl = text.indexOf("\n", pos);
-    const lineEnd = nl < 0 || nl >= offset ? offset : nl;
-    const rawLine = text.slice(pos, lineEnd);
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    pos = lineEnd + 1;
-
-    if (!fence) {
-      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (open) {
-        const marker = open[1]!;
-        const info = open[2]!;
-        if (marker[0] !== "`" || !info.includes("`")) {
-          fence = { char: marker[0]!, length: marker.length };
-        }
-      }
-    } else {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
-        fence = undefined;
-      }
-    }
-  }
-  return fence !== undefined;
-}
-
 function ownedLineStart(original: string, entry: Instruction): number {
-  if (!entry.line || countOccurrences(original, MARKER) !== 1) return -1;
-  const body = entry.line.includes(MARKER) ? entry.line.slice(0, entry.line.indexOf(MARKER)).trimEnd() : "";
-  if (body && countOccurrences(original, body) !== 1) return -1;
-  const start = original.indexOf(entry.line);
-  if (start < 0 || (start > 0 && original[start - 1] !== "\n")) return -1;
-  return isInsideFencedCodeBlock(original, start) ? -1 : start;
+  if (!entry.line || typeof entry.at !== "number" || entry.at < 0 || typeof entry.beforeDigest !== "string") return -1;
+  const prefixEnd = entry.separatorAt ?? entry.at;
+  if (prefixEnd < 0 || prefixEnd > entry.at || original.length < entry.at + entry.line.length) return -1;
+  if (original.slice(entry.at, entry.at + entry.line.length) !== entry.line) return -1;
+  if (entry.separatorAt !== undefined && !/^\r?\n$/.test(original.slice(entry.separatorAt, entry.at))) return -1;
+  if (digest(Buffer.from(original.slice(0, prefixEnd), "latin1")) !== entry.beforeDigest) return -1;
+  return entry.at;
 }
 
 function prepareSkillPlan(agent?: string) {
@@ -417,11 +380,13 @@ export function saveSkill(agent?: string, expect?: string) {
       const eol = original.includes("\r\n") ? "\r\n" : "\n";
       const line = Buffer.from(LINE + eol, "utf8").toString("latin1");
       const separatorAt = original && !original.endsWith("\n") ? original.length : undefined;
+      const at = separatorAt === undefined ? original.length : separatorAt + eol.length;
+      const beforeDigest = digest(before ?? Buffer.alloc(0));
       const next = original + (separatorAt === undefined ? "" : eol) + line;
       changes.mkdir(dirname(path), true);
       changes.write(path, Buffer.from(next, "latin1"), before);
       receipt.instructions = receipt.instructions.filter(existing => existing.path !== path);
-      receipt.instructions.push({ path, line, created: before === undefined, separatorAt });
+      receipt.instructions.push({ path, line, created: before === undefined, separatorAt, at, beforeDigest });
     }
     if (plan.clearsDecline && decision !== undefined) changes.unlink(decline, decision);
     if (saved.length || additions.size) {
