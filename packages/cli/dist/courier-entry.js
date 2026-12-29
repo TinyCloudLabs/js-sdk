@@ -10345,7 +10345,7 @@ function checkApprovalResultBinding(opened, expected) {
   if (Date.parse(delegationExpiresAt) <= (expected.now ?? Date.now()) && !(expected.allowExpiredRenewal && renewal)) throw invalidResult("The approved delegation has already expired.");
   return { ownerDid, delegationExpiresAt, delegation, ...expected.request.renewal ? { renewalChoice: opened.renewalChoice, ...renewal ? { renewal } : {} } : {} };
 }
-var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, spaceHostPayload, spaceHostContext, approvalContext, requestSchema, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep;
+var SHA256_CODE, ENVELOPE_AAD_LABEL, SEALED_BLOB_VERSION, AAD, KEY_LENGTH, NONCE_LENGTH, TAG_LENGTH, HEADER_LENGTH, LINK_TYPES, MAX_LINK_BODY_BYTES, MAX_LINK_REQUEST_BYTES, LINK_TYPE_SPECS, LINK_HEADER_DOMAIN, LINK_WINDOW_SECONDS, LINK_MIN_LIFE_SECONDS, LINK_MIN_BODY_BYTES, LINK_MAX_RECORD_HEADER_BYTES, DEFAULT_LINKS_API_ORIGIN, FULL_LINK_PATH, LINK_ID_PATTERN, LinkError, ED25519_MULTICODEC_PREFIX, PUBLIC_KEY_LENGTH, ExtendedPoint, GROUP_ORDER, FIELD_PRIME, DID_KEY_PATTERN, SERVICE_ISSUER_PATTERN, AUDIENCE_PATTERN, TIMESTAMP_PATTERN, NONCE_PATTERN, CID_PATTERN, HEADER_KEYS, ed25519DidKey, linkTypeSchema, linkHeaderV1Schema, linkSignatureV1Schema, linkDeleteRequestV1Schema, LINK_FRAGMENT_VERSION, SHORT_PATH, SHORT_FRAGMENT, FULL_FRAGMENT, REMOVED_FRAGMENT, MAX_FULL_RECORD_JSON_BYTES, jsonObject, MAX_APPROVAL_LEASE_SECONDS, positiveSeconds, timestamp, did, approvalRenewalRequestSchema, approvalRenewalSchema, bytes32, ed25519Jwk, p256Jwk, origin, permission, isoUtc, invitationContext, registryPublishNode, registryPublishSpaceNode, registryPublishSpace, registryPublishPayload, registryPublishContext, spaceHostPayload, spaceHostContext, approvalContext, approvalIntent, clientIdSchema, requestSchema, DEFAULT_TIMEOUT_MS, MAX_JSON_RESPONSE_BYTES, AUDIENCE_ORIGIN, createdSchema, errorBodySchema, APPROVAL_RESULT_CLIENT_ID, APPROVAL_POLL_INTERVAL_MS, REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS, RESULT_REF_PATTERN, RELAY_INFO, ApprovalClientError, defaultSleep;
 var init_links = __esm({
   "../share-envelope/dist/links.js"() {
     "use strict";
@@ -10568,6 +10568,8 @@ var init_links = __esm({
       payload: spaceHostPayload
     }).strict();
     approvalContext = external_exports.discriminatedUnion("kind", [invitationContext, registryPublishContext, spaceHostContext]);
+    approvalIntent = external_exports.object({ kind: external_exports.literal("public-links"), version: external_exports.literal(1) }).strict();
+    clientIdSchema = external_exports.string().min(1).max(512).regex(/^[\w.~:/?=&-]+$/);
     requestSchema = external_exports.object({
       issuer: external_exports.string(),
       requestVersion: external_exports.literal(1),
@@ -10592,8 +10594,11 @@ var init_links = __esm({
        * How the requester collects the answer. Absent: it polls with the request id. `"code"`: it has no live wait, so the
        * approver's page shows a short approval code that the requester's user pastes back to collect the same answer.
        */
-      resultDelivery: external_exports.literal("code").optional()
-    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0).refine((request) => request.context?.kind !== "space-host" || request.context.payload.nodeOrigin === request.nodeOrigin && request.requesterDid === void 0 && request.reason === void 0 && request.suggestedLifetimeSeconds === void 0).refine((request) => request.resultDelivery === void 0 || request.context === void 0);
+      resultDelivery: external_exports.literal("code").optional(),
+      intent: approvalIntent.optional(),
+      /** The OAuth client ID of the app the requester asks for, from its verified access token. It names the app; it proves nothing. */
+      clientId: clientIdSchema.optional()
+    }).strict().refine((request) => request.suggestedLifetimeSeconds === void 0 || request.suggestedLifetimeSeconds <= request.grantLifetimeSeconds).refine((request) => request.context === void 0 ? request.permissions.length > 0 : request.permissions.length === 0).refine((request) => request.context?.kind !== "space-host" || request.context.payload.nodeOrigin === request.nodeOrigin && request.requesterDid === void 0 && request.reason === void 0 && request.suggestedLifetimeSeconds === void 0).refine((request) => request.resultDelivery === void 0 || request.context === void 0).refine((request) => request.clientId === void 0 || request.requesterDid !== void 0).refine((request) => request.intent === void 0 || request.requesterDid !== void 0 && request.context === void 0 && request.renewal === void 0 && request.purpose !== "standing");
     DEFAULT_TIMEOUT_MS = 1e4;
     MAX_JSON_RESPONSE_BYTES = 4096;
     AUDIENCE_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -23402,7 +23407,7 @@ The system clock may be wrong. Nothing was installed and the saved approval is k
   await acknowledge(pending, key);
   return "done";
 }
-function approvalIntent(profile, key, renew) {
+function approvalIntent2(profile, key, renew) {
   const want = wanted(profile, key, void 0, void 0, renew);
   return canonicalJson({ ...requestSpec(profile, want), lifetime: want.lifetime, ...want.lease === null ? {} : { lease: want.lease }, apiOrigin: want.apiOrigin, linkApiOrigin: want.linkApiOrigin, openkeyOrigin: want.openkeyOrigin });
 }
@@ -23482,11 +23487,11 @@ async function preflightOwner(options = {}) {
     return ask ?? { state: "live" };
     function askAhead() {
       const key = loadKey();
-      const intentHash = requestHash(approvalIntent(profile, key, renew));
+      const intentHash = requestHash(approvalIntent2(profile, key, renew));
       let reask = false;
       if (same3 && old) {
         if (old.intentHash !== intentHash) {
-          if (old.intentHash !== requestHash(approvalIntent(profile, key, "off")))
+          if (old.intentHash !== requestHash(approvalIntent2(profile, key, "off")))
             return { state: "approval-unavailable" };
           reask = true;
         } else {

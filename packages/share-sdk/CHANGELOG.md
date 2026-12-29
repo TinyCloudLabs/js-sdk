@@ -1,5 +1,12 @@
 # @tinycloud/share-sdk
 
+## 1.9.3
+
+### Patch Changes
+
+- Updated dependencies [1871f48]
+  - @tinycloud/share-envelope@1.9.0
+
 ## 1.9.2
 
 ### Patch Changes
