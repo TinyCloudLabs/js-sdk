@@ -295,6 +295,18 @@ export function verifyComputeExecutionReceipt(
     throw new ComputeError("RECEIPT_INVALID", "compute receipt outputDigestHex mismatch");
   }
 
+  checkReceiptSignature(receipt, expected.nodeDid, parsedNodeKey.publicKey);
+  return receipt as unknown as ComputeExecutionReceipt;
+}
+
+/** Internal signature primitive; does not validate any function's receipt fields or answer. */
+export function verifyNodeReceiptSignature(receipt: Record<string, unknown>, nodeDid: string): void {
+  const key = parseSigningDidKey(nodeDid);
+  if (!key || receipt.nodeDid !== nodeDid) throw new ComputeError("RECEIPT_INVALID", "invalid receipt node");
+  checkReceiptSignature(receipt, nodeDid, key.publicKey);
+}
+
+function checkReceiptSignature(receipt: Record<string, unknown>, nodeDid: string, publicKey: Uint8Array): void {
   const signature = receipt.signature;
   if (!isPlainObject(signature)) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt missing signature object");
@@ -302,7 +314,7 @@ export function verifyComputeExecutionReceipt(
   if (signature.suite !== "Ed25519") {
     throw new ComputeError("RECEIPT_INVALID", "unexpected compute receipt signature suite");
   }
-  if (signature.signerDid !== expected.nodeDid) {
+  if (signature.signerDid !== nodeDid) {
     throw new ComputeError("RECEIPT_INVALID", "compute receipt signerDid mismatch");
   }
   if (typeof signature.value !== "string") {
@@ -324,10 +336,9 @@ export function verifyComputeExecutionReceipt(
   }
   const canonicalUnsigned = strictCanonicalizeReceipt(unsigned);
   const digest = sha256(utf8Encode(`${COMPUTE_RECEIPT_DOMAIN}${canonicalUnsigned}`));
-  if (!verifyStrictEd25519(sigBytes, digest, parsedNodeKey.publicKey)) {
+  if (!verifyStrictEd25519(sigBytes, digest, publicKey)) {
     throw new ComputeError("RECEIPT_INVALID", "compute execution receipt signature is invalid");
   }
-  return receipt as unknown as ComputeExecutionReceipt;
 }
 
 export interface VerifySignedComputeReceiptExpectations {
