@@ -3,6 +3,6 @@
 "@tinycloud/sdk-services": patch
 ---
 
-Use `emailDomainRequest` and `askEmailDomain` from sdk-core to ask about the domain of the owner's chosen credential. A match needs the signed node receipt and the issuer and holder proof for the exact call and site. A nonmatch returns only `{ answer: "no" }`; an unavailable credential or unverified reply throws. Matches remain unavailable until the authorized dated issuer entry is published.
+Use `emailDomainRequest` and `askEmailDomain` from `@tinycloud/sdk-core` to request and run email-domain checks against one owner-chosen credential. A `{ answer: "yes", proof }` match requires both the signed node receipt and the issuer and holder proof for the exact call and site. A nonmatch returns `{ answer: "no" }` for that chosen credential only; an unavailable credential, failed check, or unverified reply throws instead of returning no. This version ships without a trusted production issuer entry, so production matches require a later `@tinycloud/sdk-core` release carrying the authorized published issuer.
 
 Details: TC-4907
