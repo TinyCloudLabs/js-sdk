@@ -435,6 +435,15 @@
       "activation.mjs": -2,
       "activation.cjs": -3,
       "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
+    },
+    {
+      "pr": "#1460",
+      "ticket": "TC-4708",
+      "replica.mjs": 0,
+      "replica.cjs": 0,
+      "activation.mjs": 0,
+      "activation.cjs": 0,
+      "note": "Optional first-import and IDB activation gzip deltas against this PR's merge base"
     }
   ],
   "tc2931": {
