@@ -46,6 +46,7 @@ const requested = [{ service: "tinycloud.kv", space: "applications", path: "", a
 const requestId = "abcdefghijklmnopqrstuvwxyz";
 const resultRef = "synthetic-result-reference-123456";
 let acknowledgements = new Map<string, string>();
+let onAck: (() => Promise<void>) | undefined;
 let dropAck = false;
 let savedBeforeAck = false;
 let terminalAckCode: string | undefined;
@@ -82,6 +83,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     terminalAck = body;
     return Response.json({ code: terminalAckCode }, { status: terminalAckCode === "not_found" ? 404 : 410 });
   }
+  await onAck?.();
   const prior = acknowledgements.get(resultRef);
   if (prior && prior !== body.ackId) return new Response(null, { status: 409 });
   acknowledgements.set(resultRef, body.ackId);
@@ -160,6 +162,24 @@ afterEach(async () => {
 afterAll(async () => {
   server.stop(true);
   await rm(home, { recursive: true, force: true });
+});
+
+test("two recoveries share one in-flight ACK without holding the profile lock", async () => {
+  const delegation = await signedDelegation();
+  await stage(delegation);
+  const snapshot = await readProfileSnapshot("approval");
+  const verified = verifyScopedLogin(delegation, key, did, requested, { expectedOwner: ownerDid, exactApproval: true });
+  await commitLogin("approval", snapshot, { key, session: verified.session, profile: { ...snapshot.profile!, spaceId }, durable: true });
+  let calls = 0;
+  onAck = async () => {
+    calls++;
+    await ProfileManager.withLock("approval", async () => {}, { timeoutMs: 500 });
+    await Bun.sleep(100);
+  };
+  try { await Promise.all([completeApprovalResult("approval"), completeApprovalResult("approval")]); }
+  finally { onAck = undefined; }
+  expect(calls).toBe(1);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
 });
 
 test("a fetched approval is not acknowledged before durable login persistence", async () => {

@@ -1221,6 +1221,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                   ctx.host,
                   node,
                   [staged],
+                  expectedKeyDid,
                   options.manifest ? "manifest" : "cli",
                 );
                 committedInCoordination = true;
@@ -1351,7 +1352,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           }
           if (!node) node = await ensureAuthenticated(ctx);
           if (uncommittedGrants.length > 0) {
-            await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, uncommittedGrants, options.manifest ? "manifest" : "cli");
+            await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, uncommittedGrants, expectedKeyDid, options.manifest ? "manifest" : "cli");
           }
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
@@ -2210,6 +2211,7 @@ async function activateAndStoreOpenKeyGrants(
   host: string,
   node: TinyCloudNode,
   grants: StagedOpenKeyGrant[],
+  expectedKeyDid: string,
   source: "cli" | "manifest",
 ): Promise<void> {
   if (grants.length === 0) return;
@@ -2240,10 +2242,10 @@ async function activateAndStoreOpenKeyGrants(
       if (!(typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ENOENT")) throw error;
     }
     const storedKey = await ProfileManager.getKey(profileName);
-    if (!storedKey) {
+    if (!storedKey || keyToDID(storedKey) !== expectedKeyDid) {
       throw new CLIError(
         "AUTH_REQUIRED",
-        `Profile "${profileName}" lost its signing key while the grant was in flight; nothing was saved.`,
+        `Profile "${profileName}" ${storedKey ? "changed" : "lost"} its signing key while the grant was in flight; nothing was saved.`,
         ExitCode.AUTH_REQUIRED,
       );
     }
@@ -2449,7 +2451,7 @@ export async function ensureDelegationAuthority(params: {
       });
       grants.push({ delegation, effective: permissionsFromDelegation(delegation) });
     }
-    await activateAndStoreOpenKeyGrants(params.ctx.profile, params.ctx.host, params.node, grants, "cli");
+    await activateAndStoreOpenKeyGrants(params.ctx.profile, params.ctx.host, params.node, grants, keyToDID(key), "cli");
     for (const [index, data] of readiness.entries()) {
       await ensureSpaceSetup(params.ctx, data, grants[index]!.effective, params.spaceSetupTimeoutMs?.(), async () => ({ node: params.node }));
     }

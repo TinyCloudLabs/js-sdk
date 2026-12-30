@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readFile, rm, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { profilePath } from "@tinycloud/operations/state";
@@ -234,6 +234,8 @@ export async function withApprovalMatchLock<T>(
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;
     readonly assertLive?: () => Promise<void>;
+    /** Direct flows also ACK results without creating the pending coordination directory. */
+    readonly ack?: boolean;
   },
 ): Promise<T> {
   const now = options?.now ?? Date.now;
@@ -241,8 +243,8 @@ export async function withApprovalMatchLock<T>(
   const assertLive = options?.assertLive;
   await assertLive?.();
   const profileDir = await ProfileManager.ensureProfileDir(profile);
-  const coordDir = join(profileDir, APPROVAL_COORD_DIR);
-  const lockPath = join(coordDir, `${matchHash.slice(0, 32)}.lock`);
+  const coordDir = options?.ack ? profileDir : join(profileDir, APPROVAL_COORD_DIR);
+  const lockPath = join(coordDir, `${options?.ack ? ".approval-ack-" : ""}${matchHash.slice(0, 32)}.lock`);
   const token = randomUUID();
   const origin = readLinuxProcessOrigin();
   const ownerPayload = JSON.stringify({
@@ -260,11 +262,19 @@ export async function withApprovalMatchLock<T>(
 
   activeCoordTokens.add(token);
   try {
-    for (;;) {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0 && options?.deadlineMs !== undefined && now() >= options.deadlineMs) {
+        throw new CoordLockTimeoutError(profile);
+      }
       await assertLive?.();
       try {
-        await mkdir(coordDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-        await chmod(coordDir, PRIVATE_DIR_MODE).catch(() => undefined);
+        if (!options?.ack) {
+          try { await mkdir(coordDir, { mode: PRIVATE_DIR_MODE }); }
+          catch (error) { if (!isErrno(error, "EEXIST")) throw error; }
+          const directory = await lstat(coordDir);
+          if (!directory.isDirectory()) throw new Error(`${APPROVAL_COORD_DIR} must be a real directory.`);
+          if ((directory.mode & 0o7777) !== PRIVATE_DIR_MODE) await chmod(coordDir, PRIVATE_DIR_MODE);
+        }
         await writeFile(tmpPath, ownerPayload, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
         try {
           await link(tmpPath, lockPath);
@@ -305,6 +315,8 @@ export async function withApprovalMatchLock<T>(
       if (inspect === "gone") continue;
 
       if (inspect !== null && await isLockOwnerDead(lockPath, inspect.owner, inspect.mtimeMs, Date.now())) {
+        const remaining = options?.deadlineMs === undefined ? RECLAIM_LOCK_TIMEOUT_MS : options.deadlineMs - now();
+        if (remaining <= 0) throw new CoordLockTimeoutError(profile);
         // Serialize rare dead-owner unlinks briefly under ProfileManager.withLock so two reclaimers never unlink a live replacement.
         await ProfileManager.withLock(profile, async () => {
           try {
@@ -314,12 +326,17 @@ export async function withApprovalMatchLock<T>(
               ? currentOwner?.token === inspect.owner.token
               : currentOwner === null && stats.mtimeMs === inspect.mtimeMs;
             if (sameDead) {
-              await unlink(lockPath).catch(() => undefined);
+              await unlink(lockPath);
             }
           } catch (error) {
             if (!isErrno(error, "ENOENT")) throw error;
           }
-        }, { timeoutMs: RECLAIM_LOCK_TIMEOUT_MS }).catch(() => undefined);
+        }, { timeoutMs: Math.min(RECLAIM_LOCK_TIMEOUT_MS, remaining) }).catch((error) => {
+          if (options?.deadlineMs !== undefined && isErrno(error, "PROFILE_LOCK_TIMEOUT") && now() >= options.deadlineMs) {
+            throw new CoordLockTimeoutError(profile);
+          }
+          throw error;
+        });
         continue;
       }
 
@@ -341,7 +358,6 @@ export async function withApprovalMatchLock<T>(
     return await action();
   } finally {
     if (heartbeat !== undefined) clearInterval(heartbeat);
-    activeCoordTokens.delete(token);
     if (acquired) {
       try {
         const stats = await lstat(lockPath, { bigint: true });
@@ -356,15 +372,16 @@ export async function withApprovalMatchLock<T>(
         // Already removed (e.g. by logout cleanup).
       }
     }
-    // If logout raced with mkdir(coordDir) on a signed-in flow, ensure no empty .approval-coord directory survives.
-    if (assertLive) {
+    activeCoordTokens.delete(token);
+    if (assertLive && !options?.ack) {
       let stillLive = true;
       try { await assertLive(); } catch { stillLive = false; }
       if (!stillLive) {
-        const currentProfile = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
-        if (currentProfile?.authSignedOut === true) {
-          await rm(coordDir, { recursive: true, force: true }).catch(() => undefined);
-        }
+        await ProfileManager.withLock(profile, async () => {
+          const current = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json"));
+          // Only an empty directory left by our attempt is safe to remove.
+          if (current?.authSignedOut === true) await rmdir(coordDir);
+        }, { requireProfile: true }).catch(() => undefined);
       }
     }
   }

@@ -1220,14 +1220,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     commandIntent: options.commandIntent,
   });
 
-  // Logout & key-identity fence: capture whether this profile began signed in and which key it held.
-  const initialProfile = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
-  const enforceSignedIn = initialProfile !== null && initialProfile.authSignedOut !== true;
-  const initialStoredKey = enforceSignedIn
-    ? await ProfileManager.getKey(profile).catch(() => null) as { x?: unknown } | null
-    : null;
-  const expectedStoredKeyX = typeof initialStoredKey?.x === "string" ? initialStoredKey.x : undefined;
-
+  // options.jwk is the key captured by runAuthRequest, before logout or rotation could intervene.
   const assertApprovalProfileLive = async (): Promise<void> => {
     try {
       await lstat(join(profilePath(profile), REPLICA_LOGOUT_PENDING_FILE));
@@ -1241,7 +1234,6 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
         throw error;
       }
     }
-    if (!enforceSignedIn) return;
     const current = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
     if (!current || current.authSignedOut === true) {
       throw new CLIError(
@@ -1250,15 +1242,14 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
         ExitCode.AUTH_REQUIRED,
       );
     }
-    if (expectedStoredKeyX !== undefined) {
-      const currentKey = await ProfileManager.getKey(profile).catch(() => null) as { x?: unknown } | null;
-      if (!currentKey || currentKey.x !== expectedStoredKeyX) {
-        throw new CLIError(
-          "AUTH_REQUIRED",
-          `Profile "${profile}" changed its signing key or signed out while the approval request was in progress. Nothing was saved.`,
-          ExitCode.AUTH_REQUIRED,
-        );
-      }
+    const currentKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
+    if (!currentKey || currentKey.x !== targetPublicJwk.x || currentKey.crv !== targetPublicJwk.crv ||
+      currentKey.kty !== targetPublicJwk.kty) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `Profile "${profile}" changed its signing key or signed out while the approval request was in progress. Nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
     }
   };
 
@@ -1328,10 +1319,8 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin, now,
       ...(options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}) });
     await assertApprovalProfileLive();
-    const profileKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
     const fresh: PendingApproval = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
       requestExpiresAt: created.expiresAt, record: created.record, apiOrigin, linkApiOrigin, openkeyOrigin,
-      ...(profileKey && signerFromJwk(profileKey).did === signer.did ? {} : { signingKey }),
       relayPrivateKey: relay.getPrivateKey().toString("base64url"), expectedOwner: options.expectedOwner, ackId: randomUUID(),
       ...(options.commandIntent === undefined ? {} : { commandIntent: options.commandIntent }),
       ...(codeHandoff ? { codeClaim: randomBytes(32).toString("base64url") } : {}) };
@@ -1849,6 +1838,12 @@ export async function completeApprovalResult(profile: string, delegation?: objec
   for (const entry of entries) {
     if (!acquired && entry.commandIntent !== undefined) continue;
     if (!entry.resultRef || !entry.resultEnvelope) continue;
+    // Collection can already hold the match lock. Recovery and collection share a distinct result lock.
+    const resultHash = createHash("sha256").update(entry.requestId).digest("hex");
+    await withApprovalMatchLock(profile, resultHash, () => acknowledge(entry), { ack: true });
+  }
+
+  async function acknowledge(entry: PendingApproval): Promise<void> {
     let saved = false;
     let expired = false;
     let alreadyDone = false;
@@ -1912,12 +1907,12 @@ export async function completeApprovalResult(profile: string, delegation?: objec
         await updatePending(profile, (items) => items.map((item) => item.requestId === entry.requestId ? entry : item));
       }
     }, { requireProfile: true, timeoutMs: PENDING_LOCK_TIMEOUT_MS });
-    if (expired || alreadyDone) continue;
+    if (expired || alreadyDone) return;
     if (!saved || !ackKey) {
       if (acquired) throw invalid("Approval has not been durably saved; no ACK was sent.");
-      continue;
+      return;
     }
-    if (entry.acknowledged) continue;
+    if (entry.acknowledged) return;
     let response: Response;
     try { response = await post(entry, "ack", ackKey, approvalRequestTimeoutMs(approvalWaits.get(entry), true)); }
     catch { throw new CLIError("APPROVAL_ACK_PENDING", "Approval is saved; ACK outcome is unknown. Retry this command to acknowledge the same result.", ExitCode.PENDING); }

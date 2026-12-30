@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
-import { chmodSync, mkdtempSync } from "node:fs";
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmodSync, existsSync, mkdtempSync } from "node:fs";
+import { mkdir, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createCipheriv, createECDH, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { join } from "node:path";
 import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
@@ -38,6 +38,7 @@ const {
 const { startAuthFlow } = await import("./browser-auth.js");
 const {
   APPROVAL_COORD_DIR,
+  CoordLockTimeoutError,
   APPROVAL_RETIRED_FILE,
   approvalMatchHash,
   MAX_RETIREMENT_ENTRIES,
@@ -297,6 +298,85 @@ afterAll(async () => {
 });
 
 describe("TC-4910 approval coordination", () => {
+  test.each(["symlink", "file"])("rejects a %s in place of the coordination directory", async (kind) => {
+    const target = join(home, "target");
+    await mkdir(target, { recursive: true });
+    chmodSync(target, 0o755);
+    if (kind === "symlink") await symlink(target, coordDir());
+    else await writeFile(coordDir(), "");
+    await expect(acquireApprovalRequest(did, baseOptions())).rejects.toThrow("must be a real directory");
+    expect(linkPosts).toBe(0);
+    expect(await readdir(target)).toEqual([]);
+    expect((await stat(target)).mode & 0o777).toBe(0o755);
+  });
+
+  test("repairs an existing coordination directory before using it", async () => {
+    await mkdir(coordDir());
+    chmodSync(coordDir(), 0o755);
+    await withApprovalMatchLock(PROFILE, "a".repeat(64), async () => {
+      expect((await stat(coordDir())).mode & 0o777).toBe(0o700);
+    });
+  });
+
+  test("a replacement key cannot become the baseline for a captured request", async () => {
+    const options = baseOptions();
+    await ProfileManager.setKey(PROFILE, JSON.parse(wasm.createSessionManager().jwk("default")!));
+    await expect(acquireApprovalRequest(did, options)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(linkPosts).toBe(0);
+    expect(await readJson(pendingPath())).toBeNull();
+  });
+
+  test("release unlinks the lock before a local contender can see an inactive token", async () => {
+    const tokens = (globalThis as unknown as Record<symbol, Set<string>>)[Symbol.for("tinycloud.cli.approvalCoordTokens.v1")]!;
+    const remove = tokens.delete.bind(tokens);
+    const path = join(coordDir(), `${"a".repeat(32)}.lock`);
+    let existedAtDeletion: boolean | undefined;
+    const deletion = spyOn(tokens, "delete").mockImplementation((token) => {
+      existedAtDeletion = existsSync(path);
+      return remove(token);
+    });
+    try { await withApprovalMatchLock(PROFILE, "a".repeat(64), async () => { expect(existsSync(path)).toBe(true); }); }
+    finally { deletion.mockRestore(); }
+    expect(existedAtDeletion).toBe(false);
+  });
+
+  test("dead-owner recovery bounds profile lock contention by the caller deadline", async () => {
+    await mkdir(coordDir());
+    await writeFile(join(coordDir(), `${"c".repeat(32)}.lock`), JSON.stringify({
+      pid: 999_999_999, instanceId: "dead", token: "dead", createdAtMs: Date.now(),
+    }));
+    let clock = 0;
+    const lock = spyOn(ProfileManager, "withLock").mockImplementation(async () => {
+      clock = 50;
+      throw Object.assign(new Error("busy"), { code: "PROFILE_LOCK_TIMEOUT" });
+    });
+    try {
+      await expect(withApprovalMatchLock(PROFILE, "c".repeat(64), async () => {}, {
+        deadlineMs: 50, now: () => clock,
+      })).rejects.toBeInstanceOf(CoordLockTimeoutError);
+      expect(lock).toHaveBeenCalledTimes(1);
+      expect(lock.mock.calls[0]![2]?.timeoutMs).toBe(50);
+    } finally { lock.mockRestore(); }
+  });
+
+  test("stale signed-out cleanup preserves a new sign-in's coordination entries", async () => {
+    const profile = await ProfileManager.getProfile(PROFILE);
+    const other = join(coordDir(), "new.lock");
+    let stale = false;
+    await withApprovalMatchLock(PROFILE, "d".repeat(64), async () => {
+      await clearProfileCredentials(PROFILE);
+      stale = true;
+    }, { assertLive: async () => {
+      if (!stale) return;
+      // Another invocation has started populating the directory during the transition.
+      await mkdir(coordDir());
+      await writeFile(other, "new owner");
+      throw new Error("signed out");
+    } });
+    await ProfileManager.setProfile(PROFILE, profile);
+    expect(await Bun.file(other).text()).toBe("new owner");
+  });
+
   test("1. N=10 concurrent identical starts coalesce to 1 POST /v1/links with 0 profile lock timeouts and do not block ProfileManager.withLock", async () => {
     let releaseLinkPost!: () => void;
     const linkStarted = new Promise<void>((resolve) => {
