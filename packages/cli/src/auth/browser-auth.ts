@@ -44,9 +44,17 @@ export interface AuthFlowOptions {
   /** Local command identity only; never sent in the signed request or delegation. */
   commandIntent?: string;
   /** `ownerNotice`: for a link that names its owner and no deadline, which account approves it and how to use another; print it with the link. */
-  onApprovalRequest?: (request: { approvalUrl: string; requestId: string; expiresAt: string; ownerNotice?: string }) => void;
+  onApprovalRequest?: (request: { approvalUrl: string; requestId: string; expiresAt: string; ownerNotice?: string }) => void | Promise<void>;
   /** Optional preflight for a new request only. Never needed to collect an existing approval. */
   beforeNewApprovalRequest?: () => Promise<void>;
+  /** Opt in to per-match pending-approval coordination (used only by `secrets request --with-access`). */
+  coordinatePending?: boolean;
+  /** Command entry timestamp captured before profile I/O so overlaps and serial retries are distinguished. */
+  startedAtMs?: number;
+  /** Re-check under fresh profile state whether another concurrent caller already satisfied this request. */
+  alreadySatisfied?: () => Promise<boolean>;
+  /** Commit and acknowledge a collected approval inside per-match coordination so concurrent collectors do 1 fetch / 1 ACK. */
+  onApprovalCollected?: (delegation: DelegationData) => Promise<void>;
   /**
    * Bound the wait for the owner's approval (`--timeout`). A new request then ends the call at once with
    * APPROVAL_PENDING (exit 8), a resumed one waits until the deadline; an approval that has arrived is always collected.

@@ -15,7 +15,15 @@ const originalHome = process.env.TC_HOME;
 const home = await mkdtemp(join(tmpdir(), "tc-request-timeout-"));
 process.env.TC_HOME = home;
 const recordedErrors: unknown[] = [];
-interface SeenFlow { permissions?: PermissionEntry[]; approvalWait?: { deadlineMs: number; step: number; of: number }; paste?: boolean }
+interface SeenFlow {
+  permissions?: PermissionEntry[];
+  approvalWait?: { deadlineMs: number; step: number; of: number };
+  paste?: boolean;
+  coordinatePending?: boolean;
+  startedAtMs?: number;
+  alreadySatisfied?: () => Promise<boolean>;
+  onApprovalCollected?: (delegation: unknown) => Promise<void>;
+}
 const flows: SeenFlow[] = [];
 let acquire: (did: string, options: SeenFlow) => Promise<unknown>;
 const activated: unknown[] = [];
@@ -41,6 +49,7 @@ mock.module("../output/errors.js", () => ({
   cliErrorFromService: (error: { code: string; message: string; meta?: Record<string, unknown> }) =>
     Object.assign(new Error(error.message), { code: error.code, exitCode: 1, metadata: error.meta }),
   handleError: (error: unknown) => { recordedErrors.push(error); },
+  approvalPendingOf: () => undefined,
   wrapError: (error: unknown) => error,
   setActiveProfileName: () => {},
 }));
@@ -56,7 +65,11 @@ mock.module("../output/formatter.js", () => ({
 }));
 
 const { ProfileManager } = await import("../config/profiles.js");
-const { registerAuthCommand } = await import("./auth.js");
+const { registerAuthCommand, runAuthRequest } = await import("./auth.js");
+const { acquireApprovalRequest } = await import("../auth/approval-request.js");
+const { clearProfileCredentials } = await import("../lib/logout-pending.js");
+const { readGrantHistory, loadAdditionalDelegations } = await import("../lib/permissions.js");
+const { profilePath } = await import("@tinycloud/operations/state");
 const { approvalPendingError } = await import("../auth/approval-wait.js");
 const wasm = new NodeWasmBindings();
 const signer = new PrivateKeySigner("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f4d9c5c1b5605dce6f");
@@ -113,6 +126,39 @@ const KEY = "tinycloud.kv:secrets:vault/KEY:get";
 const OTHER = "tinycloud.kv:applications:notes/:get";
 
 describe("auth request --grant --timeout", () => {
+  test("logout after runAuthRequest captures the key prevents coordinated creation and pending storage", async () => {
+    let creates = 0;
+    acquire = async (target, options) => {
+      expect(options.coordinatePending).toBe(true);
+      expect((options as { jwk: { x: string } }).jwk.x).toBe(jwk.x);
+      await clearProfileCredentials(profileName);
+      return acquireApprovalRequest(target, options as Parameters<typeof acquireApprovalRequest>[1]);
+    };
+    await runAuthRequest({ grant: true, popup: false }, new Command(), {
+      context: { profile: profileName, host, verbose: false, noCache: false, quiet: true, replication: false, replicationDebug: false },
+      owner: ownerDid, open: false, coordinatePending: true,
+      requested: [{ service: "tinycloud.kv", space: spaceId, path: "vault/KEY", actions: ["tinycloud.kv/get"] }],
+      beforeCreate: async () => { creates++; throw new Error("unexpected link creation"); },
+      presentUrl: (url) => url, saveOnly: async () => {}, reportAccess: async () => {},
+    });
+    expect(recordedErrors).toMatchObject([{ code: "AUTH_REQUIRED", exitCode: 3 }]);
+    expect(creates).toBe(0);
+    expect(await ProfileManager.getKey(profileName)).toBeNull();
+    expect(await Bun.file(join(profilePath(profileName), "approval-pending.json")).exists()).toBe(false);
+  });
+
+  test("key rotation immediately before grant persistence leaves no history or delegation", async () => {
+    acquire = async (_did, options) => openKey.delegate(did, options as never);
+    const activate = node.useRuntimeDelegation;
+    const replacement = JSON.parse(wasm.createSessionManager().jwk("default")!);
+    node.useRuntimeDelegation = async () => { await ProfileManager.setKey(profileName, replacement); };
+    try { await request("--cap", KEY, "--grant", "--no-popup"); }
+    finally { node.useRuntimeDelegation = activate; }
+    expect(recordedErrors).toMatchObject([{ code: "AUTH_REQUIRED", exitCode: 3 }]);
+    expect(await readGrantHistory(profileName)).toEqual([]);
+    expect(await loadAdditionalDelegations(profileName)).toEqual([]);
+  });
+
   test.each([
     ["without --grant (nothing is approved)", [] as string[], ["--emit"]],
     ["with --paste (a pasted code is not a saved request)", ["--grant", "--paste"], []],
@@ -140,6 +186,10 @@ describe("auth request --grant --timeout", () => {
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
     expect(flows).toHaveLength(1);
     expect(flows[0]!.approvalWait).toMatchObject({ step: 1, of: 1 });
+    expect(flows[0]!.coordinatePending).toBeUndefined();
+    expect(flows[0]!.startedAtMs).toBeUndefined();
+    expect(flows[0]!.alreadySatisfied).toBeUndefined();
+    expect(flows[0]!.onApprovalCollected).toBeUndefined();
     expect(flows[0]!.approvalWait!.deadlineMs).toBeGreaterThanOrEqual(before + 59_000);
     expect(flows[0]!.approvalWait!.deadlineMs).toBeLessThanOrEqual(Date.now() + 60_000);
     expect(activated).toEqual([]);

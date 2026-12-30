@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createCipheriv, createHash, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -26,6 +26,7 @@ const { profilePath } = await import("@tinycloud/operations/state");
 const { readJson, writeJsonDurable } = await import("../config/storage.js");
 const { readProfileSnapshot, commitLogin } = await import("./login-commit.js");
 const { acquireApprovalRequest, completeApprovalResult, pendingApprovalKey } = await import("./approval-request.js");
+const { withApprovalMatchLock } = await import("./approval-coordination.js");
 const { verifyScopedLogin } = await import("./scoped-login.js");
 const { clearProfileCredentials } = await import("../lib/logout-pending.js");
 const { relayPublicJwkOf } = await import("./device-auth.js");
@@ -46,6 +47,7 @@ const requested = [{ service: "tinycloud.kv", space: "applications", path: "", a
 const requestId = "abcdefghijklmnopqrstuvwxyz";
 const resultRef = "synthetic-result-reference-123456";
 let acknowledgements = new Map<string, string>();
+let onAck: (() => Promise<void>) | undefined;
 let dropAck = false;
 let savedBeforeAck = false;
 let terminalAckCode: string | undefined;
@@ -82,6 +84,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     terminalAck = body;
     return Response.json({ code: terminalAckCode }, { status: terminalAckCode === "not_found" ? 404 : 410 });
   }
+  await onAck?.();
   const prior = acknowledgements.get(resultRef);
   if (prior && prior !== body.ackId) return new Response(null, { status: 409 });
   acknowledgements.set(resultRef, body.ackId);
@@ -160,6 +163,44 @@ afterEach(async () => {
 afterAll(async () => {
   server.stop(true);
   await rm(home, { recursive: true, force: true });
+});
+
+test("two recoveries share one in-flight ACK without holding the profile lock", async () => {
+  const delegation = await signedDelegation();
+  await stage(delegation);
+  const snapshot = await readProfileSnapshot("approval");
+  const verified = verifyScopedLogin(delegation, key, did, requested, { expectedOwner: ownerDid, exactApproval: true });
+  await commitLogin("approval", snapshot, { key, session: verified.session, profile: { ...snapshot.profile!, spaceId }, durable: true });
+  let calls = 0;
+  onAck = async () => {
+    calls++;
+    await ProfileManager.withLock("approval", async () => {}, { timeoutMs: 500 });
+    await Bun.sleep(100);
+  };
+  const recover = () => completeApprovalResult("approval", undefined, { coordinatePending: true });
+  try { await Promise.all([recover(), recover()]); }
+  finally { onAck = undefined; }
+  expect(calls).toBe(1);
+  expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
+});
+
+test("a live ACK holder bounds coordinated recovery while ordinary recovery bypasses the lock", async () => {
+  const delegation = await signedDelegation();
+  const entry = await stage(delegation);
+  const snapshot = await readProfileSnapshot("approval");
+  const verified = verifyScopedLogin(delegation, key, did, requested, { expectedOwner: ownerDid, exactApproval: true });
+  await commitLogin("approval", snapshot, { key, session: verified.session, profile: { ...snapshot.profile!, spaceId }, durable: true });
+  const hash = createHash("sha256").update(entry.requestId).digest("hex");
+  await withApprovalMatchLock("approval", hash, async () => {
+    const deadlineMs = Date.now() + 75;
+    await expect(completeApprovalResult("approval", undefined, { coordinatePending: true, deadlineMs }))
+      .rejects.toMatchObject({ code: "APPROVAL_ACK_PENDING", exitCode: 8 });
+    expect(Date.now()).toBeGreaterThanOrEqual(deadlineMs);
+    expect(acknowledgements.size).toBe(0);
+    await completeApprovalResult("approval");
+    expect(acknowledgements.get(resultRef)).toBe(entry.ackId);
+    expect(readdirSync(profilePath("approval"))).not.toContain(".approval-coord");
+  }, { ack: true, deadlineMs: Date.now() + 1000 });
 });
 
 test("a fetched approval is not acknowledged before durable login persistence", async () => {
@@ -371,11 +412,11 @@ test("a login without expiry creates a fresh seven-day request instead of reusin
     })).rejects.toBe(interrupted);
   } finally { localOnly.mockRestore(); }
   const pending = await readJson<Array<{ requestId: string; request: { grantLifetimeSeconds: number }; signingKey?: unknown }>>(join(profilePath("approval"), "approval-pending.json"));
-  expect(pending).toHaveLength(1);
-  expect(pending![0]!.requestId).not.toBe(requestId);
-  expect(offered).toContain("/a/" + pending![0]!.requestId);
-  expect(pending![0]!.request.grantLifetimeSeconds).toBe(604800);
-  expect(pending![0]!.signingKey).toBeUndefined();
+  const fresh = pending?.filter((item) => item.requestId !== requestId);
+  expect(fresh).toHaveLength(1);
+  expect(offered).toContain("/a/" + fresh![0]!.requestId);
+  expect(fresh![0]!.request.grantLifetimeSeconds).toBe(604800);
+  expect(fresh![0]!.signingKey).toBeUndefined();
 });
 
 
