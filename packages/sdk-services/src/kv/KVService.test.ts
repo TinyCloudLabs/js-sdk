@@ -2193,8 +2193,14 @@ function serviceOverNode() {
       return response(true, 200, "");
     }
     if (action === KVAction.LIST) {
-      const folder = path.replace(/\/$/, "");
-      return response(true, 200, [...stored.keys()].filter((key) => key === folder || key.startsWith(`${folder}/`)).sort());
+      const childPrefix = path.endsWith("/") ? path : `${path}/`;
+      return response(
+        true,
+        200,
+        [...stored.keys()]
+          .filter((key) => path === "" || key === path || key.startsWith(childPrefix))
+          .sort()
+      );
     }
     const value = stored.get(path);
     if (!value) return response(false, 404, "Key not found");
@@ -2333,5 +2339,153 @@ describe("listing a withPrefix view (TC-2562)", () => {
     const { view } = await seeded();
     const listed = await view.list({ path: "sub", raw: true });
     expect(listed.ok && listed.data.keys as unknown).toBe('["notes/sub/deep/k2","notes/sub/k"]');
+  });
+
+  test.each(["", "/"])("empty-prefix view %j round-trips put, list, list({ path }), get, and nested withPrefix", async (prefix) => {
+    const { service, stored } = serviceOverNode();
+    const view = service.withPrefix(prefix);
+    await service.put("preexisting", "preexisting");
+    await view.put("foo", "foo");
+    await view.put("sub/bar", "sub/bar");
+
+    expect([...stored.keys()].sort()).toEqual(["foo", "preexisting", "sub/bar"]);
+
+    const all = await view.list();
+    if (!all.ok) throw new Error(all.error.message);
+    expect(all.data.keys).toEqual(["foo", "preexisting", "sub/bar"]);
+    for (const name of all.data.keys) {
+      const read = await view.get(name);
+      expect(read.ok && read.data.data).toBe(name);
+    }
+
+    for (const options of [{ path: "sub" }, { path: "sub/" }, { path: "sub", removePrefix: true }]) {
+      const sub = await view.list(options);
+      if (!sub.ok) throw new Error(sub.error.message);
+      expect(sub.data.keys).toEqual(["sub/bar"]);
+      const read = await view.get(sub.data.keys[0]!);
+      expect(read.ok && read.data.data).toBe("sub/bar");
+    }
+
+    const nested = view.withPrefix("sub");
+    await nested.put("baz", "sub/baz");
+    expect(stored.has("sub/baz")).toBe(true);
+    const nestedList = await nested.list();
+    expect(nestedList.ok && nestedList.data.keys).toEqual(["bar", "baz"]);
+    const nestedRead = await nested.get("baz");
+    expect(nestedRead.ok && nestedRead.data.data).toBe("sub/baz");
+  });
+
+  test("empty-prefix view does not prepend a slash on batch or single-key operations", async () => {
+    const invocations: Array<{ service: string; path: string; action: string }> = [];
+    const invokeAnyCalls: Array<{ entries: InvokeAnyEntry[] }> = [];
+    const service = new KVService({});
+    service.initialize(
+      createContext(
+        async (_url, init) => {
+          if (invokeAnyCalls.length > 0 && init?.body instanceof FormData) {
+            return response(true, 200, { written: ["a", "sub/b"], count: 2 });
+          }
+          if (invokeAnyCalls.length > 0) {
+            return response(true, 200, {
+              results: ["a", "sub/b"].map((key) => ({
+                key,
+                ok: true,
+                dataBase64: btoa(key),
+                headers: { "content-type": "text/plain" },
+              })),
+            });
+          }
+          return response(true, 200, {
+            url: "/signed/kv/ticket-empty-prefix",
+            ticketId: "ticket-empty-prefix",
+            expiresAt: "2026-05-13T12:00:00Z",
+          });
+        },
+        invocations,
+        invokeAnyCalls
+      )
+    );
+
+    const view = service.withPrefix("");
+    expect((await view.head("foo")).ok).toBe(true);
+    expect((await view.delete("foo")).ok).toBe(true);
+    expect((await view.createSignedReadUrl("foo")).ok).toBe(true);
+    expect(invocations.map((call) => call.path)).toEqual(["foo", "foo", "foo"]);
+
+    expect((await view.batchPut([{ key: "a", value: "a" }, { key: "sub/b", value: "b" }])).ok).toBe(true);
+    expect((await view.batchGet(["a", "sub/b"])).ok).toBe(true);
+    expect((await view.batchHead(["a", "sub/b"])).ok).toBe(true);
+    expect(invokeAnyCalls.map((call) => call.entries.map((entry) => entry.path))).toEqual([
+      ["a", "sub/b"],
+      ["a", "sub/b"],
+      ["a", "sub/b"],
+    ]);
+  });
+
+  test("key equal to the view prefix strips to empty string and round-trips without colliding with a same-named child", async () => {
+    const { service, stored } = serviceOverNode();
+    await service.put("notes", "exact-prefix-value");
+    await service.put("notes/a", "child-a");
+    await service.put("notes/notes", "child-named-notes");
+    await service.put("notes/sub", "sub-exact");
+    await service.put("notes/sub/k", "sub-k");
+
+    const view = service.withPrefix("notes");
+    const listed = await view.list();
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.data.keys).toEqual(["", "a", "notes", "sub", "sub/k"]);
+
+    const valuesByKey: Record<string, string> = {
+      "": "exact-prefix-value",
+      a: "child-a",
+      notes: "child-named-notes",
+      sub: "sub-exact",
+      "sub/k": "sub-k",
+    };
+    for (const name of listed.data.keys) {
+      const read = await view.get<string>(name);
+      expect(read.ok && read.data.data).toBe(valuesByKey[name]);
+    }
+
+    // Listing a subfolder keeps `sub` itself addressable alongside its descendants.
+    const subListed = await view.list({ path: "sub" });
+    if (!subListed.ok) throw new Error(subListed.error.message);
+    expect(subListed.data.keys).toEqual(["sub", "sub/k"]);
+    for (const name of subListed.data.keys) {
+      const read = await view.get<string>(name);
+      expect(read.ok && read.data.data).toBe(valuesByKey[name]);
+    }
+
+    // removePrefix: false still returns full keys verbatim.
+    const fullListed = await view.list({ removePrefix: false });
+    expect(fullListed.ok && fullListed.data.keys).toEqual([
+      "notes",
+      "notes/a",
+      "notes/notes",
+      "notes/sub",
+      "notes/sub/k",
+    ]);
+
+    // Writing to "" updates the exact prefix key itself (not "notes/").
+    expect((await view.put("", "updated-exact")).ok).toBe(true);
+    expect(stored.has("notes/")).toBe(false);
+    const updated = await view.get<string>("");
+    expect(updated.ok && updated.data.data).toBe("updated-exact");
+  });
+
+  test("plain KVService list with removePrefix strips an exact-match key to empty string", async () => {
+    const { service } = serviceOverNode();
+    await service.put("notes", "exact-prefix-value");
+    await service.put("notes/a", "child-a");
+    await service.put("notes/sub", "sub-exact");
+    await service.put("notes/sub/k", "sub-k");
+
+    const fromPrefix = await service.list({ prefix: "notes", removePrefix: true });
+    expect(fromPrefix.ok && fromPrefix.data.keys).toEqual(["", "a", "sub", "sub/k"]);
+    const exactRead = await service.get<string>("", { prefix: "notes" });
+    expect(exactRead.ok && exactRead.data.data).toBe("exact-prefix-value");
+
+    const fromPath = await service.list({ path: "notes/sub", removePrefix: true });
+    expect(fromPath.ok && fromPath.data.keys).toEqual(["", "k"]);
   });
 });
