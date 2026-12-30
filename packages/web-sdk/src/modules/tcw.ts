@@ -2331,6 +2331,11 @@ export class TinyCloudWeb {
    * Returns whether the session or an unexpired runtime grant covers all entries. Never prompts. With
    * `options.onBehalfOf`, only the session's own permissions and the grants approved for that app count; a grant
    * approved for no app, or for another one, does not. Without it, every grant counts.
+   *
+   * After a page reload, elevated runtime grants (such as `decrypt` outside secret-key grants) are not
+   * persisted, so `hasPermissions` returns `false` until escalated again via {@link requestPermissions}.
+   * If the session was restored without a provider, attach one with {@link connectWallet} (or bind a signer
+   * with {@link setRuntimePermissionSigner}) before calling {@link requestPermissions}.
    */
   hasPermissions(entries: PermissionEntry[], options?: { readonly onBehalfOf?: string }): boolean {
     const node = this._node;
@@ -2443,6 +2448,12 @@ export class TinyCloudWeb {
     this.notificationHandler.cancelPendingThrows();
   }
 
+  /**
+   * Attach an EIP-1193 browser wallet provider to this client, upgrading a
+   * session-only instance (such as one created without `provider` before
+   * calling {@link restoreSession}) so it can sign runtime permission grants
+   * in {@link requestPermissions} and perform wallet-backed operations.
+   */
   connectWallet(
     provider: BrowserWalletProvider,
     options?: { spacePrefix?: string }
@@ -2637,12 +2648,28 @@ export class TinyCloudWeb {
    * space, no caveats) is kept with the session and active again after a page reload, with its own
    * signed expiry. An elevated one is not kept across a reload, except a grant made only of exact keys of the owner's
    * own secrets (decrypt and/or key creation, any number of keys), which is kept for its signed expiry.
+   *
+   * Escalating permissions that are not already covered requires a signing path: a connected wallet
+   * provider (via config `provider` or {@link connectWallet}), a runtime signer bound via
+   * {@link setRuntimePermissionSigner}, or a configured OpenKey client that supports `signMessage`.
+   * On a session restored without any of those (for example `restoreSession()` on an instance created
+   * without `provider` or `openkey`), this rejects with a `WALLET_REQUIRED` error before opening any
+   * approval modal.
    */
   requestPermissions(
     additional: PermissionEntry[],
     options?: RequestPermissionsOptions,
   ): Promise<RequestPermissionsResult> {
     return this.requestPermissionsKeeping(additional, options, true);
+  }
+
+  /** Whether runtime permission escalation has a signing path: attached wallet, bound runtime signer, or OpenKey client. */
+  private canSignRuntimePermissions(node: TinyCloudNode): boolean {
+    if (node.isSessionOnly !== true) return true;
+    if (this.boundRuntimeSigner() !== undefined) return true;
+    const openkey = this.config?.openkey;
+    const client = openkey?.client as (OpenKeyAuthorizeTinyCloud & OpenKeyMessageSigner) | undefined;
+    return openkey !== undefined && typeof client?.signMessage === "function";
   }
 
   /** `requestPermissions`; `keep` stores the issued non-elevated grants beside the session. The panel stores its own. */
@@ -2680,6 +2707,15 @@ export class TinyCloudWeb {
       return delegations.length > 0
         ? { approved: true, session: this.session(), delegations }
         : { approved: true, session: this.session() };
+    }
+
+    if (this._testHooks?.grantPermissions === undefined && !this.canSignRuntimePermissions(node)) {
+      throw Object.assign(
+        new Error(
+          "requestPermissions requires an attached wallet or runtime permission signer. Call connectWallet(provider), setRuntimePermissionSigner(...), or configure OpenKey before requesting permissions.",
+        ),
+        { code: "WALLET_REQUIRED" as const },
+      );
     }
 
     const grantPermissions = this._testHooks?.grantPermissions ??
@@ -2843,9 +2879,11 @@ export class TinyCloudWeb {
    * wallet provider cannot sign: the signer signs each grant's SIWE as an EIP-191 message (`personal_sign`), and the
    * grant is refused unless the signature recovers to the session's account.
    *
-   * Call it after the session is established; it throws without one. It is bound to that session: sign-out, a new
-   * sign-in, a restore, or a session for another account clear it. It is never used for sign-in or session setup.
-   * Without it, grants sign through the `openkey` client when configured, else the connected wallet.
+   * Call it after the session is established (including after `restoreSession()` on a session-only client without a
+   * wallet provider; alternatively attach an EIP-1193 provider with {@link connectWallet}); it throws without a session.
+   * It is bound to that session: sign-out, a new sign-in, a restore, or a session for another account clear it. It is
+   * never used for sign-in or session setup. Without it, grants sign through the `openkey` client when configured, else
+   * the connected wallet.
    *
    * `options.openKey: true` declares that the signer signs through OpenKey and passes the `presentation` it receives with
    * the message on to OpenKey's approval. Permission requests skip the SDK's own prompt whenever OpenKey is used by the
