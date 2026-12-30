@@ -2,6 +2,8 @@
 "@tinycloud/cli": patch
 ---
 
-Coordinate concurrent identical `secrets request --with-access` OpenKey approval starts per canonical request match so overlapping starts share one pending approval without holding the profile store lock across network calls, recover pre-existing duplicate pending records cleanly, preserve overlapping terminal decline/expiry outcomes without blocking later serial retries, clear coordination state on logout, and report `accessGranted: false` when post-approval secret read verification is denied by the node.
+Identical `secrets request --with-access` runs started at the same time in one profile now share one OpenKey approval link.
+
+If the approval is saved but the node refuses the read, or the read can't be checked, the command reports `accessGranted: false` with `secretStatus: "unreadable"`.
 
 Details: TC-4910

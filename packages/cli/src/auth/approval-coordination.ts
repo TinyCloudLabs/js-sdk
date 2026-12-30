@@ -11,11 +11,11 @@ import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, readJson, writeJsonDurable } from 
 import type { ProfileConfig } from "../config/types.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
 import { CLIError } from "../output/errors.js";
+import { APPROVAL_COORD_DIR, APPROVAL_RETIRED_FILE, inProcessRetirements } from "./approval-cleanup.js";
 import { safeRerunPhrase } from "./next-line.js";
 import { canonicalJson, ownerSpaceId } from "./scoped-login.js";
 
-export const APPROVAL_RETIRED_FILE = "approval-retired.json";
-export const APPROVAL_COORD_DIR = ".approval-coord";
+export { APPROVAL_COORD_DIR, APPROVAL_RETIRED_FILE, clearApprovalCoordination } from "./approval-cleanup.js";
 export const MAX_RETIREMENT_ENTRIES = 16;
 export const RETIREMENT_TTL_MS = 15 * 60_000;
 
@@ -79,9 +79,6 @@ const processInstanceId: string =
 const activeCoordTokens: Set<string> =
   (globalState[Symbol.for("tinycloud.cli.approvalCoordTokens.v1")] as Set<string> | undefined) ??
   (globalState[Symbol.for("tinycloud.cli.approvalCoordTokens.v1")] = new Set<string>()) as Set<string>;
-const inProcessRetirements: Map<string, bigint> =
-  (globalState[Symbol.for("tinycloud.cli.approvalRetirementsNs.v1")] as Map<string, bigint> | undefined) ??
-  (globalState[Symbol.for("tinycloud.cli.approvalRetirementsNs.v1")] = new Map<string, bigint>()) as Map<string, bigint>;
 
 let cachedOrigin: ProcessOrigin | null | undefined;
 
@@ -519,17 +516,6 @@ export async function lookupApprovalRetirement(
     }
   }
   return { kind: "stale" };
-}
-
-/** Remove all coordination and retirement state for a profile (called inside clearProfileCredentials under ProfileManager.withLock). */
-export async function clearApprovalCoordination(profile: string): Promise<void> {
-  const dir = profilePath(profile);
-  await rm(join(dir, APPROVAL_RETIRED_FILE), { force: true });
-  await rm(join(dir, APPROVAL_COORD_DIR), { recursive: true, force: true });
-  const prefix = `${profile}\0`;
-  for (const key of [...inProcessRetirements.keys()]) {
-    if (key.startsWith(prefix)) inProcessRetirements.delete(key);
-  }
 }
 
 /** Reconstruct the standard CLIError from a compact retirement record without persisting any message or URL copy. */
