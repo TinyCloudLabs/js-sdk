@@ -167,4 +167,18 @@ describe("grantRuntimePermissions with a caller-supplied message signer", () => 
 
     expect(signMessage).not.toHaveBeenCalled();
   });
+
+  test("a session-only node without signer or options.signMessage rejects with typed code WALLET_REQUIRED", async () => {
+    const { node, wasm } = await setup();
+    Reflect.set(node, "signer", null);
+
+    const error = await node
+      .grantRuntimePermissions(LIST)
+      .then(() => undefined, (err: unknown) => err as Error & { code?: string });
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.code).toBe("WALLET_REQUIRED");
+    expect(error?.message).toBe("grantRuntimePermissions requires wallet mode with a signer or privateKey.");
+    expect(wasm.prepareSession).not.toHaveBeenCalled();
+  });
 });

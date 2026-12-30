@@ -99,8 +99,11 @@ export async function issueRuntimeGrants<Operation>(
 ): Promise<PortableDelegation[]> {
   const { lib } = ports;
   if (!ports.signer && options?.signMessage === undefined) {
-    throw new Error(
-      "grantRuntimePermissions requires wallet mode with a signer or privateKey.",
+    throw Object.assign(
+      new Error(
+        "grantRuntimePermissions requires wallet mode with a signer or privateKey.",
+      ),
+      { code: "WALLET_REQUIRED" as const },
     );
   }
   ports.assertCaveats(expanded);

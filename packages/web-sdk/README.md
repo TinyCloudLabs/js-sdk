@@ -85,6 +85,13 @@ await tc.signIn();
 There is no separate "fresh sign-in" option. Calling `restoreSession()` yourself
 restores a stored session without the manifest check.
 
+If you restore a session on a `TinyCloudWeb` created without `provider` or a
+configured `openkey` client, the restored client is session-only: permissions
+already covered by the session keep working, but requesting new permissions via
+`requestPermissions()` rejects before opening any modal with a `WALLET_REQUIRED`
+error. Re-attach a wallet provider with `tc.connectWallet(provider)` or bind a
+custom signer with `tc.setRuntimePermissionSigner(signer)` before escalating.
+
 Sign-out reports session-storage failures. Replica cleanup has its own recovery markers; sign-out completion alone does not certify local-copy erase. Custom/native session adapters keep their existing storage contract, including the provider's durability and boot-handling responsibilities.
 With an asynchronous custom runtime-grant store, sign-out waits for in-flight
 load/save calls to settle.
