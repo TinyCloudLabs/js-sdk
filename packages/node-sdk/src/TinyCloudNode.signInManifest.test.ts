@@ -922,13 +922,13 @@ describe("TinyCloudNode.signIn — manifest-driven recap", () => {
     stubAuthNetworkCalls(node);
 
     const auth = (node as any).auth;
-    try {
-      await auth.signIn();
-    } catch {
-      /* network failure expected */
-    }
+    auth.refreshNodeInfo = async () => { auth._nodeFeatures = ["encryption-named-keys-v1"]; };
+    await auth.signIn();
 
     const cfg = (prepareSessionSpy as any).mock.calls[0][0];
+    expect(cfg.rawAbilities).toEqual({
+      "urn:tinycloud:encryption:did:pkh:eip155:1:0x0000000000000000000000000000000000000001:default/secrets/anthropic_api_key": ["tinycloud.encryption/decrypt"],
+    });
     expect(cfg.spaceAbilities).toEqual({
       "tinycloud:pkh:eip155:1:0x0000000000000000000000000000000000000001:secrets": {
         capabilities: {

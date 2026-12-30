@@ -10,8 +10,11 @@ const { TinyCloudWeb } = require("../dist/index.cjs") as { TinyCloudWeb: typeof 
 const secret = "HERMETIC_DELEGATION_CANARY";
 const value = "legacy secret fixture";
 
-test.each(["get", "put"] as const)("a signed owner-template manifest allows a legacy secret %s without a new approval", async (action) => {
-  const fixture = await createHermeticEncryptedNode({ secretPayloadValue: value });
+test.each(["get", "put", "named", "legacy"] as const)("secret %s uses only the signed manifest permissions", async (action) => {
+  const namedRead = action === "named" || action === "legacy";
+  const fixture = await createHermeticEncryptedNode({
+    secretPayloadValue: value, secretSealedToKey: action === "named", namedKeysSupported: namedRead,
+  });
   fixture.provisionSecret();
   if (action === "put") fixture.provisionKvSpace(fixture.ownerRestorableSession.spaceId);
   const account = privateKeyToAccount(`0x${fixture.ownerPrivateKey.replace(/^0x/, "")}`);
@@ -37,7 +40,9 @@ test.each(["get", "put"] as const)("a signed owner-template manifest allows a le
         }
         throw new Error(`Unexpected wallet method ${method}`);
       } },
-      manifest: {
+      manifest: namedRead ? {
+        app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets: { [secret]: true },
+      } : {
         manifest_version: 1, app_id: "xyz.tinycloud.owner-template-secret-test", name: "Owner-template secrets fixture",
         space: "secrets", defaults: false, permissions: [
           { service: "tinycloud.kv", path: `vault/secrets/${secret}`, actions: [action], skipPrefix: true },
@@ -49,8 +54,29 @@ test.each(["get", "put"] as const)("a signed owner-template manifest allows a le
       includeAccountRegistryPermissions: false, ui: false,
     });
     await web.signIn();
-    const recap = extractRecapAttenuations(web.session()!.siwe);
+    const signed = web.session()!;
+    const recap = extractRecapAttenuations(signed.siwe);
     const network = `urn:tinycloud:encryption:${fixture.ownerDid}:default`;
+    if (namedRead) {
+      const key = `${network}/secrets/${secret.toLowerCase()}`;
+      expect(Object.keys(recap).filter(k => k.startsWith("urn:tinycloud:encryption:"))).toEqual([key]);
+      expect(Object.keys(recap[key]!)).toEqual(["tinycloud.encryption/decrypt"]);
+      // Check the real node's coverage of the signed ReCap on the restore branch.
+      web.restoreSession = async () => ({ status: "restored", session: signed });
+      expect((await web.signIn()).siwe).toBe(signed.siwe);
+      const before = fixture.nativeBearerStats().kvWrites;
+      const result = await web.secrets.get(secret);
+      if (action === "named") expect(result).toEqual({ ok: true, data: value });
+      else {
+        expect(result).toMatchObject({ ok: false, error: { code: "LEGACY_ENVELOPE" } });
+        expect(await web.secrets.getEntry(secret)).toMatchObject({ ok: false, error: { code: "LEGACY_ENVELOPE" } });
+      }
+      // Named decrypt goes through /invoke, never the network /decrypt endpoint.
+      expect(fixture.decryptRequests()).toBe(0);
+      expect(fixture.nativeBearerStats().kvWrites).toBe(before);
+      expect(signatures).toBe(1);
+      return;
+    }
     expect(recap[network]?.["tinycloud.encryption/decrypt"]).toBeDefined();
     expect(Object.keys(recap).some((path) => path.startsWith(`${network}/`))).toBe(false);
     if (action === "get") {

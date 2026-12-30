@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeManifestRequest, expandDelegationPermissionEntries, type Manifest } from "./manifest";
+import { composeManifestRequest, expandDelegationPermissionEntries, manifestReadsSecrets, type Manifest } from "./manifest";
 import { splitManifestBiometrics } from "./biometrics-grant";
 
 const LOWER = "did:pkh:eip155:1:0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
@@ -228,4 +228,22 @@ describe("exact biometrics voiceprint key in manifest permissions", () => {
     expect(split.biometrics).toBeUndefined();
     expect(split.permissions).toEqual(ownerManifest.permissions);
   });
+});
+
+test("owner binding follows precisely the secret actions that compose decrypt", () => {
+  const cases: [Manifest["secrets"], boolean][] = [
+    [undefined, false], [{}, false], [{ TOKEN: "put" }, false], [{ TOKEN: "delete" }, false],
+    [{ TOKEN: ["write", "del", "list", "metadata", "tinycloud.kv/put", "tinycloud.kv/del"] }, false],
+    [{ TOKEN: "read" }, true], [{ TOKEN: "get" }, true], [{ TOKEN: "tinycloud.kv/get" }, true],
+    [{ TOKEN: true }, true], [{ TOKEN: {} }, true], [{ TOKEN: { actions: ["put", "read"] } }, true],
+  ];
+  for (const [secrets, reads] of cases) {
+    const manifest: Manifest = {
+      app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets,
+    };
+    expect(manifestReadsSecrets(manifest)).toBe(reads);
+    const request = composeManifestRequest([manifest], { ownerDid: CANONICAL });
+    expect(request.resources.filter(r => r.service === "tinycloud.encryption").map(r => r.path))
+      .toEqual(reads ? [`urn:tinycloud:encryption:${CANONICAL}:default/secrets/token`] : []);
+  }
 });

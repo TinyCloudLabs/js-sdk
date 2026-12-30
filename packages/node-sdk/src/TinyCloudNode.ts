@@ -8163,6 +8163,7 @@ export class TinyCloudNode {
         // `signer` is null on a session-only node, never undefined.
         canEscalate: () => this.signer != null && this.tc !== undefined,
         getEncryptionNetworkId: () => this.getEncryptionNetworkIdForSpace(resolvedSpace),
+        decryptsWithNetwork: () => this.decryptsWithNetwork(this.getEncryptionNetworkIdForSpace(resolvedSpace)),
         namedKeysSupported: () => this.namedKeysSupported(),
         resolveSpace: (space) => space.startsWith("tinycloud:") ? space : this.ownedSpaceId(space),
       });

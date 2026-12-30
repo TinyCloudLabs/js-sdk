@@ -1231,6 +1231,7 @@ export {
   applyPrefix,
   composeManifestRequest,
   resolveManifestOwner,
+  manifestReadsSecrets,
   manifestUsesOwnerPlaceholder,
   MANIFEST_OWNER_PLACEHOLDER,
   expandActionShortNames,

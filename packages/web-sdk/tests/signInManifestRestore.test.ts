@@ -2251,3 +2251,36 @@ describe("space hosting on restore (TC-2380)", () => {
     expect(pending.size).toBe(0);
   });
 });
+
+test.each([false, true])("restored secret read with named decrypt = %s refreshes only when needed", async (hasDecrypt) => {
+  const manifest = {
+    app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false,
+    secrets: { TOKEN: { scope: "app" } },
+  };
+  const tcw = new TinyCloudWeb({ manifest, includeAccountRegistryPermissions: false });
+  await (tcw as any)._initPromise;
+  const restored = { address: SIGNED_PERSISTED.address, chainId: 10, siwe: "restored" };
+  const owner = pkhDid(restored.address, restored.chainId);
+  const held = composeManifestRequest([manifest], {
+    includeAccountRegistryPermissions: false, ...(hasDecrypt ? { ownerDid: owner } : {}),
+  }).resources;
+  const node = {
+    hasRuntimePermissions: mock((requested: typeof held) => requested.every(r =>
+      held.some(h => h.path === r.path && h.service === r.service && h.space === r.space &&
+        r.actions.every(a => h.actions.includes(a))))),
+    signIn: mock(async () => undefined),
+    session: { ...restored, siwe: "fresh" },
+  };
+  (tcw as any)._node = node;
+  (tcw as any).restoreSession = async () => ({ status: "restored", session: restored });
+  (tcw as any).clearPersistedSession = mock(async () => undefined);
+  const session = await tcw.signIn();
+  expect(node.hasRuntimePermissions.mock.calls[0]![0].filter(r => r.service === "tinycloud.encryption")).toEqual([{
+    service: "tinycloud.encryption", space: "encryption",
+    path: `urn:tinycloud:encryption:${owner}:default/secrets/scoped/app/token`,
+    actions: ["tinycloud.encryption/decrypt"],
+  }]);
+  expect(node.signIn).toHaveBeenCalledTimes(hasDecrypt ? 0 : 1);
+  expect((tcw as any).clearPersistedSession).toHaveBeenCalledTimes(hasDecrypt ? 0 : 1);
+  expect(session.siwe).toBe(hasDecrypt ? "restored" : "fresh");
+});

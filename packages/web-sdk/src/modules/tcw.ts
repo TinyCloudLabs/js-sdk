@@ -91,6 +91,7 @@ import {
   genericAppId,
   warnOnceWithoutAppHost,
   composeManifestRequest,
+  manifestReadsSecrets,
   manifestUsesOwnerPlaceholder,
   pkhDid,
   resolveManifestOwner,
@@ -1479,12 +1480,14 @@ export class TinyCloudWeb {
     }
     if (this._manifest !== undefined) {
       const manifests = Array.isArray(this._manifest) ? this._manifest : [this._manifest];
-      // A manifest path holding `{owner}` resolves to the restored session's owner, as sign-in resolved it.
-      const ownerDid = manifests.some(manifestUsesOwnerPlaceholder) ? pkhDid(restored.address, restored.chainId) : undefined;
+      const ownerDid = manifests.some(manifestUsesOwnerPlaceholder) || manifests.some(manifestReadsSecrets)
+        ? pkhDid(restored.address, restored.chainId)
+        : undefined;
       return composeManifestRequest(
         ownerDid === undefined ? manifests : manifests.map((manifest) => resolveManifestOwner(manifest, ownerDid)),
         {
           ...this.bootstrapSignInPolicy(),
+          ...(ownerDid !== undefined ? { ownerDid } : {}),
         },
       ).resources;
     }

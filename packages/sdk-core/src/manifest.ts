@@ -1399,6 +1399,17 @@ function secretActionsFromSpec(
   );
 }
 
+function isSecretRead(action: string): boolean {
+  return action === "get" || action === "tinycloud.kv/get";
+}
+
+/** Whether the owner is needed to compose a named secret's decrypt grant. */
+export function manifestReadsSecrets(manifest: Manifest): boolean {
+  return Object.entries(manifest.secrets ?? {}).some(([name, spec]) =>
+    normalizeSecretActions(secretActionsFromSpec(name, spec)).some(isSecretRead),
+  );
+}
+
 /**
  * The vault entry of each manifest secret and, when the owner is known, decrypt on the own key of each secret it reads
  * (`urn:tinycloud:encryption:<owner>:default/secrets/<name>`). Only the named secrets, never the network or a prefix.
@@ -1434,7 +1445,7 @@ function secretEntriesForManifest(
         ? { description: extra.description }
         : {}),
     });
-    if (ownerDid !== undefined && vaultActions.some((action) => action === "get" || action === "tinycloud.kv/get")) {
+    if (ownerDid !== undefined && vaultActions.some(isSecretRead)) {
       entries.push({
         service: ENCRYPTION_PERMISSION_SERVICE,
         space: ENCRYPTION_MANIFEST_SPACE,

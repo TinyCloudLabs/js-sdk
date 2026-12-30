@@ -31,6 +31,7 @@ import {
   ENCRYPTION_PERMISSION_SERVICE,
   composeManifestRequest,
   resolveManifestOwner,
+  manifestReadsSecrets,
   manifestUsesOwnerPlaceholder,
   MANIFEST_OWNER_PLACEHOLDER,
   GENERIC_APP_ID_WITHOUT_HOST,
@@ -665,9 +666,9 @@ export class NodeUserAuthorization implements IUserAuthorization {
    */
   private _manifest?: Manifest | Manifest[];
   private _capabilityRequest?: ComposedManifestRequest;
-  /** The owner `{owner}` in manifest paths resolves to: `did:pkh:eip155:<chain>:<EIP-55 address>`, bound once the signer's address and chain are known. */
+  /** Signer DID for manifest paths and per-secret decrypt grants. */
   private _manifestOwnerDid?: string;
-  /** The owner the cached request was composed for, when a manifest path holds `{owner}`. */
+  /** The owner used for placeholder paths and named secret reads. */
   private _capabilityRequestOwner?: string;
   private readonly includeAccountRegistryPermissions: boolean;
   private readonly includeImplicitCapabilitiesRead: boolean;
@@ -1627,37 +1628,35 @@ export class NodeUserAuthorization implements IUserAuthorization {
     this._capabilityRequest = composeManifestRequest(
       ownerDid === undefined ? manifests : manifests.map((manifest) => resolveManifestOwner(manifest, ownerDid)),
       {
+        ...(ownerDid !== undefined ? { ownerDid } : {}),
         includeAccountRegistryPermissions:
           this.includeAccountRegistryPermissions,
         includeImplicitCapabilitiesRead: this.includeImplicitCapabilitiesRead,
       }
     );
     MANIFEST_COMPOSED.add(this._capabilityRequest);
-    this._capabilityRequestOwner = usesOwner ? ownerDid : undefined;
+    this._capabilityRequestOwner = ownerDid;
     return this._capabilityRequest;
   }
 
-  /**
-   * Binds `{owner}` in manifest paths to the signer. Does nothing for a manifest without the
-   * token, so apps that use none see no change. A request composed for another owner is dropped.
-   */
+  /** Drop an ownerless preview or another signer's request before signing or restoring. */
   private bindManifestOwner(address: string, chainId: number): void {
     if (this._manifest === undefined) return;
     const manifests = Array.isArray(this._manifest) ? this._manifest : [this._manifest];
-    if (!manifests.some(manifestUsesOwnerPlaceholder)) return;
+    if (!manifests.some(manifestUsesOwnerPlaceholder) && !manifests.some(manifestReadsSecrets)) return;
     const ownerDid = pkhDid(address, chainId);
     this._manifestOwnerDid = ownerDid;
-    if (this._capabilityRequestOwner !== undefined && this._capabilityRequestOwner !== ownerDid) {
+    if (this._capabilityRequest && MANIFEST_COMPOSED.has(this._capabilityRequest) && this._capabilityRequestOwner !== ownerDid) {
       this._capabilityRequest = undefined;
       this._capabilityRequestOwner = undefined;
     }
   }
 
-  /** {@link bindManifestOwner} for a sign-in that has not read the signer yet (only reads it when a manifest uses the token). */
+  /** {@link bindManifestOwner} for a sign-in that has not read the signer yet. */
   private async bindManifestOwnerFromSigner(identity?: { readonly address: string; readonly chainId: number }): Promise<void> {
     if (this._manifest === undefined) return;
     const manifests = Array.isArray(this._manifest) ? this._manifest : [this._manifest];
-    if (!manifests.some(manifestUsesOwnerPlaceholder)) return;
+    if (!manifests.some(manifestUsesOwnerPlaceholder) && !manifests.some(manifestReadsSecrets)) return;
     this.bindManifestOwner(
       canonicalizeAddress(identity?.address ?? await this.signer.getAddress()),
       identity?.chainId ?? await this.signer.getChainId(),
@@ -1716,7 +1715,10 @@ export class NodeUserAuthorization implements IUserAuthorization {
     // Registry permissions are signed companions, not a request to route the app
     // through account. Choose among the manifest's own requested spaces first.
     const requested = request.manifests.length === 0 ? []
-      : composeManifestRequest(request.manifests, { includeAccountRegistryPermissions: false }).resources
+      : composeManifestRequest(request.manifests, {
+          includeAccountRegistryPermissions: false,
+          ownerDid: pkhDid(address, chainId),
+        }).resources
         .filter(entry => entry.service !== ENCRYPTION_PERMISSION_SERVICE);
     const grantedSpaces = new Set(fallback.map(entry => pkhSpaceIdentity(this.resolveSpaceName(entry.space, address, chainId))));
     const candidates = requested.filter(entry => grantedSpaces.has(pkhSpaceIdentity(this.resolveSpaceName(entry.space, address, chainId))));
