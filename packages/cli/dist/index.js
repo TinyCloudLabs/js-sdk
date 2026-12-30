@@ -1881,6 +1881,17 @@ function applyNoRetryFlag(opts) {
   if (opts.retry === false) process.env.TINYCLOUD_RETRY = "0";
 }
 
+// src/lib/command-entry.ts
+var COMMAND_ENTRY_KEY = /* @__PURE__ */ Symbol.for("tinycloud.cli.commandEntryMs.v1");
+var globalRecord = globalThis;
+function recordCommandEntry(now) {
+  const existing = globalRecord[COMMAND_ENTRY_KEY];
+  if (existing !== void 0) return existing;
+  const recorded = now ?? Math.round(Date.now() - process.uptime() * 1e3);
+  globalRecord[COMMAND_ENTRY_KEY] = recorded;
+  return recorded;
+}
+
 // src/index.ts
 init_versions();
 
@@ -2013,7 +2024,7 @@ function loadLegacyEntry() {
 }
 var program = new Command2();
 program.exitOverride();
-var commandStartedAt = Date.now();
+var commandStartedAt = recordCommandEntry();
 function fullCommandName(command) {
   const names = [];
   let current2 = command;

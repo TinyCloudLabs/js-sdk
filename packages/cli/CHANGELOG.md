@@ -1,5 +1,15 @@
 # @tinycloud/cli
 
+## 1.34.5
+
+### Patch Changes
+
+- b6b7e5d: Identical `secrets request --with-access` runs started at the same time in one profile now share one OpenKey approval link.
+
+  If the approval is saved but the node refuses the read, or the read can't be checked, the command reports `accessGranted: false` with `secretStatus: "unreadable"`.
+
+  Details: TC-4910
+
 ## 1.34.4
 
 ### Patch Changes
