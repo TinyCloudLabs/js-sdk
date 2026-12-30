@@ -298,7 +298,8 @@ function isPendingEntryActive(entry: PendingApproval, now: number): boolean {
 }
 
 function isUncommittedResultExpired(entry: PendingApproval, now: number): boolean {
-  return !entry.command && !entry.committed && Boolean(entry.resultRef) &&
+  return entry.request.context === undefined && !entry.command && !entry.committed &&
+    entry.signingKey === undefined && Boolean(entry.resultRef) &&
     entry.resultExpiresAt !== undefined && Date.parse(entry.resultExpiresAt) <= now;
 }
 

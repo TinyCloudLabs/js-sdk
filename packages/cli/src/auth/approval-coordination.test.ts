@@ -33,8 +33,10 @@ const { clearProfileCredentials } = await import("../lib/logout-pending.js");
 const {
   acquireApprovalRequest,
   ApprovalAlreadySatisfiedError,
+  approvalHoldsKey,
   completeApprovalResult,
   configuredOrigin,
+  dropApprovalsHoldingKey,
 } = await import("./approval-request.js");
 const { startAuthFlow } = await import("./browser-auth.js");
 const {
@@ -655,6 +657,31 @@ describe("TC-4910 approval coordination", () => {
     const files = await readdir(profilePath(PROFILE));
     expect(files).not.toContain(APPROVAL_COORD_DIR);
     expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+  });
+
+  test("cleanup prunes expired results with staged keys or legacy invitation context before their links expire", async () => {
+    const pending = await catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      coordinatePending: false, approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(pending.code).toBe("APPROVAL_PENDING");
+    const [entry] = (await readJson<Pending[]>(pendingPath()))!;
+    const signingKey = JSON.parse(wasm.createSessionManager().jwk("default")!) as Ed25519PrivateJwk;
+    const now = Date.now();
+    expect(Date.parse(entry!.requestExpiresAt)).toBeGreaterThan(now);
+    const expired = { ...entry!, resultRef: "r".repeat(40), resultExpiresAt: new Date(now - 1).toISOString() };
+    const context = {
+      kind: "share-invitation", version: 1, invitationId: "01HZX3Z3Z3Z3Z3Z3Z3Z3Z3Z3Z3",
+      recipientEmail: "reader@example.com", subjectKind: "session", subjectName: "plan",
+      acceptanceExpiresAt: entry!.requestExpiresAt, accessExpiresAt: entry!.requestExpiresAt,
+    };
+    await writeJsonDurable(pendingPath(), [
+      { ...expired, signingKey },
+      { ...expired, requestId: "i".repeat(26), request: { ...expired.request, permissions: [], context } },
+    ]);
+
+    await dropApprovalsHoldingKey(PROFILE, signingKey.x);
+    expect(existsSync(pendingPath())).toBe(false);
+    expect(await approvalHoldsKey(PROFILE, signingKey.x)).toBe(false);
   });
 
   test("4b. Retirement table is bounded to MAX_RETIREMENT_ENTRIES and prunes expired TTL entries on access", async () => {
