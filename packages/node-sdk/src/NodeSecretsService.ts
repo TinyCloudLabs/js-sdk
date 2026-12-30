@@ -129,6 +129,7 @@ export interface NodeSecretsServiceConfig {
    */
   uncoveredEntries?: (permissions: PermissionEntry[]) => PermissionEntry[];
   getEncryptionNetworkId?: () => string;
+  decryptsWithNetwork?: () => boolean;
   /** Whether the node has named keys. `put` is refused up front when it does not (`false`) and when it cannot be checked (`undefined`). */
   namedKeysSupported?: () => boolean | undefined | Promise<boolean | undefined>;
   resolveSpace?: (space: string) => string;
@@ -145,6 +146,11 @@ export class NodeSecretsService implements ISecretsService {
     return this.service.vault;
   }
 
+  /** Refuse a legacy envelope locally unless a live grant covers the network key. */
+  private readOptions(options?: SecretGetOptions): SecretGetOptions | undefined {
+    return this.config.decryptsWithNetwork?.() === false ? { ...options, namedKeyOnly: true } : options;
+  }
+
   /**
    * Never asks for authority unless `options.requestPermission`: a read with
    * no live grant for the secret's own key is `DECRYPT_DENIED`, without a
@@ -156,6 +162,7 @@ export class NodeSecretsService implements ISecretsService {
   ): ReturnType<ISecretsService["get"]> {
     const permission = await this.ensurePermission(name, options, "get");
     if (!permission.ok) return permission;
+    options = this.readOptions(options);
     return options === undefined
       ? this.service.get(name)
       : this.service.get(name, options);
@@ -167,6 +174,7 @@ export class NodeSecretsService implements ISecretsService {
   ): ReturnType<ISecretsService["getEntry"]> {
     const permission = await this.ensurePermission(name, options, "get");
     if (!permission.ok) return permission;
+    options = this.readOptions(options);
     return options === undefined
       ? this.service.getEntry(name)
       : this.service.getEntry(name, options);

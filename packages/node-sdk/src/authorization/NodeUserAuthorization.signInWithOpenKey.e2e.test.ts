@@ -47,7 +47,7 @@ beforeEach(() => {
     if (registryResponse) return registryResponse;
     if (url.endsWith("/info")) {
       return new Response(
-        JSON.stringify({ protocol: 1, version: "1.0.0", features: [] }),
+        JSON.stringify({ protocol: 1, version: "1.0.0", features: ["encryption-named-keys-v1"] }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     }
@@ -404,4 +404,30 @@ test("signInWithOpenKeyResult accepts a narrowed production-shape response verba
   // The ReCap-derived statement in the signed message reflects the narrow.
   expect(session.siwe!).toContain("I further authorize");
   expect(session.siwe!).not.toMatch(/tinycloud\.kv': 'put/);
+});
+
+test("OpenKey signs the exact secret read after an ownerless preview", async () => {
+  const wasm = new NodeWasmBindings();
+  const signer = new PrivateKeySigner(PRIVATE_KEY);
+  const auth = new NodeUserAuthorization({
+    tinycloudRegistryUrl: locationRegistry.url.origin, signer, wasmBindings: wasm,
+    signStrategy: { type: "auto-sign" }, domain: "example.com", tinycloudHosts: ["https://tinycloud.test"],
+    sessionStorage: new MemorySessionStorage(), includeAccountRegistryPermissions: false,
+    manifest: { app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets: { TOKEN: true } },
+  });
+  const preview = auth.capabilityRequest;
+  await auth.signInWithOpenKey(wireOpenKeyAuthorize(makeSimulatedOpenKey({ wasm, signer, spacePrefix: "secrets" })));
+  expect(auth.capabilityRequest).not.toBe(preview);
+  const att = extractRecapAttenuations(auth.session!.siwe!);
+  const restored = new NodeUserAuthorization({
+    signer: new PrivateKeySigner("2".padStart(64, "0")), wasmBindings: wasm, domain: "example.com",
+    sessionStorage: new MemorySessionStorage(), includeAccountRegistryPermissions: false,
+    manifest: { app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets: { TOKEN: true } },
+  });
+  expect(restored.capabilityRequest!.resources).toEqual(preview!.resources);
+  restored.setRestoredTinyCloudSession(auth.tinyCloudSession!);
+  expect(restored.capabilityRequest!.resources).toEqual(auth.capabilityRequest!.resources);
+  const key = `urn:tinycloud:encryption:did:pkh:eip155:1:${await signer.getAddress()}:default/secrets/token`;
+  expect(Object.keys(att).filter(k => k.startsWith("urn:tinycloud:encryption:"))).toEqual([key]);
+  expect(Object.keys(att[key]!)).toEqual(["tinycloud.encryption/decrypt"]);
 });

@@ -91,6 +91,7 @@ import {
   genericAppId,
   warnOnceWithoutAppHost,
   composeManifestRequest,
+  manifestReadsSecrets,
   manifestUsesOwnerPlaceholder,
   pkhDid,
   resolveManifestOwner,
@@ -1470,36 +1471,41 @@ export class TinyCloudWeb {
     }
   }
 
-  private configuredManifestPermissions(
+  private async restoredSessionCoversConfiguredManifest(
     node: TinyCloudNode,
     restored: { readonly address: string; readonly chainId: number },
-  ): ResourceCapability[] {
+  ): Promise<boolean> {
+    const covers = (permissions: ResourceCapability[]) =>
+      permissions.length === 0 || node.hasRuntimePermissions(permissions);
     if (this._capabilityRequest !== undefined) {
-      return this._capabilityRequest.resources;
+      return covers(this._capabilityRequest.resources);
     }
     if (this._manifest !== undefined) {
       const manifests = Array.isArray(this._manifest) ? this._manifest : [this._manifest];
-      // A manifest path holding `{owner}` resolves to the restored session's owner, as sign-in resolved it.
-      const ownerDid = manifests.some(manifestUsesOwnerPlaceholder) ? pkhDid(restored.address, restored.chainId) : undefined;
-      return composeManifestRequest(
-        ownerDid === undefined ? manifests : manifests.map((manifest) => resolveManifestOwner(manifest, ownerDid)),
-        {
-          ...this.bootstrapSignInPolicy(),
-        },
-      ).resources;
+      const readsSecrets = manifests.some(manifestReadsSecrets);
+      const ownerDid = manifests.some(manifestUsesOwnerPlaceholder) || readsSecrets
+        ? pkhDid(restored.address, restored.chainId)
+        : undefined;
+      const resolved = ownerDid === undefined ? manifests : manifests.map(manifest => resolveManifestOwner(manifest, ownerDid));
+      const policy = this.bootstrapSignInPolicy();
+      if (covers(composeManifestRequest(resolved, { ...policy, ownerDid }).resources)) return true;
+      // Old nodes omit generated secret decrypt grants at sign-in. Recompose without
+      // generating them so explicit grants (including resolved owner paths) still count.
+      return readsSecrets && covers(composeManifestRequest(resolved, policy).resources)
+        && (await node.namedKeysSupported()) === false;
     }
     if (!this.bootstrapSignInPolicy().includeAccountRegistryPermissions) {
-      return [];
+      return true;
     }
     if (node.accountSpaceId === undefined) {
       throw new Error("Cannot check restored account permissions before account space resolution");
     }
     const accountSpaceId = node.accountSpaceId;
-    return ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
+    return covers(ACCOUNT_MANIFEST_PERMISSIONS.map((resource) => ({
       ...resource,
       space: accountSpaceId,
       actions: [...resource.actions],
-    }));
+    })));
   }
 
   /**
@@ -1528,8 +1534,9 @@ export class TinyCloudWeb {
     assertCurrent();
     const node = await this.ensureNode();
     if (restored.status === "restored" && restored.session) {
-      const permissions = this.configuredManifestPermissions(node, restored.session);
-      if (permissions.length === 0 || node.hasRuntimePermissions(permissions)) {
+      const covered = await this.restoredSessionCoversConfiguredManifest(node, restored.session);
+      assertCurrent();
+      if (covered) {
         await this.restoredNetworkWork?.hosting;
         assertCurrent();
         return;
@@ -1864,8 +1871,9 @@ export class TinyCloudWeb {
       if (restored.status === "restored" && restored.session) {
         const restoredNode = await this.ensureNode();
         assertNotSignedOut();
-        const permissions = this.configuredManifestPermissions(restoredNode, restored.session);
-        if (permissions.length === 0 || restoredNode.hasRuntimePermissions(permissions)) {
+        const covered = await this.restoredSessionCoversConfiguredManifest(restoredNode, restored.session);
+        assertNotSignedOut();
+        if (covered) {
           await this.restoredNetworkWork?.hosting;
           assertNotSignedOut();
           return restoredNode.spaceHosting === "not-hosted"

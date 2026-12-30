@@ -1284,6 +1284,7 @@ export async function createHermeticEncryptedNode(
      * serves named-key decrypt for it.
      */
     secretSealedToKey?: boolean;
+    namedKeysSupported?: boolean;
     ownerConnectorCapabilities?: boolean;
     ownerPrivateKey?: string;
     delegatePrivateKey?: string;
@@ -1329,7 +1330,7 @@ export async function createHermeticEncryptedNode(
     },
   ];
   transport.configureNetwork(spaceId, networkId);
-  if (sealedToKey) transport.serveNamedKey(SECRET_KEY_PATH);
+  if (sealedToKey || options.namedKeysSupported) transport.serveNamedKey(SECRET_KEY_PATH);
   transport.configureOwnedSpaces([
     { id: spaceId, name: "secrets", owner: ownerDid },
     { id: transport.wasm.makeSpaceId(ownerAddress, OWNER_CHAIN_ID, "applications"), name: "applications", owner: ownerDid },

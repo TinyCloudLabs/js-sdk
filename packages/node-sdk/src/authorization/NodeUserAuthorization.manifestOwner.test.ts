@@ -16,7 +16,7 @@ beforeEach(() => {
     const metadata = unregisteredLocationRegistryResponse(input, registry, init);
     if (metadata) return metadata;
     const url = String(input);
-    if (url.endsWith("/info")) return Response.json({ protocol: 1, version: "1.0.0", features: [] });
+    if (url.endsWith("/info")) return Response.json({ protocol: 1, version: "1.0.0", features: ["encryption-named-keys-v1"] });
     throw new Error(`Unexpected fetch: ${url}`);
   }) as typeof fetch;
 });
@@ -108,4 +108,58 @@ test("a wallet that switches accounts between two reads is asked for paths under
   expect(prepared.length).toBeGreaterThan(0);
   expect(prepared[0]).toContain(`did:pkh:eip155:1:${addressB}`);
   expect(prepared[0]).not.toContain(addressA);
+});
+
+const reader: Manifest = {
+  app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false,
+  permissions: [
+    { service: "tinycloud.kv", space: "applications", path: "notes", actions: ["get"] },
+    { service: "tinycloud.sql", space: "applications", path: "db", actions: ["read"] },
+  ],
+  secrets: {
+    TOKEN: true,
+    NAME: { scope: "app", actions: "get" },
+    FIRST: { scope: "app-a", name: "API_KEY", actions: "tinycloud.kv/get" },
+    SECOND: { scope: "app-b", name: "API_KEY", actions: "read" },
+  },
+};
+
+test("a preview, signer preparation and OpenKey identity changes use only the current owner's exact keys", async () => {
+  const auth = authorizationFor(reader, ownerA);
+  const preview = auth.capabilityRequest!;
+  expect(preview.resources.some(r => r.service === "tinycloud.encryption")).toBe(false);
+  for (const [signer, chainId] of [[ownerA, 1], [ownerB, 1], [ownerB, 10]] as const) {
+    const address = await signer.getAddress();
+    const siwe = signer === ownerA
+      ? (await auth.prepareSessionForSigning()).prepared.siwe
+      : (await auth.prepareOpenKeySignIn(undefined, {
+          address, chainId, keyId: "k", keyType: "MANAGED", requestId: "r",
+        })).request.siwe;
+    const att = extractRecapAttenuations(siwe);
+    const keys = ["token", "scoped/app/name", "scoped/app-a/api_key", "scoped/app-b/api_key"]
+      .map(path => `urn:tinycloud:encryption:did:pkh:eip155:${chainId}:${address}:default/secrets/${path}`);
+    expect(auth.capabilityRequest).not.toBe(preview);
+    expect(auth.capabilityRequest!.expiryMs).toBe(preview.expiryMs);
+    expect(auth.capabilityRequest!.resources.filter(r => r.service === "tinycloud.encryption")
+      .map(r => r.path).sort()).toEqual([...keys].sort());
+    expect(Object.keys(att).filter(k => k.startsWith("urn:tinycloud:encryption:")).sort()).toEqual([...keys].sort());
+    for (const key of keys) expect(Object.keys(att[key]!)).toEqual(["tinycloud.encryption/decrypt"]);
+    const actions = (suffix: string) => Object.keys(Object.entries(att).find(([k]) => k.endsWith(suffix))![1]);
+    expect(actions("/notes")).toEqual(["tinycloud.kv/get"]);
+    expect(actions("/db")).toEqual(["tinycloud.sql/read"]);
+    for (const path of ["TOKEN", "scoped/app/NAME", "scoped/app-a/API_KEY", "scoped/app-b/API_KEY"]) {
+      expect(actions(`vault/secrets/${path}`)).toEqual(["tinycloud.kv/get"]);
+    }
+  }
+});
+
+test("preparing an empty or mutation-only secrets block never requests encryption", async () => {
+  for (const secrets of [{}, { TOKEN: "put" }, { TOKEN: "delete" }] as Manifest["secrets"][]) {
+    const auth = authorizationFor({ ...reader, secrets }, ownerA);
+    const preview = auth.capabilityRequest;
+    const { prepared } = await auth.prepareSessionForSigning();
+    expect(auth.capabilityRequest).toBe(preview);
+    expect(Object.keys(extractRecapAttenuations(prepared.siwe))
+      .filter(path => path.startsWith("urn:tinycloud:encryption:"))).toEqual([]);
+  }
 });
