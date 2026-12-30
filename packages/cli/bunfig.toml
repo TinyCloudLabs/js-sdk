@@ -3,4 +3,4 @@ preload = ["../operations/test-support/production-origin-guard-bun-preload.mjs"]
 
 [test]
 # Gives `bun test` started here its own disposable home and refuses the real one (see the file).
-preload = ["./test-support/private-test-home.mjs"]
+preload = ["../operations/test-support/private-test-home.mjs"]

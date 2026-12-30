@@ -25,6 +25,7 @@
     "build": "tsup",
     "clean": "rm -rf dist",
     "dev": "tsup --watch",
+    "test": "bash ../../.github/scripts/run-private-tests.sh bun test",
     "generate:reference": "bun scripts/generate-reference.ts",
     "check:generated": "bun scripts/generate-reference.ts --check",
     "check:coverage": "bun scripts/check-coverage.ts",
