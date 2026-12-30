@@ -25,6 +25,7 @@ test('starts, waits for, and collects one owner-signed approval without probing 
   let starts = 0;
   let resumptions = 0;
   let storedLegacy = false;
+  let invokeMode: 'missing' | 'legacy' | 'denied' | 'failed' = 'missing';
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (/^\/v[12]\/locations\//.test(path)) {
@@ -33,7 +34,16 @@ test('starts, waits for, and collects one owner-signed approval without probing 
     switch (path) {
       case '/request/access.json': probes++; return Response.json(marker, { headers: { 'Content-Type': mediaType } });
       case '/invoke':
-        return storedLegacy
+        if (invokeMode === 'denied') {
+          return Response.json(
+            { error: 'Permission denied', resource: `tinycloud:pkh:eip155:1:${address.toLowerCase()}:secrets/kv/vault/secrets/API_KEY`, requiredAction: 'tinycloud.kv/get' },
+            { status: 403 },
+          );
+        }
+        if (invokeMode === 'failed') {
+          return new Response('Internal error', { status: 500 });
+        }
+        return storedLegacy || invokeMode === 'legacy'
           ? Response.json({ v: 1, networkId: `urn:tinycloud:encryption:${owner}:default`, alg: 'x25519-aes256gcm/v1',
               keyVersion: 1, encryptedSymmetricKey: 'a2V5', encryptedSymmetricKeyHash: 'test-hash', ciphertext: 'dGVzdA==' })
           : new Response('Key not found', { status: 404 });
@@ -156,6 +166,26 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       message: expect.stringMatching(/secrets migrate API_KEY --dry-run`.*exactly one entry.*same approval/),
     });
     expect(legacy.body.url).toBeUndefined();
+    storedLegacy = false;
+    invokeMode = 'denied';
+    const denied = await run(...args);
+    expect(denied.code).toBe(1);
+    expect(denied.body).toMatchObject({
+      accessGranted: false,
+      secretStatus: 'unreadable',
+    });
+    expect(denied.body.message).not.toMatch(/Access was (?:already )?granted/i);
+    expect(denied.body.url).toBeUndefined();
+
+    invokeMode = 'failed';
+    const failedRead = await run(...args);
+    expect(failedRead.code).toBe(1);
+    expect(failedRead.body).toMatchObject({
+      accessGranted: false,
+      secretStatus: 'unreadable',
+    });
+    expect(failedRead.body.message).not.toMatch(/Access was (?:already )?granted/i);
+    invokeMode = 'missing';
     expect({ probes, starts }).toEqual({ probes: 3, starts: 1 });
 
     const zero = await run(...args.slice(0, -1), '0s');

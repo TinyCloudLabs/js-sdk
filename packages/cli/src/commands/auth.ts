@@ -63,7 +63,8 @@ function resolveOpenKeyHost(profile: ProfileConfig): string {
 import { startAuthFlow } from "../auth/browser-auth.js";
 import { APPROVAL_TIMEOUT_OPTION_DESCRIPTION, parseApprovalTimeout, type ApprovalWait } from "../auth/approval-wait.js";
 import { storedGrantsCovering } from "../auth/covering-grants.js";
-import { approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, dropStaleCodeRequestKeys, grantLifetimeSeconds, pendingApprovalKey, pendingRotationKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
+import { ApprovalAlreadySatisfiedError, approvalCommandIntent, approvalRenewalChoiceOf, approvalRenewalOf, approvalResultNeedsAck, commitApprovalCommand, completeApprovalResult, dropStaleCodeRequestKeys, grantLifetimeSeconds, pendingApprovalKey, pendingRotationKey, recoverApprovalCommand, trackApprovalResult } from "../auth/approval-request.js";
+import { currentCommandEntryMs } from "../lib/command-entry.js";
 import { readRenewOption } from "../auth/renew-options.js";
 import { reachesSecrets, renewalChoiceFor, renewalIsSensitive, renewalLeaseFor, SECRET_GRANT_DEFAULT_EXPIRY, withoutDefaultRenewal, type RenewChoice } from "../auth/renewal-lease.js";
 import {
@@ -979,10 +980,13 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
     expiry?: string;
   }): Promise<void>;
   open: boolean;
+  startedAtMs?: number;
 }): Promise<void> {
       let present: ((url: string) => string) | undefined;
       let createdUrl: string | undefined;
+      let openedBrowser = false;
       try {
+        const startedAtMs = secret?.startedAtMs ?? currentCommandEntryMs() ?? Date.now();
         const renew = readRenewOption(options, cmd);
         noteUnneededYes(options.yes);
         if (options.secretsOnly && !options.manifest) {
@@ -1111,93 +1115,212 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           };
           const declined: PermissionEntry[] = [];
           const grantRenewals = new Map<PortableDelegation, ReturnType<typeof approvalRenewalOf>>();
+          const uncommittedGrants: StagedOpenKeyGrant[] = [];
           const groups = groupPermissionsBySpace(requested);
           // OpenKey signs one space per approval; say so before the prompts stall a user at the second.
           const notices = approvalNotices(groups);
           if (notices) process.stderr.write(`${notices.intro}\n`);
+          const expectedKeyDid = keyToDID(key);
           for (const [index, group] of groups.entries()) {
             if (notices) process.stderr.write(`${notices.prompts[index]}\n`);
             const request = grantRequestPermissions(group, profile.spaceId ?? profile.spaceName);
-            let bootstrapSessionData: Record<string, unknown> | undefined;
-            const delegation = await refusing({ profileName: ctx.profile, key, storedKey: key }, async (seen) => {
-              let delegationData: Record<string, unknown>;
-              if (options.device) {
-                const approval = await acquireDeviceDelegation({
-                  sessionDid: keyToDID(key),
-                  jwk: key,
-                  nodeOrigin: ctx.host,
-                  shareOrigin: DEFAULT_SHARE_ORIGIN,
-                  permissions: request,
-                  expiry: parseRequestedExpiry(expiryOption ?? "7d"),
-                  expectedOwner: pinnedOwner(profile),
-                  profileName: ctx.profile,
-                  ownerProfile: ownerProfileFor(ctx.profile, profile),
-                  openkeyHost: resolveDeviceApiHost(profile),
-                });
-                declined.push(...approval.declined);
-                delegationData = approval.session;
-              } else {
-                delegationData = await startAuthFlow(profile.did, {
-                  profileName: ctx.profile,
-                  expectedOwner,
-                  ...(present && { onApprovalRequest: ({ approvalUrl }) => { createdUrl = present!(approvalUrl); } }),
-                  ...(secret && { beforeNewApprovalRequest: () => secret.beforeCreate(ctx.host) }),
-                  jwk: key,
-                  host: ctx.host,
-                  permissions: request,
-                  openkeyHost,
-                  expiry: expiryCap === undefined ? undefined : openKeyExpiryParam(expiryCap),
-                  noPopup: options.popup === false,
-                  paste: options.paste,
-                  ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } }),
-                  approvalStep: { step: index + 1, of: groups.length },
-                  ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
-                  ...(renewalLeaseSeconds === undefined ? {} : {
-                    renewalLeaseSeconds,
-                    ...(sensitive ? {} : { renewalPurpose: "standing" as const }),
-                  }),
-                });
+            const checkAlreadySatisfied = async (): Promise<boolean> => {
+              if (options.fresh) return false;
+              const fresh = await readProfileSnapshot(ctx.profile);
+              if (!fresh.profile || fresh.profile.authSignedOut === true) return false;
+              if (!fresh.session || !fresh.key || keyToDID(fresh.key) !== expectedKeyDid) return false;
+              const refreshed = await ensureAuthenticated(ctx);
+              if (refreshed.hasRuntimePermissions(request)) {
+                node = refreshed;
+                return true;
               }
-              seen.result = delegationData;
+              return false;
+            };
+            let committedInCoordination = false;
+            let satisfiedInCoordination = false;
+            let coordinatedGrant: StagedOpenKeyGrant | undefined;
+            let activeSeen: { result?: object } | undefined;
+            const commitCollectedGrant = async (delegationData: Record<string, unknown>): Promise<void> => {
+              if (activeSeen) activeSeen.result = delegationData;
               const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
-              // The lease was verified against this grant and admitted at the node when the result was collected.
               const renewal = approvalRenewalOf(delegationData);
               if (renewal !== undefined) grantRenewals.set(approval.delegation, renewal);
-              if (keyOnlyOpenKey && index === 0) {
-                bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
-              }
-              return approval.delegation;
-            });
-            if (bootstrapSessionData) {
-              const bootstrapProfile: ProfileConfig = {
-                ...profile,
-                posture: profile.posture ?? "owner-openkey",
-                sessionDid: profile.sessionDid ?? profile.did,
-                authMethod: "openkey",
-                spaceId: delegation.spaceId,
-                ...(typeof bootstrapSessionData.ownerDid === "string"
-                  ? { ownerDid: bootstrapSessionData.ownerDid }
-                  : {}),
+              const staged: StagedOpenKeyGrant = {
+                delegation: approval.delegation,
+                effective: permissionsFromDelegation(approval.delegation),
+                renewal,
               };
-              await commitLogin(ctx.profile, initialSnapshot!, {
-                key,
-                session: bootstrapSessionData,
-                profile: bootstrapProfile,
-                durable: true,
+              const freshSnapshot = await readProfileSnapshot(ctx.profile);
+              if (!freshSnapshot.profile || freshSnapshot.profile.authSignedOut === true ||
+                !freshSnapshot.key || keyToDID(freshSnapshot.key) !== expectedKeyDid) {
+                throw new CLIError(
+                  "AUTH_REQUIRED",
+                  `Profile "${ctx.profile}" was signed out or rotated its key while the approval request was in progress. Nothing was saved.`,
+                  ExitCode.AUTH_REQUIRED,
+                );
+              }
+              let needsRuntimeInstall = freshSnapshot.session !== null;
+              if (!needsRuntimeInstall) {
+                const bootstrapSessionData = renewal ? { ...approval.session, renewal } : approval.session;
+                const bootstrapProfile: ProfileConfig = {
+                  ...freshSnapshot.profile,
+                  posture: freshSnapshot.profile.posture ?? "owner-openkey",
+                  sessionDid: freshSnapshot.profile.sessionDid ?? freshSnapshot.profile.did,
+                  authMethod: "openkey",
+                  spaceId: approval.delegation.spaceId,
+                  ...(typeof bootstrapSessionData.ownerDid === "string"
+                    ? { ownerDid: bootstrapSessionData.ownerDid }
+                    : {}),
+                };
+                try {
+                  await commitLogin(ctx.profile, freshSnapshot, {
+                    key,
+                    session: bootstrapSessionData,
+                    profile: bootstrapProfile,
+                    durable: true,
+                  });
+                  await completeApprovalResult(ctx.profile, approval.delegation);
+                  node = await ensureAuthenticated(ctx);
+                  committedInCoordination = true;
+                  coordinatedGrant = staged;
+                  return;
+                } catch (commitError) {
+                  if (!(commitError instanceof CLIError) || commitError.code !== "PROFILE_CHANGED_DURING_LOGIN") {
+                    throw commitError;
+                  }
+                  // Another concurrent grant may have established the base session; re-read fresh state and verify key/logout fence.
+                  const afterRace = await readProfileSnapshot(ctx.profile);
+                  if (!afterRace.profile || afterRace.profile.authSignedOut === true ||
+                    !afterRace.key || keyToDID(afterRace.key) !== expectedKeyDid || !afterRace.session) {
+                    throw commitError;
+                  }
+                  needsRuntimeInstall = true;
+                }
+              }
+              if (needsRuntimeInstall) {
+                node = await ensureAuthenticated(ctx);
+                if (!options.fresh && node.hasRuntimePermissions(request)) {
+                  await completeApprovalResult(ctx.profile).catch(() => undefined);
+                  satisfiedInCoordination = true;
+                  committedInCoordination = true;
+                  return;
+                }
+                await activateAndStoreOpenKeyGrants(
+                  ctx.profile,
+                  ctx.host,
+                  node,
+                  [staged],
+                  options.manifest ? "manifest" : "cli",
+                );
+                committedInCoordination = true;
+                coordinatedGrant = staged;
+              }
+            };
+
+            let delegation: PortableDelegation | undefined;
+            try {
+              delegation = await refusing({ profileName: ctx.profile, key, storedKey: key }, async (seen) => {
+                activeSeen = seen;
+                let delegationData: Record<string, unknown>;
+                if (options.device) {
+                  const approval = await acquireDeviceDelegation({
+                    sessionDid: keyToDID(key),
+                    jwk: key,
+                    nodeOrigin: ctx.host,
+                    shareOrigin: DEFAULT_SHARE_ORIGIN,
+                    permissions: request,
+                    expiry: parseRequestedExpiry(expiryOption ?? "7d"),
+                    expectedOwner: pinnedOwner(profile),
+                    profileName: ctx.profile,
+                    ownerProfile: ownerProfileFor(ctx.profile, profile),
+                    openkeyHost: resolveDeviceApiHost(profile),
+                  });
+                  declined.push(...approval.declined);
+                  delegationData = approval.session;
+                } else {
+                  delegationData = await startAuthFlow(profile.did, {
+                    profileName: ctx.profile,
+                    expectedOwner,
+                    startedAtMs,
+                    alreadySatisfied: options.fresh ? undefined : checkAlreadySatisfied,
+                    onApprovalCollected: commitCollectedGrant,
+                    ...(present && {
+                      onApprovalRequest: async ({ approvalUrl }) => {
+                        createdUrl = present!(approvalUrl);
+                        if (secret!.open && !openedBrowser) {
+                          openedBrowser = true;
+                          if (!(await tryOpenBrowser(createdUrl))) warnBrowserNotOpened();
+                        }
+                      },
+                    }),
+                    ...(secret && { beforeNewApprovalRequest: () => secret.beforeCreate(ctx.host) }),
+                    jwk: key,
+                    host: ctx.host,
+                    permissions: request,
+                    openkeyHost,
+                    expiry: expiryCap === undefined ? undefined : openKeyExpiryParam(expiryCap),
+                    noPopup: options.popup === false,
+                    paste: options.paste,
+                    ...(deadlineMs === undefined ? {} : { approvalWait: { deadlineMs, step: index + 1, of: groups.length } }),
+                    approvalStep: { step: index + 1, of: groups.length },
+                    ...(grantLinkOptsIn ? { expiryChangeable: true } : {}),
+                    ...(renewalLeaseSeconds === undefined ? {} : {
+                      renewalLeaseSeconds,
+                      ...(sensitive ? {} : { renewalPurpose: "standing" as const }),
+                    }),
+                  });
+                }
+                seen.result = delegationData;
+                if (committedInCoordination) {
+                  return coordinatedGrant?.delegation;
+                }
+                if (!options.device) {
+                  await commitCollectedGrant(delegationData);
+                  return coordinatedGrant?.delegation;
+                }
+                const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
+                // The lease was verified against this grant and admitted at the node when the result was collected.
+                const renewal = approvalRenewalOf(delegationData);
+                if (renewal !== undefined) grantRenewals.set(approval.delegation, renewal);
+                return approval.delegation;
               });
-              await completeApprovalResult(ctx.profile, delegation);
-              node = await ensureAuthenticated(ctx);
+            } catch (error) {
+              if (error instanceof ApprovalAlreadySatisfiedError) {
+                satisfiedInCoordination = true;
+              } else {
+                throw error;
+              }
             }
-            grants.push({ delegation, effective: permissionsFromDelegation(delegation), renewal: grantRenewals.get(delegation) });
+            if (satisfiedInCoordination) continue;
+            if (committedInCoordination && coordinatedGrant) {
+              grants.push(coordinatedGrant);
+              continue;
+            }
+            if (!delegation) continue;
+            // Device-auth path (no approval-request coordination): commit using a fresh snapshot.
+            const staged: StagedOpenKeyGrant = {
+              delegation,
+              effective: permissionsFromDelegation(delegation),
+              renewal: grantRenewals.get(delegation),
+            };
+            grants.push(staged);
+            uncommittedGrants.push(staged);
           }
           if (!node) node = await ensureAuthenticated(ctx);
-          const runtimeGrants = keyOnlyOpenKey ? grants.slice(1) : grants;
-          await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, runtimeGrants, options.manifest ? "manifest" : "cli");
+          if (uncommittedGrants.length > 0) {
+            await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, uncommittedGrants, options.manifest ? "manifest" : "cli");
+          }
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
           reportDeclined(declined);
+          if (delegationCids.length === 0) {
+            const grant = { changed: false, missing: [], added: [] };
+            if (secret) return await secret.reportAccess(node, grant);
+            outputJson(grant);
+            return;
+          }
           const grant = {
-            changed: delegationCids.length > 0,
+            changed: true,
             added: grants.flatMap(({ effective }) => effective),
             delegationCid: delegationCids[0],
             delegationCids,
@@ -1257,7 +1380,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           const pending = approvalPendingOf(error);
           if (pending) {
             const approvalUrl = createdUrl ?? present(pending.approvalUrl);
-            if (secret.open && createdUrl && !(await tryOpenBrowser(approvalUrl))) warnBrowserNotOpened();
+            if (secret.open && !openedBrowser && createdUrl && !(await tryOpenBrowser(approvalUrl))) warnBrowserNotOpened();
             return handleError(new CLIError(error.code, error.message, error.exitCode, {
               ...error.metadata,
               pending: { ...pending, approvalUrl },
@@ -2055,6 +2178,32 @@ async function activateAndStoreOpenKeyGrants(
   })));
   for (const { delegation } of grants) await node.useRuntimeDelegation(delegation);
   await ProfileManager.withLock(profileName, async () => {
+    const current = await ProfileManager.getProfile(profileName);
+    if (current.authSignedOut === true) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `Profile "${profileName}" was signed out while the grant was in flight; nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
+    }
+    try {
+      await lstat(join(profilePath(profileName), REPLICA_LOGOUT_PENDING_FILE));
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `A durable logout started on profile "${profileName}" while the grant was in flight; nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
+    } catch (error) {
+      if (!(typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ENOENT")) throw error;
+    }
+    const storedKey = await ProfileManager.getKey(profileName);
+    if (!storedKey) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `Profile "${profileName}" lost its signing key while the grant was in flight; nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
+    }
     for (const { delegation, effective } of grants) {
       await appendGrantHistory(profileName, {
         addedCaps: effective,
@@ -2065,7 +2214,7 @@ async function activateAndStoreOpenKeyGrants(
     }
     // A stored record for the same CID that carries a request binding is kept.
     await appendAdditionalDelegations(profileName, records);
-  });
+  }, { timeoutMs: 15_000 });
   for (const { delegation } of grants) await completeApprovalResult(profileName, delegation);
 }
 

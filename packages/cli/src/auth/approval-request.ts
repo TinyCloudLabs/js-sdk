@@ -1,5 +1,5 @@
 import { createECDH, createHash, createPrivateKey, randomBytes, randomUUID, sign } from "node:crypto";
-import { open, rm } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -7,13 +7,14 @@ import { tryOpenBrowser } from "../lib/browser.js";
 import { normalizePkhIdentifier } from "../lib/space.js";
 import { additionalDelegationsPath, profilePath } from "@tinycloud/operations/state";
 import { checkApprovalResultBinding, createApprovalRequest, DEFAULT_LINKS_API_ORIGIN, LINK_TYPE_SPECS, signerFromJwk, type ApprovalRenewal, type Ed25519PrivateJwk, type LinkRecord, type OpenKeyApprovalRequestV1 } from "@tinycloud/share-envelope/links";
-import { principalDidEquals, type AuthDelegationArtifact, type AuthRequestArtifact, type PermissionEntry } from "@tinycloud/node-sdk";
+import { principalDidEquals, REPLICA_LOGOUT_PENDING_FILE, type AuthDelegationArtifact, type AuthRequestArtifact, type PermissionEntry } from "@tinycloud/node-sdk";
 import { canonicalizeRecapCaveats, parseSignedCompactUcanAttenuation } from "@tinycloud/sdk-core";
 import { admitOwnerRenewalLease, RENEWAL_LEASE_ORIGINAL_EXPIRED, RENEWAL_RENEWER_CHANGED } from "@tinycloud/sdk-core/delegations/renewal";
 import { RENEWAL_ADMISSION_LEAD_MS, verifyOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal-receipt";
 import { ProfileManager } from "../config/profiles.js";
 import { readJson, writeJsonDurable, syncAuthCredentialFiles } from "../config/storage.js";
 import { DEFAULT_OPENKEY_HOST, DEFAULT_OPENKEY_DEVICE_API_HOST, ExitCode } from "../config/constants.js";
+import type { ProfileConfig } from "../config/types.js";
 import { CLIError } from "../output/errors.js";
 import { loadAdditionalDelegations } from "../lib/permissions.js";
 import * as commandGrants from "../lib/permissions.js";
@@ -26,6 +27,24 @@ import { canonicalJson, parseRequestedExpiry, sameLoginSpace, verifyScopedLogin 
 import { APPROVAL_POLL_INTERVAL_MS, approvalLimitMs, approvalPendingError, approvalRequestTimeoutMs, firstCheckTimeoutMs, type ApprovalWait } from "./approval-wait.js";
 import { safeRerunPhrase } from "./next-line.js";
 import { ownerLinkNotice } from "./owner-notice.js";
+import {
+  approvalMatchHash,
+  CoordLockTimeoutError,
+  evictApprovalRetirement,
+  lookupApprovalRetirement,
+  recordApprovalRetirement,
+  retirementError,
+  withApprovalMatchLock,
+  type ApprovalRetirementCode,
+} from "./approval-coordination.js";
+
+/** Thrown internally when a concurrent caller already installed the requested grant. */
+export class ApprovalAlreadySatisfiedError extends Error {
+  constructor() {
+    super("Approval request was already satisfied by an installed grant.");
+    this.name = "ApprovalAlreadySatisfiedError";
+  }
+}
 
 interface PendingApproval {
   version: 1;
@@ -208,10 +227,12 @@ export async function commitApprovalCommand(profile: string, approval: object,
   }, { requireProfile: true });
 }
 
+const PENDING_LOCK_TIMEOUT_MS = 15_000;
+
 function invalid(message: string): CLIError {
   return new CLIError("APPROVAL_RESULT_INVALID", message, ExitCode.PERMISSION_DENIED);
 }
-function configuredOrigin(value: string, label: string): string {
+export function configuredOrigin(value: string, label: string): string {
   let url: URL;
   try { url = new URL(value); } catch { throw invalid(`${label} must be an origin.`); }
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
@@ -246,30 +267,38 @@ async function updatePending(profile: string, update: (pending: PendingApproval[
   await ProfileManager.withLock(profile, async () => {
     const directory = await ProfileManager.ensureProfileDir(profile);
     const path = join(directory, STATE_FILE);
-    await writePending(path, update(await readJson<PendingApproval[]>(path) ?? []));
-  }, { requireProfile: true });
+    const before = await readJson<PendingApproval[]>(path) ?? [];
+    const after = update(before);
+    await writePending(path, after);
+  }, { requireProfile: true, timeoutMs: PENDING_LOCK_TIMEOUT_MS });
+}
+
+function isPendingEntryActive(entry: PendingApproval, now: number): boolean {
+  // An invitation request an earlier release kept here is no login request (share invitations are approved in @tinycloud/operations now).
+  if (entry.request.context !== undefined) return false;
+  // A code-handoff request (`--paste --renew`) that holds its own key (a rotation's staged key) and never got an answer goes, with
+  // that key, once no result can be served for it any more: its expiry plus OpenKey's result retention.
+  if (entry.request.resultDelivery === "code" && entry.signingKey !== undefined && entry.resultRef === undefined &&
+    entry.resultEnvelope === undefined && entry.command === undefined && lapsedPastRetention(entry, now)) return false;
+  // A saved command remains recoverable until its child expires, independently of transport retention.
+  const expiry = entry.command ? entry.command.result.expiry : entry.resultExpiresAt;
+  return expiry === undefined || !(Date.parse(expiry) <= now);
 }
 
 async function activePending(profile: string): Promise<PendingApproval[]> {
   const path = join(profilePath(profile), STATE_FILE);
-  if (!(await readJson<PendingApproval[]>(path))?.length) return [];
+  const raw = await readJson<PendingApproval[]>(path);
+  if (!raw?.length) return [];
+  const now = Date.now();
+  // Lock-free fast path when nothing needs pruning (approval-pending.json is replaced atomically).
+  if (raw.every((entry) => isPendingEntryActive(entry, now))) return raw;
   return ProfileManager.withLock(profile, async () => {
     const entries = await readJson<PendingApproval[]>(path) ?? [];
-    const now = Date.now();
-    const active = entries.filter((entry) => {
-      // An invitation request an earlier release kept here is no login request (share invitations are approved in @tinycloud/operations now).
-      if (entry.request.context !== undefined) return false;
-      // A code-handoff request (`--paste --renew`) that holds its own key (a rotation's staged key) and never got an answer goes, with
-      // that key, once no result can be served for it any more: its expiry plus OpenKey's result retention.
-      if (entry.request.resultDelivery === "code" && entry.signingKey !== undefined && entry.resultRef === undefined &&
-        entry.resultEnvelope === undefined && entry.command === undefined && lapsedPastRetention(entry, now)) return false;
-      // A saved command remains recoverable until its child expires, independently of transport retention.
-      const expiry = entry.command ? entry.command.result.expiry : entry.resultExpiresAt;
-      return expiry === undefined || !(Date.parse(expiry) <= now);
-    });
+    const lockNow = Date.now();
+    const active = entries.filter((entry) => isPendingEntryActive(entry, lockNow));
     if (active.length !== entries.length) await writePending(path, active);
     return active;
-  }, { requireProfile: true });
+  }, { requireProfile: true, timeoutMs: PENDING_LOCK_TIMEOUT_MS });
 }
 
 export async function pendingApprovalKey(profile: string): Promise<Ed25519PrivateJwk | undefined> {
@@ -378,43 +407,68 @@ async function post(entry: PendingApproval, action: "discover" | "fetch" | "ack"
     body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
   });
 }
-async function throwRemoteError(profile: string, entry: PendingApproval, response: Response, action: "discover" | "fetch"): Promise<never> {
+type RetireCallback = (
+  entry: PendingApproval,
+  code: ApprovalRetirementCode,
+  exitCode: number,
+  buildError: () => CLIError,
+) => Promise<never>;
+
+async function throwRemoteError(
+  profile: string,
+  entry: PendingApproval,
+  response: Response,
+  action: "discover" | "fetch",
+  retire?: RetireCallback,
+  checkSatisfied?: () => Promise<boolean>,
+): Promise<never> {
   const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
   const code = typeof body?.code === "string" ? body.code : "";
   if (code === "expired_request" && body?.status === "denied") {
     // OpenKey answers a declined request like an expired one (HTTP 410 `expired_request`, openkey apps/api/src/services/approval-results.ts:86-91) and adds `status: "denied"`.
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError(
+    const build = () => new CLIError(
       "APPROVAL_REQUEST_DECLINED",
       `The owner declined the OpenKey approval request for profile "${profile}". Nothing was shared and no session was saved.`,
       ExitCode.PERMISSION_DENIED,
       { hint: `If the owner changes their mind, run ${safeRerunPhrase()} to create a new approval link.` },
     );
+    if (retire) await retire(entry, "APPROVAL_REQUEST_DECLINED", ExitCode.PERMISSION_DENIED, build);
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw build();
   }
   if (code === "expired_request") {
+    if (retire) {
+      await retire(entry, "APPROVAL_REQUEST_EXPIRED", ExitCode.AUTH_REQUIRED, () => expiredRequestError(profile, true));
+    }
     throw await expiredRequest(profile, entry, true);
   }
   if (code === "expired_result") {
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
-    throw new CLIError(
+    const build = () => new CLIError(
       "APPROVAL_RESULT_EXPIRED",
       `The approved OpenKey result for profile "${profile}" expired before it was saved and has been cleared.`,
       ExitCode.AUTH_REQUIRED,
       { hint: `Run ${safeRerunPhrase()} to request a fresh approval.` },
     );
+    if (retire) await retire(entry, "APPROVAL_RESULT_EXPIRED", ExitCode.AUTH_REQUIRED, build);
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw build();
   }
   if (code === "acknowledged") {
+    if (checkSatisfied && await checkSatisfied()) throw new ApprovalAlreadySatisfiedError();
     throw new CLIError("APPROVAL_RESULT_ACKNOWLEDGED", "OpenKey has acknowledged this result; its local commit may already be complete.", ExitCode.PENDING);
   }
   if (code === "not_found") {
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
     const noun = action === "discover" ? "request" : "result";
-    throw new CLIError(
-      action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND",
+    const errCode: ApprovalRetirementCode = action === "discover" ? "APPROVAL_REQUEST_NOT_FOUND" : "APPROVAL_RESULT_NOT_FOUND";
+    const build = () => new CLIError(
+      errCode,
       `The previous OpenKey approval ${noun} for profile "${profile}" is no longer on OpenKey (expired or cleaned up) and has been cleared.`,
       ExitCode.AUTH_REQUIRED,
       { hint: `Run ${safeRerunPhrase()} to create a new approval link.` },
     );
+    if (retire) await retire(entry, errCode, ExitCode.AUTH_REQUIRED, build);
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+    throw build();
   }
   if (code === "ack_conflict") throw invalid("OpenKey rejected a conflicting approval ACK intent.");
   if (code === "request_binding" || code === "invalid_proof") {
@@ -743,7 +797,7 @@ async function showApprovalLink(options: AuthFlowOptions, entry: PendingApproval
   const owner = linkOwner(entry);
   // With a deadline the pending exit (8) that follows carries the notice, before its Next line.
   const ownerNotice = owner === undefined || options.approvalWait !== undefined ? undefined : ownerLinkNotice(options.profileName, owner);
-  options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
+  await options.onApprovalRequest?.({ approvalUrl: entry.approvalUrl, requestId: entry.requestId, expiresAt: entry.requestExpiresAt, ...(ownerNotice === undefined ? {} : { ownerNotice }) });
   if (!options.onApprovalRequest) {
     console.error(`Approve this request in OpenKey (open the complete link):\n${entry.approvalUrl}\nThe link is valid until ${entry.requestExpiresAt}.\n${ownerNotice === undefined ? "" : `${ownerNotice}\n`}`);
   }
@@ -752,16 +806,9 @@ async function showApprovalLink(options: AuthFlowOptions, entry: PendingApproval
   }
 }
 
-/**
- * An approval request that expired before anyone approved it. Production OpenKey answers a discover after the
- * request's expiry with 400 invalid_request unless the request was approved, in which case it serves the result until
- * its retention ends; so an entry that holds no result may be dropped once OpenKey says so, or once the retention has
- * passed, and the next run makes a new request. `drop: false` leaves it in place for a run that may still ask OpenKey.
- */
-async function expiredRequest(profile: string, entry: PendingApproval, drop: boolean): Promise<CLIError> {
+function expiredRequestError(profile: string, drop: boolean): CLIError {
   const rerun = safeRerunPhrase();
   if (drop) {
-    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
     return new CLIError(
       "APPROVAL_REQUEST_EXPIRED",
       `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
@@ -775,6 +822,19 @@ async function expiredRequest(profile: string, entry: PendingApproval, drop: boo
     ExitCode.AUTH_REQUIRED,
     { hint: `Run ${rerun} to check once more or start a new link once OpenKey confirms expiry.` },
   );
+}
+
+/**
+ * An approval request that expired before anyone approved it. Production OpenKey answers a discover after the
+ * request's expiry with 400 invalid_request unless the request was approved, in which case it serves the result until
+ * its retention ends; so an entry that holds no result may be dropped once OpenKey says so, or once the retention has
+ * passed, and the next run makes a new request. `drop: false` leaves it in place for a run that may still ask OpenKey.
+ */
+async function expiredRequest(profile: string, entry: PendingApproval, drop: boolean): Promise<CLIError> {
+  if (drop) {
+    await updatePending(profile, (items) => items.filter((item) => item.requestId !== entry.requestId));
+  }
+  return expiredRequestError(profile, drop);
 }
 
 /** OpenKey's answer to a discover for a request past its expiry: HTTP 400 invalid_request ("invalid or expired"), not expired_request. */
@@ -805,7 +865,13 @@ async function openKeySaysExpired(entry: PendingApproval, signingKey: Ed25519Pri
  * unavailable", which a re-run resumes from the saved reference, never as a pending approval.
  * `reached` says OpenKey answered the last attempt (the request is still open); otherwise it could not be asked.
  */
-async function pauseBetweenAttempts(profile: string, entry: PendingApproval, approvalWait: ApprovalWait | undefined, reached = false): Promise<void> {
+async function pauseBetweenAttempts(
+  profile: string,
+  entry: PendingApproval,
+  approvalWait: ApprovalWait | undefined,
+  reached = false,
+  retire?: RetireCallback,
+): Promise<void> {
   if (!approvalWait) {
     await wait(2000);
     return;
@@ -820,10 +886,89 @@ async function pauseBetweenAttempts(profile: string, entry: PendingApproval, app
     }
     // OpenKey could not be asked (a network failure) and the link has run out: never hand out a dead link as pending.
     // The entry stays until no result can be served for it any more, since one approved just before the expiry may be.
-    if (!reached && now() >= Date.parse(entry.requestExpiresAt)) throw await expiredRequest(profile, entry, lapsedPastRetention(entry, now()));
+    if (!reached && now() >= Date.parse(entry.requestExpiresAt)) {
+      const drop = lapsedPastRetention(entry, now());
+      if (drop && retire) {
+        await retire(entry, "APPROVAL_REQUEST_EXPIRED", ExitCode.AUTH_REQUIRED, () => expiredRequestError(profile, true));
+      }
+      throw await expiredRequest(profile, entry, drop);
+    }
     throw pendingApproval(entry, approvalWait, false, profile);
   }
   await (approvalWait.sleep ?? ((ms: number) => wait(ms)))(Math.min(APPROVAL_POLL_INTERVAL_MS, remaining));
+}
+
+function findMatchingPending(
+  entries: readonly PendingApproval[],
+  criteria: {
+    readonly spec: Omit<OpenKeyApprovalRequestV1, "resultEncryptionPublicJwk">;
+    readonly apiOrigin: string;
+    readonly linkApiOrigin: string;
+    readonly openkeyOrigin: string;
+    readonly expectedOwner?: string;
+    readonly commandIntent?: string;
+    readonly signingKey: Ed25519PrivateJwk;
+  },
+): PendingApproval[] {
+  return entries.filter((item) => {
+    if (item.commandIntent !== criteria.commandIntent) return false;
+    const { resultEncryptionPublicJwk: _, permissions: priorPermissions, ...prior } = item.request;
+    const { permissions: nextPermissions, ...next } = criteria.spec;
+    if (canonicalJson(prior) !== canonicalJson(next) || item.apiOrigin !== criteria.apiOrigin ||
+      item.linkApiOrigin !== criteria.linkApiOrigin || item.openkeyOrigin !== criteria.openkeyOrigin ||
+      priorPermissions.length !== nextPermissions.length) return false;
+    // Saving the first signed result resolves logical space names to its owner.
+    // Compare that spelling only after re-verifying the original encrypted result.
+    let owner: string | undefined;
+    try { owner = item.resultEnvelope ? verifyPendingResult(item, criteria.signingKey).session.ownerDid : item.expectedOwner; }
+    catch (error) {
+      if (error instanceof CLIError && error.code === "AUTH_EXPIRED") return false;
+      throw error;
+    }
+    if ((item.expectedOwner !== undefined || criteria.expectedOwner !== undefined) &&
+      (!owner || !criteria.expectedOwner || normalizePkhIdentifier(owner) !== normalizePkhIdentifier(criteria.expectedOwner))) return false;
+    return priorPermissions.every(({ space, ...permission }, index) => {
+      const { space: nextSpace, ...nextPermission } = nextPermissions[index]!;
+      return canonicalJson(permission) === canonicalJson(nextPermission) &&
+        (owner ? sameLoginSpace(space, nextSpace, owner) : space === nextSpace);
+    });
+  });
+}
+
+async function classifyDuplicateDiscover(
+  entry: PendingApproval,
+  response: Response,
+  nowMs: number,
+): Promise<
+  | { readonly kind: "pending" }
+  | { readonly kind: "approved"; readonly resultRef: string; readonly expiresAt: string }
+  | { readonly kind: "dead"; readonly code: ApprovalRetirementCode; readonly exitCode: number }
+  | { readonly kind: "unknown" }
+> {
+  if (response.status === 202) return { kind: "pending" };
+  if (response.ok) {
+    const found = await response.json().catch(() => null) as { resultRef?: unknown; expiresAt?: unknown } | null;
+    if (typeof found?.resultRef === "string" && /^[A-Za-z0-9_-]{20,128}$/.test(found.resultRef) &&
+      typeof found.expiresAt === "string" && Number.isFinite(Date.parse(found.expiresAt))) {
+      return { kind: "approved", resultRef: found.resultRef, expiresAt: found.expiresAt };
+    }
+    return { kind: "unknown" };
+  }
+  if (await discoverRefusedAsExpired(entry, response, nowMs)) {
+    return { kind: "dead", code: "APPROVAL_REQUEST_EXPIRED", exitCode: ExitCode.AUTH_REQUIRED };
+  }
+  const body = await response.clone().json().catch(() => null) as { code?: unknown; status?: unknown } | null;
+  const code = typeof body?.code === "string" ? body.code : "";
+  if (code === "expired_request" && body?.status === "denied") {
+    return { kind: "dead", code: "APPROVAL_REQUEST_DECLINED", exitCode: ExitCode.PERMISSION_DENIED };
+  }
+  if (code === "expired_request") {
+    return { kind: "dead", code: "APPROVAL_REQUEST_EXPIRED", exitCode: ExitCode.AUTH_REQUIRED };
+  }
+  if (code === "not_found") {
+    return { kind: "dead", code: "APPROVAL_REQUEST_NOT_FOUND", exitCode: ExitCode.AUTH_REQUIRED };
+  }
+  return { kind: "unknown" };
 }
 
 /** Retryable reads never acknowledge or consume. The private result key is synced before the URL is exposed. */
@@ -834,6 +979,10 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
   }
   const signingKey = options.jwk as Ed25519PrivateJwk;
   const approvalWait = options.approvalWait;
+  const clock = approvalWait?.now ?? Date.now;
+  const explicitStartedAt = options.startedAtMs !== undefined;
+  const startedAtMs = options.startedAtMs ?? clock();
+  const startedAtNs = process.hrtime.bigint();
   const codeHandoff = options.paste === true;
   const signer = signerFromJwk(signingKey);
   const openkeyOrigin = configuredOrigin(options.openkeyHost ?? DEFAULT_OPENKEY_HOST, "OpenKey");
@@ -857,60 +1006,118 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
   if (options.commandIntent !== undefined && !/^auth-grant:[0-9a-f]{64}$/.test(options.commandIntent)) {
     throw invalid("Invalid approval command intent.");
   }
-  const matching = (await activePending(profile)).filter((item) => {
-    if (item.commandIntent !== options.commandIntent) return false;
-    const { resultEncryptionPublicJwk: _, permissions: priorPermissions, ...prior } = item.request;
-    const { permissions: nextPermissions, ...next } = spec;
-    if (canonicalJson(prior) !== canonicalJson(next) || item.apiOrigin !== apiOrigin ||
-      item.linkApiOrigin !== linkApiOrigin || item.openkeyOrigin !== openkeyOrigin ||
-      priorPermissions.length !== nextPermissions.length) return false;
-    // Saving the first signed result resolves logical space names to its owner.
-    // Compare that spelling only after re-verifying the original encrypted result.
-    let owner: string | undefined;
-    try { owner = item.resultEnvelope ? verifyPendingResult(item, signingKey).session.ownerDid : item.expectedOwner; }
-    catch (error) {
-      if (error instanceof CLIError && error.code === "AUTH_EXPIRED") return false;
-      throw error;
-    }
-    if ((item.expectedOwner !== undefined || options.expectedOwner !== undefined) &&
-      (!owner || !options.expectedOwner || normalizePkhIdentifier(owner) !== normalizePkhIdentifier(options.expectedOwner))) return false;
-    return priorPermissions.every(({ space, ...permission }, index) => {
-      const { space: nextSpace, ...nextPermission } = nextPermissions[index]!;
-      return canonicalJson(permission) === canonicalJson(nextPermission) &&
-        (owner ? sameLoginSpace(space, nextSpace, owner) : space === nextSpace);
-    });
+
+  const matchCriteria = {
+    spec, apiOrigin, linkApiOrigin, openkeyOrigin,
+    expectedOwner: options.expectedOwner,
+    commandIntent: options.commandIntent,
+    signingKey,
+  };
+  const matchHash = approvalMatchHash({
+    spec, openkeyOrigin, apiOrigin, linkApiOrigin,
+    expectedOwner: options.expectedOwner,
+    commandIntent: options.commandIntent,
   });
-  if (matching.length > 1) throw invalid("Multiple approvals match this command; no result was selected.");
-  let entry: PendingApproval | undefined = matching[0];
-  let isNewRequest = entry === undefined;
-  // The link of a stored request that holds no result and is past its own expiry cannot be approved any more, so it is
-  // never shown again: not inside the result retention (where the request may still be an approval given just before the
-  // expiry, which OpenKey's answer below decides) and not after it. The local clock decides only that the link is withheld;
-  // it is shown after all only if OpenKey reports the request still open (clock skew).
-  // A request past the retention is also decided here (#1016): under --timeout the command ends with exit 3 and the next
-  // run makes the new request (callers pace links by exit code). Without a deadline nobody is waiting on that exit code:
-  // OpenKey is asked once, and if it confirms the request expired unapproved the entry is dropped and a new request is made
-  // in this run. Any other answer (an approved result, still open, no answer) takes the normal path below.
-  const clock = approvalWait?.now ?? Date.now;
-  let locallyExpired = false;
-  if (entry && !entry.resultRef && !entry.resultEnvelope && clock() >= Date.parse(entry.requestExpiresAt)) {
-    locallyExpired = true;
-    if (lapsedPastRetention(entry, clock())) {
-      if (approvalWait) throw await expiredRequest(profile, entry, true);
-      if (await openKeySaysExpired(entry, signingKey)) {
-        const staleRequestId = entry.requestId;
-        await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
-        entry = undefined;
-        isNewRequest = true;
-        locallyExpired = false;
+
+  // Logout & key-identity fence: capture whether this profile began signed in and which key it held.
+  const initialProfile = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
+  const enforceSignedIn = initialProfile !== null && initialProfile.authSignedOut !== true;
+  const initialStoredKey = enforceSignedIn
+    ? await ProfileManager.getKey(profile).catch(() => null) as { x?: unknown } | null
+    : null;
+  const expectedStoredKeyX = typeof initialStoredKey?.x === "string" ? initialStoredKey.x : undefined;
+
+  const assertApprovalProfileLive = async (): Promise<void> => {
+    try {
+      await lstat(join(profilePath(profile), REPLICA_LOGOUT_PENDING_FILE));
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `A durable logout started on profile "${profile}" while the approval request was in progress. Nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
+    } catch (error) {
+      if (!(typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ENOENT")) {
+        throw error;
       }
     }
-  }
+    if (!enforceSignedIn) return;
+    const current = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
+    if (!current || current.authSignedOut === true) {
+      throw new CLIError(
+        "AUTH_REQUIRED",
+        `Profile "${profile}" was signed out while the approval request was in progress. Nothing was saved.`,
+        ExitCode.AUTH_REQUIRED,
+      );
+    }
+    if (expectedStoredKeyX !== undefined) {
+      const currentKey = await ProfileManager.getKey(profile).catch(() => null) as { x?: unknown } | null;
+      if (!currentKey || currentKey.x !== expectedStoredKeyX) {
+        throw new CLIError(
+          "AUTH_REQUIRED",
+          `Profile "${profile}" changed its signing key or signed out while the approval request was in progress. Nothing was saved.`,
+          ExitCode.AUTH_REQUIRED,
+        );
+      }
+    }
+  };
+
+  const checkAlreadySatisfied = async (): Promise<boolean> => {
+    if (!options.alreadySatisfied) return false;
+    await assertApprovalProfileLive();
+    if (!(await options.alreadySatisfied())) return false;
+    // Finish any unacknowledged durable approval result before returning already-satisfied.
+    const currentMatching = findMatchingPending(await activePending(profile), matchCriteria);
+    if (currentMatching.some((item) => item.resultRef && item.resultEnvelope)) {
+      await completeApprovalResult(profile).catch(() => undefined);
+    }
+    return true;
+  };
+
+  const retireEntry: RetireCallback = async (targetEntry, code, exitCode, buildError) => {
+    await assertApprovalProfileLive();
+    const retireLocked = async () => {
+      await assertApprovalProfileLive();
+      const existing = await lookupApprovalRetirement(profile, {
+        matchHash, requestId: targetEntry.requestId, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+      });
+      if (existing.kind === "retired" && existing.record.requestId === targetEntry.requestId) {
+        return { kind: "error" as const, error: retirementError(profile, existing.record) };
+      }
+      if (code === "APPROVAL_REQUEST_NOT_FOUND" || code === "APPROVAL_RESULT_NOT_FOUND") {
+        if (await checkAlreadySatisfied()) return { kind: "satisfied" as const };
+      }
+      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId));
+      await recordApprovalRetirement(profile, {
+        matchHash,
+        requestId: targetEntry.requestId,
+        completedAtMs: clock(),
+        code,
+        exitCode,
+      }, clock());
+      return { kind: "error" as const, error: buildError() };
+    };
+    let outcome: { readonly kind: "satisfied" } | { readonly kind: "error"; readonly error: CLIError };
+    try {
+      outcome = await withApprovalMatchLock(profile, matchHash, retireLocked, {
+        deadlineMs: approvalWait ? approvalLimitMs(approvalWait, false) : undefined,
+        now: clock,
+        sleep: approvalWait?.sleep,
+      });
+    } catch (error) {
+      if (error instanceof CoordLockTimeoutError) throw buildError();
+      throw error;
+    }
+    if (outcome.kind === "satisfied") throw new ApprovalAlreadySatisfiedError();
+    throw outcome.error;
+  };
+
   const createEntry = async (): Promise<PendingApproval> => {
     // The request below is a link at the links API (a per-address daily quota); the entry is written right after.
     // Check the profile folder can be written first so an unwritable folder stops here, before any link is made.
+    await assertApprovalProfileLive();
     await ProfileManager.ensureProfileDir(profile);
     await options.beforeNewApprovalRequest?.();
+    await assertApprovalProfileLive();
     const relay = createECDH("prime256v1");
     relay.generateKeys();
     const request = { ...spec, resultEncryptionPublicJwk: relayPublicJwkOf(relay) };
@@ -918,6 +1125,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     const now = Date.now();
     const created = await createApprovalRequest({ request, issuerKey: signer, apiOrigin: linkApiOrigin, openkeyOrigin, now,
       ...(options.expectedOwner ? { expiresAt: new Date(now + PINNED_OWNER_LINK_LIFE_MS) } : {}) });
+    await assertApprovalProfileLive();
     const profileKey = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
     const fresh: PendingApproval = { version: 1, request, requestId: created.id, bodyCid: created.bodyCid, approvalUrl: created.link,
       requestExpiresAt: created.expiresAt, record: created.record, apiOrigin, linkApiOrigin, openkeyOrigin,
@@ -929,6 +1137,229 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     await updatePending(profile, (items) => [...items, fresh]);
     return fresh;
   };
+
+  // Phase 1: Coordinate create-or-attach ONLY under the per-match coordination lock (never ProfileManager.withLock across network).
+  let entry: PendingApproval | undefined;
+  let siblingEntries: PendingApproval[] = [];
+  let isNewRequest = false;
+  let locallyExpired = false;
+  let alreadyVerifiedLive = false;
+
+  const attachOrCreate = async () => {
+    await assertApprovalProfileLive();
+    if (await checkAlreadySatisfied()) return { kind: "satisfied" as const };
+    const retired = await lookupApprovalRetirement(profile, {
+      matchHash, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+    });
+    if (retired.kind === "retired") return { kind: "retired" as const, record: retired.record };
+    if (retired.kind === "stale") await evictApprovalRetirement(profile, matchHash, clock());
+
+    const matching = findMatchingPending(await activePending(profile), matchCriteria);
+    if (matching.length > 1) {
+      if (options.commandIntent !== undefined) {
+        throw invalid("Multiple approvals match this command; no result was selected.");
+      }
+      // Recover existing duplicate pending records without creating new approvals or touching existing access.
+      const withResult = matching.find((item) => item.resultEnvelope !== undefined) ??
+        matching.find((item) => item.resultRef !== undefined);
+      if (withResult) {
+        return {
+          kind: "attached" as const,
+          entry: withResult,
+          siblingEntries: matching.filter((item) => item.requestId !== withResult.requestId),
+          isNewRequest: false,
+          locallyExpired: false,
+          alreadyVerifiedLive: false,
+        };
+      }
+      const livePending: PendingApproval[] = [];
+      const unknownPending: PendingApproval[] = [];
+      const deadIds = new Set<string>();
+      let deadTerminal: { requestId: string; code: ApprovalRetirementCode; exitCode: number } | undefined;
+      let approvedEntry: PendingApproval | undefined;
+      const probeTimeout = approvalWait ? firstCheckTimeoutMs(approvalWait) : 10_000;
+      for (const candidate of matching) {
+        await assertApprovalProfileLive();
+        let response: Response;
+        try {
+          response = await post(candidate, "discover", signingKey, probeTimeout);
+        } catch {
+          unknownPending.push(candidate);
+          continue;
+        }
+        const status = await classifyDuplicateDiscover(candidate, response, clock());
+        if (status.kind === "approved") {
+          candidate.resultRef = status.resultRef;
+          candidate.resultExpiresAt = status.expiresAt;
+          approvedEntry = candidate;
+          break;
+        }
+        if (status.kind === "pending") {
+          livePending.push(candidate);
+        } else if (status.kind === "dead") {
+          deadIds.add(candidate.requestId);
+          if (!deadTerminal || status.code === "APPROVAL_REQUEST_DECLINED") {
+            deadTerminal = { requestId: candidate.requestId, code: status.code, exitCode: status.exitCode };
+          }
+        } else {
+          unknownPending.push(candidate);
+        }
+      }
+      if (deadIds.size > 0 || approvedEntry !== undefined) {
+        await updatePending(profile, (items) => items
+          .filter((item) => !deadIds.has(item.requestId))
+          .map((item) => approvedEntry && item.requestId === approvedEntry.requestId ? approvedEntry : item));
+      }
+      if (approvedEntry) {
+        return {
+          kind: "attached" as const,
+          entry: approvedEntry,
+          siblingEntries: matching.filter((item) => item.requestId !== approvedEntry!.requestId && !deadIds.has(item.requestId)),
+          isNewRequest: false,
+          locallyExpired: false,
+          alreadyVerifiedLive: false,
+        };
+      }
+      if (livePending.length > 0) {
+        // Keep all still-live duplicates in approval-pending.json so whichever link the owner clicks can be collected.
+        return {
+          kind: "attached" as const,
+          entry: livePending[0]!,
+          siblingEntries: [...livePending.slice(1), ...unknownPending],
+          isNewRequest: false,
+          locallyExpired: false,
+          alreadyVerifiedLive: true,
+        };
+      }
+      if (unknownPending.length > 0) {
+        return {
+          kind: "attached" as const,
+          entry: unknownPending[0]!,
+          siblingEntries: unknownPending.slice(1),
+          isNewRequest: false,
+          locallyExpired: false,
+          alreadyVerifiedLive: false,
+        };
+      }
+      if (deadTerminal) {
+        const record = {
+          matchHash,
+          requestId: deadTerminal.requestId,
+          completedAtMs: clock(),
+          code: deadTerminal.code,
+          exitCode: deadTerminal.exitCode,
+        };
+        await recordApprovalRetirement(profile, record, clock());
+        return { kind: "retired" as const, record };
+      }
+    }
+
+    let current: PendingApproval | undefined = matching[0];
+    let currentLocallyExpired = false;
+    // The link of a stored request that holds no result and is past its own expiry cannot be approved any more, so it is
+    // never shown again: not inside the result retention (where the request may still be an approval given just before the
+    // expiry, which OpenKey's answer below decides) and not after it. The local clock decides only that the link is withheld;
+    // it is shown after all only if OpenKey reports the request still open (clock skew).
+    // A request past the retention is also decided here (#1016): under --timeout the command ends with exit 3 and the next
+    // run makes the new request (callers pace links by exit code). Without a deadline nobody is waiting on that exit code:
+    // OpenKey is asked once, and if it confirms the request expired unapproved the entry is dropped and a new request is made
+    // in this run. Any other answer (an approved result, still open, no answer) takes the normal path below.
+    if (current && !current.resultRef && !current.resultEnvelope && clock() >= Date.parse(current.requestExpiresAt)) {
+      currentLocallyExpired = true;
+      if (lapsedPastRetention(current, clock())) {
+        if (approvalWait) {
+          const expiredId = current.requestId;
+          await updatePending(profile, (items) => items.filter((item) => item.requestId !== expiredId));
+          const record = {
+            matchHash,
+            requestId: expiredId,
+            completedAtMs: clock(),
+            code: "APPROVAL_REQUEST_EXPIRED" as const,
+            exitCode: ExitCode.AUTH_REQUIRED,
+          };
+          await recordApprovalRetirement(profile, record, clock());
+          return { kind: "retired" as const, record };
+        }
+        if (await openKeySaysExpired(current, signingKey)) {
+          const staleRequestId = current.requestId;
+          await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
+          current = undefined;
+          currentLocallyExpired = false;
+        }
+      }
+    }
+
+    if (current) {
+      return {
+        kind: "attached" as const,
+        entry: current,
+        siblingEntries: [] as PendingApproval[],
+        isNewRequest: false,
+        locallyExpired: currentLocallyExpired,
+        alreadyVerifiedLive: false,
+      };
+    }
+
+    if (codeHandoff) {
+      return { kind: "needs_code_create" as const };
+    }
+
+    const fresh = await createEntry();
+    return {
+      kind: "attached" as const,
+      entry: fresh,
+      siblingEntries: [] as PendingApproval[],
+      isNewRequest: true,
+      locallyExpired: false,
+      alreadyVerifiedLive: false,
+    };
+  };
+
+  // Pre-check ProfileManager.ensureProfileDir before taking the lock so unwritable profile dirs fail before any I/O.
+  let phase1: Awaited<ReturnType<typeof attachOrCreate>>;
+  try {
+    phase1 = await withApprovalMatchLock(profile, matchHash, attachOrCreate, {
+      deadlineMs: approvalWait?.deadlineMs,
+      now: clock,
+      sleep: approvalWait?.sleep,
+    });
+  } catch (error) {
+    if (!(error instanceof CoordLockTimeoutError)) throw error;
+    // Caller's deadline elapsed while waiting on another process creating/attaching: check whether state appeared.
+    await assertApprovalProfileLive();
+    if (await checkAlreadySatisfied()) throw new ApprovalAlreadySatisfiedError();
+    const retired = await lookupApprovalRetirement(profile, {
+      matchHash, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+    });
+    if (retired.kind === "retired") throw retirementError(profile, retired.record);
+    const appeared = findMatchingPending(await activePending(profile), matchCriteria);
+    if (appeared.length === 0) {
+      throw new CLIError(
+        "NETWORK_ERROR",
+        "Timed out waiting for another TinyCloud process to create the approval link. Retry the command.",
+        ExitCode.NETWORK_ERROR,
+      );
+    }
+    phase1 = {
+      kind: "attached",
+      entry: appeared[0]!,
+      siblingEntries: appeared.slice(1),
+      isNewRequest: false,
+      locallyExpired: false,
+      alreadyVerifiedLive: false,
+    };
+  }
+
+  if (phase1.kind === "satisfied") throw new ApprovalAlreadySatisfiedError();
+  if (phase1.kind === "retired") throw retirementError(profile, phase1.record);
+  if (phase1.kind === "attached") {
+    entry = phase1.entry;
+    siblingEntries = phase1.siblingEntries;
+    isNewRequest = phase1.isNewRequest;
+    locallyExpired = phase1.locallyExpired;
+    alreadyVerifiedLive = phase1.alreadyVerifiedLive;
+  }
+
   // Set when this run's approval code (or the plain check beside it) already saved the result reference: the result is
   // fetched straight away, with no second status check first.
   let codeCollected = false;
@@ -943,17 +1374,34 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
           `There is no saved approval request for profile "${profile}" that this code could be for, so nothing was saved. Run the same command without a code first: it prints the approval link.`,
           ExitCode.USAGE_ERROR);
       }
-      if (!entry) { entry = await createEntry(); isNewRequest = true; }
+      if (!entry) {
+        entry = await withApprovalMatchLock(profile, matchHash, async () => {
+          const existing = findMatchingPending(await activePending(profile), matchCriteria)[0];
+          if (existing) { isNewRequest = false; return existing; }
+          isNewRequest = true;
+          return createEntry();
+        }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep });
+      }
       await awaitApprovalCode(profile, entry, options, signingKey, input, pasted, isNewRequest);
       codeCollected = entry.resultRef !== undefined;
     } finally {
       input.close();
     }
   }
-  if (!entry) entry = await createEntry();
+  if (!entry) {
+    entry = await withApprovalMatchLock(profile, matchHash, async () => {
+      const existing = findMatchingPending(await activePending(profile), matchCriteria)[0];
+      if (existing) { isNewRequest = false; return existing; }
+      isNewRequest = true;
+      return createEntry();
+    }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep });
+  }
+
   let linkWithheld = false;
   if (!entry.resultRef && !entry.resultEnvelope) {
     if (isNewRequest) {
+      await showApprovalLink(options, entry);
+    } else if (alreadyVerifiedLive) {
       await showApprovalLink(options, entry);
     } else {
       // Confirm a resumed request is still open (HTTP 202) before printing its link on stderr.
@@ -963,92 +1411,224 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     // A new link cannot be approved yet. With a deadline, hand it to the caller at once so it can be sent.
     if (isNewRequest && approvalWait) throw pendingApproval(entry, approvalWait, true, profile);
   }
-  if (!entry.resultEnvelope) {
+
+  // Phase 2: Independent per-caller poll loop (NO coordination lock held!).
+  if (!entry.resultEnvelope && !codeCollected) {
     // An approval not yet discovered gets its first check with the full request limit whatever the deadline (see firstCheckTimeoutMs):
     // the deadline decides only after an answer. An entry that already holds a result reference keeps the old limits and outcomes.
-    let answered = false;
-    let skipDiscover = codeCollected;
+    let answered = alreadyVerifiedLive;
+    const hadResultRefAtStart = entry.resultRef !== undefined;
     for (;;) {
-      if (!skipDiscover) {
-        const firstWait = !answered && entry.resultRef === undefined ? approvalWait : undefined;
-        let response: Response;
-        try { response = await post(entry, "discover", signingKey, firstWait ? firstCheckTimeoutMs(firstWait) : approvalRequestTimeoutMs(approvalWait, entry.resultRef !== undefined)); }
-        catch (error) {
-          // No answer at all within the first check's full limit: OpenKey is not reachable. That is not "still pending".
-          if (firstWait && error instanceof Error && error.name === "TimeoutError") {
-            // The hint is set here so the generic network hint (about the TinyCloud node profile) is not attached.
-            throw new CLIError("NETWORK_ERROR", `OpenKey did not answer the approval status check within ${Math.round(firstCheckTimeoutMs(firstWait) / 1000)} seconds. The approval request is saved: run the same command again.`, ExitCode.NETWORK_ERROR,
-              { hint: "The saved approval request resumes on the next run; no new link is needed." });
-          }
-          await pauseBetweenAttempts(profile, entry, approvalWait);
-          continue;
-        }
-        answered = true;
-        if (response.status === 202) {
-          // OpenKey still holds the request open although this clock says it expired (clock skew): its link is live after all.
-          if (linkWithheld) {
-            linkWithheld = false;
-            await showApprovalLink(options, entry);
-          }
-          await pauseBetweenAttempts(profile, entry, approvalWait, true);
-          continue;
-        }
-        if (!response.ok && await discoverRefusedAsExpired(entry, response, (approvalWait?.now ?? Date.now)())) {
-          throw await expiredRequest(profile, entry, true);
-        }
-        if (!response.ok) await throwRemoteError(profile, entry, response, "discover");
-        let discovered: { resultRef?: unknown; expiresAt?: unknown };
-        try { discovered = await response.json() as { resultRef?: unknown; expiresAt?: unknown }; } catch (error) {
-          // Under --timeout a body the request cap or the connection cut off is a network failure like a lost request,
-          // but OpenKey did answer (200): it is reached, so the expiry check does not apply.
-          if (!approvalWait || !bodyCutOff(error)) throw error;
-          await pauseBetweenAttempts(profile, entry, approvalWait, true);
-          continue;
-        }
-        if (typeof discovered.resultRef !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(discovered.resultRef) ||
-          typeof discovered.expiresAt !== "string" || !Number.isFinite(Date.parse(discovered.expiresAt))) {
-          throw invalid("Invalid approval result reference.");
-        }
-        entry.resultRef = discovered.resultRef;
-        entry.resultExpiresAt = discovered.expiresAt;
-        await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+      await assertApprovalProfileLive();
+      // Lock-free observation of sibling state changes (disappearance -> retirement or already-satisfied; result -> jump to Phase 3).
+      const currentEntries = await activePending(profile);
+      const liveEntry = currentEntries.find((item) => item.requestId === entry!.requestId);
+      if (!liveEntry) {
+        await assertApprovalProfileLive();
+        const retired = await lookupApprovalRetirement(profile, {
+          matchHash, requestId: entry.requestId, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+        });
+        if (retired.kind === "retired") throw retirementError(profile, retired.record);
+        if (await checkAlreadySatisfied()) throw new ApprovalAlreadySatisfiedError();
+        // Sibling may be mid-commit under the per-match lock; re-check once after joining the lock briefly.
+        const recheck = await withApprovalMatchLock(profile, matchHash, async () => {
+          await assertApprovalProfileLive();
+          const ret = await lookupApprovalRetirement(profile, {
+            matchHash, requestId: entry!.requestId, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+          });
+          if (ret.kind === "retired") return { kind: "retired" as const, record: ret.record };
+          if (await checkAlreadySatisfied()) return { kind: "satisfied" as const };
+          return { kind: "missing" as const };
+        }, { deadlineMs: approvalWait ? approvalLimitMs(approvalWait, false) : undefined, now: clock, sleep: approvalWait?.sleep })
+          .catch((error) => {
+            if (error instanceof CoordLockTimeoutError) return { kind: "missing" as const };
+            throw error;
+          });
+        if (recheck.kind === "retired") throw retirementError(profile, recheck.record);
+        if (recheck.kind === "satisfied") throw new ApprovalAlreadySatisfiedError();
+      } else if (liveEntry.resultEnvelope !== undefined || (!hadResultRefAtStart && liveEntry.resultRef !== undefined)) {
+        entry = liveEntry;
+        break;
       }
-      skipDiscover = false;
-      let fetched: Response;
-      try { fetched = await post(entry, "fetch", signingKey, approvalRequestTimeoutMs(approvalWait, true)); } catch {
-        // The owner approved: collect past the deadline, paced, for a bounded grace.
-        if (approvalWait) await pauseBetweenAttempts(profile, entry, approvalWait);
+
+      if (alreadyVerifiedLive) {
+        alreadyVerifiedLive = false;
+        await pauseBetweenAttempts(profile, entry, approvalWait, true, retireEntry);
+        await assertApprovalProfileLive();
         continue;
       }
-      if (!fetched.ok) await throwRemoteError(profile, entry, fetched, "fetch");
-      let result: Record<string, unknown>;
-      try { result = await fetched.json() as Record<string, unknown>; } catch (error) {
+
+      const firstWait = !answered && entry.resultRef === undefined ? approvalWait : undefined;
+      let response: Response;
+      try { response = await post(entry, "discover", signingKey, firstWait ? firstCheckTimeoutMs(firstWait) : approvalRequestTimeoutMs(approvalWait, entry.resultRef !== undefined)); }
+      catch (error) {
+        // No answer at all within the first check's full limit: OpenKey is not reachable. That is not "still pending".
+        if (firstWait && error instanceof Error && error.name === "TimeoutError") {
+          // The hint is set here so the generic network hint (about the TinyCloud node profile) is not attached.
+          throw new CLIError("NETWORK_ERROR", `OpenKey did not answer the approval status check within ${Math.round(firstCheckTimeoutMs(firstWait) / 1000)} seconds. The approval request is saved: run the same command again.`, ExitCode.NETWORK_ERROR,
+            { hint: "The saved approval request resumes on the next run; no new link is needed." });
+        }
+        await pauseBetweenAttempts(profile, entry, approvalWait, false, retireEntry);
+        continue;
+      }
+      answered = true;
+      if (response.status === 202) {
+        await assertApprovalProfileLive();
+        // If legacy duplicates exist, also check siblings so approval of any duplicate is collected immediately.
+        let approvedSibling: PendingApproval | undefined;
+        for (const sibling of siblingEntries) {
+          let sibResp: Response;
+          try { sibResp = await post(sibling, "discover", signingKey, approvalRequestTimeoutMs(approvalWait, false)); } catch { continue; }
+          const sibStatus = await classifyDuplicateDiscover(sibling, sibResp, clock());
+          if (sibStatus.kind === "approved") {
+            sibling.resultRef = sibStatus.resultRef;
+            sibling.resultExpiresAt = sibStatus.expiresAt;
+            approvedSibling = sibling;
+            break;
+          }
+        }
+        if (approvedSibling) {
+          entry = approvedSibling;
+          break;
+        }
+        // OpenKey still holds the request open although this clock says it expired (clock skew): its link is live after all.
+        if (linkWithheld) {
+          linkWithheld = false;
+          await showApprovalLink(options, entry);
+        }
+        await pauseBetweenAttempts(profile, entry, approvalWait, true, retireEntry);
+        await assertApprovalProfileLive();
+        continue;
+      }
+      if (!response.ok && await discoverRefusedAsExpired(entry, response, clock())) {
+        await retireEntry(entry, "APPROVAL_REQUEST_EXPIRED", ExitCode.AUTH_REQUIRED, () => expiredRequestError(profile, true));
+      }
+      if (!response.ok) await throwRemoteError(profile, entry, response, "discover", retireEntry, checkAlreadySatisfied);
+      let discovered: { resultRef?: unknown; expiresAt?: unknown };
+      try { discovered = await response.json() as { resultRef?: unknown; expiresAt?: unknown }; } catch (error) {
+        // Under --timeout a body the request cap or the connection cut off is a network failure like a lost request,
+        // but OpenKey did answer (200): it is reached, so the expiry check does not apply.
         if (!approvalWait || !bodyCutOff(error)) throw error;
-        await pauseBetweenAttempts(profile, entry, approvalWait, true);
+        await pauseBetweenAttempts(profile, entry, approvalWait, true, retireEntry);
         continue;
       }
-      if (result.requestId !== entry.requestId || result.bodyCid !== entry.bodyCid ||
-        result.resultRef !== entry.resultRef || result.expiresAt !== entry.resultExpiresAt ||
-        !result.relay || typeof result.relay !== "object") throw invalid("Result reference does not match this request.");
-      entry.resultEnvelope = result.relay;
+      if (typeof discovered.resultRef !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(discovered.resultRef) ||
+        typeof discovered.expiresAt !== "string" || !Number.isFinite(Date.parse(discovered.expiresAt))) {
+        throw invalid("Invalid approval result reference.");
+      }
+      entry.resultRef = discovered.resultRef;
+      entry.resultExpiresAt = discovered.expiresAt;
       break;
     }
   }
-  let verified: ReturnType<typeof verifyPendingResult>;
+
+  // Phase 3: Coordinate approval collection (fetch -> verify -> optional commit/ack) under the per-match lock.
+  // Never holds ProfileManager.withLock across network calls; guarantees 1 fetch / 1 commit / 1 ACK under concurrency.
+  const collectLocked = async (): Promise<
+    | { readonly kind: "satisfied" }
+    | { readonly kind: "delegation"; readonly delegation: DelegationData }
+  > => {
+    await assertApprovalProfileLive();
+    if (await checkAlreadySatisfied()) return { kind: "satisfied" };
+
+    // Refresh entry from disk in case a sibling already persisted resultRef / resultEnvelope or completed & removed it.
+    const diskEntries = await activePending(profile);
+    const diskEntry = diskEntries.find((item) => item.requestId === entry!.requestId);
+    if (!diskEntry) {
+      const retired = await lookupApprovalRetirement(profile, {
+        matchHash, requestId: entry!.requestId, startedAtMs, startedAtNs, explicitStartedAt, nowMs: clock(),
+      });
+      if (retired.kind === "retired") throw retirementError(profile, retired.record);
+      if (await checkAlreadySatisfied()) return { kind: "satisfied" };
+    } else {
+      if (diskEntry.resultEnvelope !== undefined) {
+        entry = diskEntry;
+      } else if (diskEntry.resultRef !== undefined && entry!.resultRef === undefined) {
+        entry = diskEntry;
+      } else if (entry!.resultRef !== undefined && diskEntry.resultRef === undefined) {
+        await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+      }
+    }
+
+    // Inline retirement helper while already holding the per-match coordination lock (no nested re-acquisition).
+    const retireInLock: RetireCallback = async (targetEntry, code, exitCode, buildError) => {
+      await assertApprovalProfileLive();
+      if (code === "APPROVAL_REQUEST_NOT_FOUND" || code === "APPROVAL_RESULT_NOT_FOUND") {
+        if (await checkAlreadySatisfied()) throw new ApprovalAlreadySatisfiedError();
+      }
+      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId));
+      await recordApprovalRetirement(profile, {
+        matchHash,
+        requestId: targetEntry.requestId,
+        completedAtMs: clock(),
+        code,
+        exitCode,
+      }, clock());
+      throw buildError();
+    };
+
+    if (!entry!.resultEnvelope) {
+      for (;;) {
+        await assertApprovalProfileLive();
+        if (await checkAlreadySatisfied()) return { kind: "satisfied" };
+        let fetched: Response;
+        try { fetched = await post(entry!, "fetch", signingKey, approvalRequestTimeoutMs(approvalWait, true)); } catch {
+          // The owner approved: collect past the deadline, paced, for a bounded grace.
+          if (approvalWait) await pauseBetweenAttempts(profile, entry!, approvalWait, false, retireInLock);
+          continue;
+        }
+        if (!fetched.ok) await throwRemoteError(profile, entry!, fetched, "fetch", retireInLock, checkAlreadySatisfied);
+        let result: Record<string, unknown>;
+        try { result = await fetched.json() as Record<string, unknown>; } catch (error) {
+          if (!approvalWait || !bodyCutOff(error)) throw error;
+          await pauseBetweenAttempts(profile, entry!, approvalWait, true, retireInLock);
+          continue;
+        }
+        if (result.requestId !== entry!.requestId || result.bodyCid !== entry!.bodyCid ||
+          result.resultRef !== entry!.resultRef || result.expiresAt !== entry!.resultExpiresAt ||
+          !result.relay || typeof result.relay !== "object") throw invalid("Result reference does not match this request.");
+        entry!.resultEnvelope = result.relay;
+        break;
+      }
+    }
+
+    let verified: ReturnType<typeof verifyPendingResult>;
+    try {
+      verified = verifyPendingResult(entry!, signingKey);
+      if (verified.renewal) await admitApprovedRenewal(options.host!, entry!, { ...verified, renewal: verified.renewal });
+    } catch (error) {
+      // A refused result is never served from this entry again: its result key and reference are dropped now, as for an
+      // expired or unknown result. AUTH_EXPIRED and every other error keep the entry so the same command can resume.
+      if (isPermanentRefusal(error)) await forgetApproval(profile, entry!);
+      throw error;
+    }
+    await assertApprovalProfileLive();
+    if (verified.renewal) renewals.set(verified.delegation, verified.renewal);
+    await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+    acquisitions.set(verified.delegation, entry!);
+    if (approvalWait) approvalWaits.set(entry!, approvalWait);
+    if (options.onApprovalCollected) {
+      await options.onApprovalCollected(verified.delegation as DelegationData);
+    }
+    return { kind: "delegation", delegation: verified.delegation as DelegationData };
+  };
+
+  let phase3: Awaited<ReturnType<typeof collectLocked>>;
   try {
-    verified = verifyPendingResult(entry, signingKey);
-    if (verified.renewal) await admitApprovedRenewal(options.host, entry, { ...verified, renewal: verified.renewal });
+    phase3 = await withApprovalMatchLock(profile, matchHash, collectLocked, {
+      deadlineMs: approvalWait ? approvalLimitMs(approvalWait, true) : undefined,
+      now: clock,
+      sleep: approvalWait?.sleep,
+    });
   } catch (error) {
-    // A refused result is never served from this entry again: its result key and reference are dropped now, as for an
-    // expired or unknown result. AUTH_EXPIRED and every other error keep the entry so the same command can resume.
-    if (isPermanentRefusal(error)) await forgetApproval(profile, entry);
-    throw error;
+    if (!(error instanceof CoordLockTimeoutError)) throw error;
+    await assertApprovalProfileLive();
+    if (await checkAlreadySatisfied()) throw new ApprovalAlreadySatisfiedError();
+    throw new CLIError("APPROVAL_RESULT_UNAVAILABLE",
+      "OpenKey could not fetch this approved result in time. It is saved by reference; retry the command to resume.", ExitCode.PENDING);
   }
-  if (verified.renewal) renewals.set(verified.delegation, verified.renewal);
-  await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
-  acquisitions.set(verified.delegation, entry);
-  if (approvalWait) approvalWaits.set(entry, approvalWait);
-  return verified.delegation as DelegationData;
+  if (phase3.kind === "satisfied") throw new ApprovalAlreadySatisfiedError();
+  return phase3.delegation;
 }
 
 /** Call only after committing authority. Re-check stored evidence under the profile lock and sync it before ACK intent. */
@@ -1062,8 +1642,16 @@ export async function completeApprovalResult(profile: string, delegation?: objec
     if (!entry.resultRef || !entry.resultEnvelope) continue;
     let saved = false;
     let expired = false;
+    let alreadyDone = false;
     let ackKey: Ed25519PrivateJwk | undefined;
     await ProfileManager.withLock(profile, async () => {
+      const pendingItems = await readJson<PendingApproval[]>(join(profilePath(profile), STATE_FILE)) ?? [];
+      const currentPending = pendingItems.find((item) => item.requestId === entry.requestId);
+      if (currentPending?.acknowledged) {
+        entry.acknowledged = true;
+        alreadyDone = true;
+        return;
+      }
       const key = await ProfileManager.getKey(profile) as Ed25519PrivateJwk | null;
       if (!key || signerFromJwk(key).did !== entry.request.targetDid) return;
       let verified: ReturnType<typeof verifyPendingResult>;
@@ -1103,14 +1691,19 @@ export async function completeApprovalResult(profile: string, delegation?: objec
         await syncCommandFiles(profile, entry.command.result);
         saved = true;
       }
+      if (saved && !currentPending) {
+        // Another concurrent process already committed, ACKed, and removed this pending entry.
+        alreadyDone = true;
+        return;
+      }
       if (saved) {
         entry.committed = true;
         ackKey = key;
         delete entry.signingKey;
         await updatePending(profile, (items) => items.map((item) => item.requestId === entry.requestId ? entry : item));
       }
-    }, { requireProfile: true });
-    if (expired) continue;
+    }, { requireProfile: true, timeoutMs: PENDING_LOCK_TIMEOUT_MS });
+    if (expired || alreadyDone) continue;
     if (!saved || !ackKey) {
       if (acquired) throw invalid("Approval has not been durably saved; no ACK was sent.");
       continue;

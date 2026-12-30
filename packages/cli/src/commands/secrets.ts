@@ -54,6 +54,7 @@ import { sessionExpiresAt } from "../auth/scoped-login.js";
 import { resolveSpaceUri } from "../lib/space.js";
 import { assertSecretValueMatchesType, parseSecretTypeOption } from "../lib/secret-type.js";
 import { tryOpenBrowser, warnBrowserNotOpened } from "../lib/browser.js";
+import { currentCommandEntryMs } from "../lib/command-entry.js";
 import { runProbeChild, type ProbeRequest } from "../lib/probe-child.js";
 import { runCommand, type CommandOutcome } from "../lib/run-command.js";
 import { safeInline } from "../output/safe-text.js";
@@ -2275,6 +2276,7 @@ export async function runSecretsRequest(
   cmd: Command,
 ): Promise<void> {
       try {
+        const startedAtMs = currentCommandEntryMs() ?? Date.now();
         const globalOpts = cmd.optsWithGlobals();
         const ctx = await ProfileManager.resolveContext(globalOpts);
         const scope = requestedSecretScope(options);
@@ -2341,7 +2343,7 @@ export async function runSecretsRequest(
           const space = `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`;
           const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, name, { space });
           return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout }, cmd, {
-            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), saveOnly,
+            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), startedAtMs, saveOnly,
             async beforeCreate(host) {
               if (!(await secretManagerSupportsAccess(link.url, host))) {
                 throw new CLIError("SECRET_REQUEST_SAVE_ONLY", "Secret Manager does not offer combined access for this node.", ExitCode.USAGE_ERROR);
@@ -2350,26 +2352,31 @@ export async function runSecretsRequest(
             async reportAccess(node, grant) {
               // This probe uses only the agent's installed grant. Never include the value or raw node errors.
               const status = await node.readSecret({ name, space }).then(result => result.status, () => "read_failed" as const);
-              const access = { ...grant, accessGranted: true };
               const granted = grant.changed ? "Access was granted" : "Access was already granted";
               if (status === "ok") {
-                outputJson({ ...access, secretStatus: "readable", message: `${granted}, and ${name} can be read now.` });
+                outputJson({ ...grant, accessGranted: true, secretStatus: "readable", message: `${granted}, and ${name} can be read now.` });
                 return;
               }
               if (status === "not_found") {
                 const message = `${granted}, but ${name} hasn’t been saved. Send this link to the owner to save it.`;
-                outputJson({ ...access, secretStatus: "missing", message, url: link.url, names: link.names, owner: link.owner });
+                outputJson({ ...grant, accessGranted: true, secretStatus: "missing", message, url: link.url, names: link.names, owner: link.owner });
                 if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
                 if (options.open && !(await tryOpenBrowser(link.url))) warnBrowserNotOpened();
                 return;
               }
-              const legacy = status === "legacy_envelope";
-              const message = legacy
-                ? `${granted}, but ${name} uses the older format. Ask the owner to run \`${CLI_NAME} secrets migrate ${name} --dry-run\` in their own profile on their own machine. Remove \`--dry-run\` only if exactly one entry is selected; otherwise stop. Then retry with the same approval.`
-                : `${granted}, but ${name} couldn’t be read. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
-              outputJson({ ...access, secretStatus: legacy ? "legacy_format" : "unreadable", message });
+              if (status === "legacy_envelope") {
+                const message = `${granted}, but ${name} uses the older format. Ask the owner to run \`${CLI_NAME} secrets migrate ${name} --dry-run\` in their own profile on their own machine. Remove \`--dry-run\` only if exactly one entry is selected; otherwise stop. Then retry with the same approval.`;
+                outputJson({ ...grant, accessGranted: true, secretStatus: "legacy_format", message });
+                if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
+                process.exitCode = ExitCode.PERMISSION_DENIED;
+                return;
+              }
+              const message = status === "permission_required"
+                ? `The approval was saved, but the TinyCloud node denied reading ${name}. Retry, or check access with ${CLI_NAME} secrets get ${name}.`
+                : `The approval was saved, but ${name} couldn’t be verified as readable. Retry, or check access with ${CLI_NAME} secrets get ${name}.`;
+              outputJson({ ...grant, accessGranted: false, secretStatus: "unreadable", message });
               if (!shouldOutputJson()) process.stderr.write(`${message}\n`);
-              process.exitCode = legacy ? ExitCode.PERMISSION_DENIED : ExitCode.ERROR;
+              process.exitCode = ExitCode.ERROR;
             },
             presentUrl(approvalUrl, agent) {
               const url = new URL(link.url);

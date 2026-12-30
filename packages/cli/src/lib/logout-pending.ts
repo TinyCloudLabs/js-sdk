@@ -9,6 +9,7 @@ import { namedProfilePath, profilePath } from "@tinycloud/operations/state";
 import { principalHashOf, readGateSnapshot, readLogoutGate } from "@tinycloud/replica/profile-gate";
 import { REPLICA_GATE_FILE } from "@tinycloud/sdk-services/kv/replication/contractConstants";
 import { ProfileManager } from "../config/profiles.js";
+import { clearApprovalCoordination } from "../auth/approval-coordination.js";
 import { ExitCode } from "../config/constants.js";
 import { resolveProfilePosture, type ProfileConfig } from "../config/types.js";
 import { CLIError } from "../output/errors.js";
@@ -152,6 +153,7 @@ export async function clearProfileCredentials(
     const profile = await ProfileManager.getProfile(name);
     const { namedKeys: _namedKeys, authKeyRetained: _authKeyRetained, ...signedOutProfile } = profile;
     await rm(join(profilePath(name), "approval-pending.json"), { force: true });
+    await clearApprovalCoordination(name);
     // This durable profile write syncs the pending-key removal before logout can be observed.
     await ProfileManager.setProfileDurable(name, {
       ...signedOutProfile,

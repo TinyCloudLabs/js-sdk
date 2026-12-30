@@ -13,6 +13,7 @@ import { recordedInstallKind } from "./lib/install-kind.js";
 import { resolveNpm } from "./lib/npm-command.js";
 import { closeReplication, registeredReplications } from "./lib/replication-registry.js";
 import { applyNoRetryFlag } from "./lib/retry-policy.js";
+import { recordCommandEntry } from "./lib/command-entry.js";
 import { baseInstall, readPointer, writeLease } from "./lib/versions.js";
 import { setJsonOutputRequested, shouldOutputJson, outputWarnings } from "./output/formatter.js";
 import { theme } from "./output/theme.js";
@@ -46,7 +47,7 @@ function loadLegacyEntry(): Promise<LegacyEntry> {
 
 const program = new Command();
 program.exitOverride();
-let commandStartedAt = Date.now();
+let commandStartedAt = recordCommandEntry();
 
 function fullCommandName(command: Command): string {
   const names: string[] = [];
@@ -97,7 +98,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
     disabled: process.env.TINYCLOUD_CLI_LOGS === "0" || opts.diagnosticLogs === false,
     cliVersion: version,
   });
-  commandStartedAt = Date.now();
+  commandStartedAt = recordCommandEntry();
   const actionFullCommand = fullCommandName(actionCommand);
   const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) ||
                     actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") ||
