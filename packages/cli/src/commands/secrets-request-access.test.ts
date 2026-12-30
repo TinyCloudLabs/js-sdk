@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
@@ -319,6 +319,24 @@ test('TC-4910: plain auth request does not create coordination files while concu
       second.body.pending.approvalUrl,
       third.body.pending.approvalUrl,
     ]).size).toBe(1);
+
+    // A previous resume saved discovery but stopped before fetching the approved result.
+    const pendingPath = join(profileDir, 'approval-pending.json');
+    const [pending] = JSON.parse(await readFile(pendingPath, 'utf8'));
+    expect(Date.parse(pending.requestExpiresAt)).toBeGreaterThan(Date.now());
+    await writeFile(pendingPath, JSON.stringify([{
+      ...pending, resultRef: 'r'.repeat(40), resultExpiresAt: new Date(Date.now() - 1000).toISOString(),
+    }]));
+    starts = 0;
+    const expired = await run(...secretArgs);
+    expect(expired.code).toBe(3);
+    expect(expired.stderr).toContain('APPROVAL_REQUEST_EXPIRED');
+    expect(starts).toBe(0);
+    expect(await readdir(profileDir)).not.toContain('approval-pending.json');
+    const retry = await run(...secretArgs);
+    expect(retry.code).toBe(8);
+    expect(starts).toBe(1);
+    expect(retry.body.pending.approvalUrl).not.toBe(first.body.pending.approvalUrl);
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });

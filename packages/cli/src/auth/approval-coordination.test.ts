@@ -562,6 +562,28 @@ describe("TC-4910 approval coordination", () => {
     }
   });
 
+  test("interrupted collection retires an expired result before a deliberate retry creates a link", async () => {
+    const resume = (startedAtMs = Date.now()) => catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      startedAtMs, approvalWait: { deadlineMs: Date.now() + 1000, step: 1, of: 1 },
+    })));
+    expect((await resume()).code).toBe("APPROVAL_PENDING");
+    const [entry] = (await readJson<Pending[]>(pendingPath()))!;
+    expect(Date.parse(entry!.requestExpiresAt)).toBeGreaterThan(Date.now());
+    await writeJsonDurable(pendingPath(), [{
+      ...entry, resultRef: "r".repeat(40), resultExpiresAt: new Date(Date.now() - 1).toISOString(),
+    }]);
+    linkPosts = 0;
+    const overlap = Date.now();
+    expect(await resume()).toMatchObject({ code: "APPROVAL_REQUEST_EXPIRED", exitCode: 3 });
+    expect(await readJson(pendingPath())).toBeNull();
+    const [record] = await readApprovalRetirements(PROFILE);
+    expect(record).toMatchObject({ requestId: entry!.requestId, code: "APPROVAL_REQUEST_EXPIRED", exitCode: 3 });
+    expect((await resume(overlap)).code).toBe("APPROVAL_REQUEST_EXPIRED");
+    expect(linkPosts).toBe(0);
+    expect((await resume(record!.completedAtMs + 1)).code).toBe("APPROVAL_PENDING");
+    expect(linkPosts).toBe(1);
+  });
+
   test("4b. Retirement table is bounded to MAX_RETIREMENT_ENTRIES and prunes expired TTL entries on access", async () => {
     const baseNow = 1_700_000_000_000;
     for (let i = 0; i < MAX_RETIREMENT_ENTRIES + 5; i++) {

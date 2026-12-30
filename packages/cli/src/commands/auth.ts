@@ -1071,8 +1071,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
         // A signed-out profile keeps its key, but only a sign-in may use it again.
         const keyOnlyOpenKey = !session && profile.authMethod !== "local" && key !== null && profile.authSignedOut !== true && !options.device;
         if (profile.authMethod === "openkey" || options.device || keyOnlyOpenKey) assertNoCaveatLimits(requested);
+        const ackOptions = { coordinatePending, deadlineMs };
         // Recover a durable approval ACK before the permissions fast path can return.
-        await completeApprovalResult(ctx.profile);
+        await completeApprovalResult(ctx.profile, undefined, ackOptions);
         let node: TinyCloudNode | undefined;
         if (!keyOnlyOpenKey) node = await ensureAuthenticated(ctx);
         // Listed beside the new grant at the end. Read before the approval: nothing here changes or removes an old grant.
@@ -1190,7 +1191,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                     profile: bootstrapProfile,
                     durable: true,
                   });
-                  await completeApprovalResult(ctx.profile, approval.delegation);
+                  await completeApprovalResult(ctx.profile, approval.delegation, ackOptions);
                   node = await ensureAuthenticated(ctx);
                   committedInCoordination = true;
                   coordinatedGrant = staged;
@@ -1211,7 +1212,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
               if (needsRuntimeInstall) {
                 node = await ensureAuthenticated(ctx);
                 if (!options.fresh && node.hasRuntimePermissions(request)) {
-                  await completeApprovalResult(ctx.profile).catch(() => undefined);
+                  await completeApprovalResult(ctx.profile, undefined, ackOptions).catch(() => undefined);
                   satisfiedInCoordination = true;
                   committedInCoordination = true;
                   return;
@@ -1223,6 +1224,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                   [staged],
                   expectedKeyDid,
                   options.manifest ? "manifest" : "cli",
+                  ackOptions,
                 );
                 committedInCoordination = true;
                 coordinatedGrant = staged;
@@ -1254,7 +1256,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                     profileName: ctx.profile,
                     expectedOwner,
                     ...(coordinatePending ? {
-                      coordinatePending: true,
+                      coordinatePending,
                       startedAtMs,
                       alreadySatisfied: options.fresh ? undefined : checkAlreadySatisfied,
                       ...(eagerCommit ? { onApprovalCollected: commitCollectedGrant } : {}),
@@ -1332,7 +1334,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                 profile: bootstrapProfile,
                 durable: true,
               });
-              await completeApprovalResult(ctx.profile, delegation);
+              await completeApprovalResult(ctx.profile, delegation, ackOptions);
               node = await ensureAuthenticated(ctx);
               grants.push({
                 delegation,
@@ -1352,7 +1354,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           }
           if (!node) node = await ensureAuthenticated(ctx);
           if (uncommittedGrants.length > 0) {
-            await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, uncommittedGrants, expectedKeyDid, options.manifest ? "manifest" : "cli");
+            await activateAndStoreOpenKeyGrants(ctx.profile, ctx.host, node, uncommittedGrants, expectedKeyDid, options.manifest ? "manifest" : "cli", ackOptions);
           }
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
@@ -2213,6 +2215,7 @@ async function activateAndStoreOpenKeyGrants(
   grants: StagedOpenKeyGrant[],
   expectedKeyDid: string,
   source: "cli" | "manifest",
+  ackOptions?: Parameters<typeof completeApprovalResult>[2],
 ): Promise<void> {
   if (grants.length === 0) return;
   // Bound before anything is activated: a grant whose signed authority the
@@ -2260,7 +2263,7 @@ async function activateAndStoreOpenKeyGrants(
     // A stored record for the same CID that carries a request binding is kept.
     await appendAdditionalDelegations(profileName, records);
   }, { timeoutMs: 15_000 });
-  for (const { delegation } of grants) await completeApprovalResult(profileName, delegation);
+  for (const { delegation } of grants) await completeApprovalResult(profileName, delegation, ackOptions);
 }
 
 /**

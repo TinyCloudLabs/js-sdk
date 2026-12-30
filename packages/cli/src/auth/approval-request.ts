@@ -291,10 +291,15 @@ function isPendingEntryActive(entry: PendingApproval, now: number): boolean {
   return expiry === undefined || !(Date.parse(expiry) <= now);
 }
 
+// Coordinated recovery must leave expired results on disk until the matching request can retire them.
+async function pendingSnapshot(profile: string): Promise<PendingApproval[]> {
+  return await readJson<PendingApproval[]>(join(profilePath(profile), STATE_FILE)) ?? [];
+}
+
 async function activePending(profile: string): Promise<PendingApproval[]> {
   const path = join(profilePath(profile), STATE_FILE);
-  const raw = await readJson<PendingApproval[]>(path);
-  if (!raw?.length) return [];
+  const raw = await pendingSnapshot(profile);
+  if (!raw.length) return [];
   const now = Date.now();
   // Lock-free fast path when nothing needs pruning (approval-pending.json is replaced atomically).
   if (raw.every((entry) => isPendingEntryActive(entry, now))) return raw;
@@ -1260,7 +1265,9 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     // Finish any unacknowledged durable approval result before returning already-satisfied.
     const currentMatching = findMatchingPending(await activePending(profile), matchCriteria);
     if (currentMatching.some((item) => item.resultRef && item.resultEnvelope)) {
-      await completeApprovalResult(profile).catch(() => undefined);
+      await completeApprovalResult(profile, undefined, {
+        coordinatePending: options.coordinatePending === true, deadlineMs: approvalWait?.deadlineMs,
+      }).catch(() => undefined);
     }
     return true;
   };
@@ -1345,7 +1352,22 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     if (retired.kind === "retired") return { kind: "retired" as const, record: retired.record };
     if (retired.kind === "stale") await evictApprovalRetirement(profile, matchHash, clock());
 
-    const matching = findMatchingPending(await activePending(profile), matchCriteria);
+    const pending = await pendingSnapshot(profile);
+    const now = clock();
+    const expired = findMatchingPending(pending.filter((item) =>
+      !item.command && !item.committed && item.resultRef && item.resultExpiresAt && Date.parse(item.resultExpiresAt) <= now
+    ), matchCriteria);
+    if (expired.length) {
+      const record = {
+        matchHash, requestId: expired[0]!.requestId, completedAtMs: now,
+        code: "APPROVAL_REQUEST_EXPIRED" as const, exitCode: ExitCode.AUTH_REQUIRED,
+      };
+      await recordApprovalRetirement(profile, record, now);
+      await updatePending(profile, (items) => items.filter((item) =>
+        !expired.some((result) => result.requestId === item.requestId)), assertApprovalProfileLive);
+      return { kind: "retired" as const, record };
+    }
+    const matching = findMatchingPending(pending.filter((item) => isPendingEntryActive(item, now)), matchCriteria);
     if (matching.length > 1) {
       if (options.commandIntent !== undefined) {
         throw invalid("Multiple approvals match this command; no result was selected.");
@@ -1830,17 +1852,34 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
 }
 
 /** Call only after committing authority. Re-check stored evidence under the profile lock and sync it before ACK intent. */
-export async function completeApprovalResult(profile: string, delegation?: object): Promise<void> {
+export async function completeApprovalResult(
+  profile: string,
+  delegation?: object,
+  options?: { coordinatePending: boolean; deadlineMs?: number },
+): Promise<void> {
   // A pasted short code's local copy is dropped only now: every caller reaches here after its durable commit.
   if (delegation) await dropCommittedDelegation(profile, delegation);
   const acquired = delegation ? acquisitions.get(delegation) : undefined;
-  const entries = acquired ? [acquired] : await activePending(profile);
+  const coordinated = options?.coordinatePending === true;
+  const deadlineMs = coordinated && Number.isFinite(options.deadlineMs) ? options.deadlineMs : Date.now() + PENDING_LOCK_TIMEOUT_MS;
+  const entries = acquired ? [acquired] : coordinated
+    ? (await pendingSnapshot(profile)).filter((item) => isPendingEntryActive(item, Date.now()))
+    : await activePending(profile);
   for (const entry of entries) {
     if (!acquired && entry.commandIntent !== undefined) continue;
     if (!entry.resultRef || !entry.resultEnvelope) continue;
+    if (!coordinated) {
+      await acknowledge(entry);
+      continue;
+    }
     // Collection can already hold the match lock. Recovery and collection share a distinct result lock.
     const resultHash = createHash("sha256").update(entry.requestId).digest("hex");
-    await withApprovalMatchLock(profile, resultHash, () => acknowledge(entry), { ack: true });
+    try {
+      await withApprovalMatchLock(profile, resultHash, () => acknowledge(entry), { ack: true, deadlineMs });
+    } catch (error) {
+      if (!(error instanceof CoordLockTimeoutError)) throw error;
+      throw new CLIError("APPROVAL_ACK_PENDING", "Timed out waiting for another approval ACK. Retry this command.", ExitCode.PENDING);
+    }
   }
 
   async function acknowledge(entry: PendingApproval): Promise<void> {

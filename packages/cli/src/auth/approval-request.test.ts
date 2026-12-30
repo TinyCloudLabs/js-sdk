@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createCipheriv, createHash, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -26,6 +26,7 @@ const { profilePath } = await import("@tinycloud/operations/state");
 const { readJson, writeJsonDurable } = await import("../config/storage.js");
 const { readProfileSnapshot, commitLogin } = await import("./login-commit.js");
 const { acquireApprovalRequest, completeApprovalResult, pendingApprovalKey } = await import("./approval-request.js");
+const { withApprovalMatchLock } = await import("./approval-coordination.js");
 const { verifyScopedLogin } = await import("./scoped-login.js");
 const { clearProfileCredentials } = await import("../lib/logout-pending.js");
 const { relayPublicJwkOf } = await import("./device-auth.js");
@@ -176,10 +177,30 @@ test("two recoveries share one in-flight ACK without holding the profile lock", 
     await ProfileManager.withLock("approval", async () => {}, { timeoutMs: 500 });
     await Bun.sleep(100);
   };
-  try { await Promise.all([completeApprovalResult("approval"), completeApprovalResult("approval")]); }
+  const recover = () => completeApprovalResult("approval", undefined, { coordinatePending: true });
+  try { await Promise.all([recover(), recover()]); }
   finally { onAck = undefined; }
   expect(calls).toBe(1);
   expect(await readJson(join(profilePath("approval"), "approval-pending.json"))).toBeNull();
+});
+
+test("a live ACK holder bounds coordinated recovery while ordinary recovery bypasses the lock", async () => {
+  const delegation = await signedDelegation();
+  const entry = await stage(delegation);
+  const snapshot = await readProfileSnapshot("approval");
+  const verified = verifyScopedLogin(delegation, key, did, requested, { expectedOwner: ownerDid, exactApproval: true });
+  await commitLogin("approval", snapshot, { key, session: verified.session, profile: { ...snapshot.profile!, spaceId }, durable: true });
+  const hash = createHash("sha256").update(entry.requestId).digest("hex");
+  await withApprovalMatchLock("approval", hash, async () => {
+    const deadlineMs = Date.now() + 75;
+    await expect(completeApprovalResult("approval", undefined, { coordinatePending: true, deadlineMs }))
+      .rejects.toMatchObject({ code: "APPROVAL_ACK_PENDING", exitCode: 8 });
+    expect(Date.now()).toBeGreaterThanOrEqual(deadlineMs);
+    expect(acknowledgements.size).toBe(0);
+    await completeApprovalResult("approval");
+    expect(acknowledgements.get(resultRef)).toBe(entry.ackId);
+    expect(readdirSync(profilePath("approval"))).not.toContain(".approval-coord");
+  }, { ack: true, deadlineMs: Date.now() + 1000 });
 });
 
 test("a fetched approval is not acknowledged before durable login persistence", async () => {

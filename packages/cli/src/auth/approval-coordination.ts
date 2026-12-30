@@ -234,7 +234,7 @@ export async function withApprovalMatchLock<T>(
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;
     readonly assertLive?: () => Promise<void>;
-    /** Direct flows also ACK results without creating the pending coordination directory. */
+    /** Use a distinct result lock when collection already holds the request lock. */
     readonly ack?: boolean;
   },
 ): Promise<T> {
@@ -549,7 +549,7 @@ export function retirementError(profile: string, record: ApprovalRetirementRecor
     case "APPROVAL_REQUEST_EXPIRED":
       return new CLIError(
         "APPROVAL_REQUEST_EXPIRED",
-        `The previous OpenKey approval link for profile "${profile}" expired before it was approved and has been cleared; the next run makes a new request.`,
+        `The previous OpenKey approval request or its result for profile "${profile}" expired and has been cleared. The next run makes a new request.`,
         ExitCode.AUTH_REQUIRED,
         { hint: `Run ${rerun} to create a new approval link.` },
       );
