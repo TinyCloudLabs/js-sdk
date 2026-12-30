@@ -45,10 +45,10 @@ describe.skipIf(process.platform === "win32")("test home isolation", () => {
   });
 
   test("the preload and its static imports stay under 4 KB", () => {
-    // A larger file makes Bun read HOME before the preload sets it (test-support/process-environment.mjs).
+    // A larger file makes Bun read HOME before the preload sets it (operations/test-support/process-environment.mjs).
     const files = [
-      "../../test-support/private-test-home.mjs",
-      "../../test-support/process-environment.mjs",
+      "../../../operations/test-support/private-test-home.mjs",
+      "../../../operations/test-support/process-environment.mjs",
       "../../../operations/test-support/private-home.mjs",
     ];
     expect(files.filter((file) => statSync(new URL(file, import.meta.url)).size >= 4096)).toEqual([]);

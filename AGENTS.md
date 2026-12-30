@@ -13,7 +13,7 @@ Classify compatibility accurately. For stable packages (1.0.0 and later), incomp
 
 ## Tests
 
-Run tests in a disposable home, never against the account's `~/.tinycloud` or its running node: from the repository root, `bash .github/scripts/run-private-tests.sh bun test <files>`. A `bun test` started in `packages/cli` gets its own home from `packages/cli/bunfig.toml`.
+Run tests in a disposable home, never against the account's `~/.tinycloud` or its running node: from the repository root, `bash .github/scripts/run-private-tests.sh bun test <files>`, or in `packages/cli`, `bun run test <files>` (which wraps `bun test` in `.github/scripts/run-private-tests.sh`). A bare `bun test` started in `packages/cli`, `packages/mcp`, `packages/courier`, `packages/operations`, `packages/node-sdk`, or `packages/replica` gets its own disposable home from that package's `bunfig.toml` (`packages/operations/test-support/private-test-home.mjs`).
 
 ## Agent clients
 

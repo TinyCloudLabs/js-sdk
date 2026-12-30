@@ -2,7 +2,7 @@
 //
 // Bun reads HOME once and keeps it for os.homedir(). Loading a source file of 4 KB or more reads it (for Bun's
 // transpiler cache), so the preload and every module it imports statically stay under 4 KB
-// (src/lib/test-home-isolation.test.ts checks this).
+// (packages/cli/src/lib/test-home-isolation.test.ts checks this).
 
 /** setenv/unsetenv from the C library, or null where it is not found. Both throw on a non-zero return. */
 export async function loadProcessEnvironment() {

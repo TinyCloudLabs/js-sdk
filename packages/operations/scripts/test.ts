@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { assertPrivateTestEnvironment } from "../test-support/private-home.mjs";
@@ -16,7 +16,22 @@ for (const testFile of testFiles) {
   // temporary state root. Keep tests within one file serial so Bun cannot
   // race those process-global fixture hooks and make the release gate flaky.
   const home = await mkdtemp(join(tmpdir(), "tinycloud-operations-runner-"));
-  const env = { ...process.env, HOME: home, TC_HOME: home, USERPROFILE: home };
+  const runtimeDir = join(home, ".run");
+  await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: home,
+    TC_HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_STATE_HOME: join(home, ".local/state"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_RUNTIME_DIR: runtimeDir,
+  };
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  delete env.COURIER_HOME;
+  delete env.COURIER_MLS_HOME;
   assertPrivateTestEnvironment(env);
   let exitCode: number;
   try {
