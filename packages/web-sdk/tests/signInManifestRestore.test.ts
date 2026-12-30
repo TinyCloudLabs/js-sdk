@@ -2265,6 +2265,7 @@ test.each([false, true])("restored secret read with named decrypt = %s refreshes
     includeAccountRegistryPermissions: false, ...(hasDecrypt ? { ownerDid: owner } : {}),
   }).resources;
   const node = {
+    namedKeysSupported: mock(async () => true),
     hasRuntimePermissions: mock((requested: typeof held) => requested.every(r =>
       held.some(h => h.path === r.path && h.service === r.service && h.space === r.space &&
         r.actions.every(a => h.actions.includes(a))))),
@@ -2281,6 +2282,47 @@ test.each([false, true])("restored secret read with named decrypt = %s refreshes
     actions: ["tinycloud.encryption/decrypt"],
   }]);
   expect(node.signIn).toHaveBeenCalledTimes(hasDecrypt ? 0 : 1);
+  expect(node.namedKeysSupported).toHaveBeenCalledTimes(hasDecrypt ? 0 : 1);
   expect((tcw as any).clearPersistedSession).toHaveBeenCalledTimes(hasDecrypt ? 0 : 1);
   expect(session.siwe).toBe(hasDecrypt ? "restored" : "fresh");
+});
+
+test.each([
+  { supported: false, missing: "generated", refresh: false },
+  { supported: true, missing: "generated", refresh: true },
+  { supported: undefined, missing: "generated", refresh: true },
+  { supported: false, missing: "kv", refresh: true },
+  { supported: false, missing: "sql", refresh: true },
+  { supported: false, missing: "root", refresh: true },
+  { supported: false, missing: "explicit-key", refresh: true },
+])("prepareSignIn checks support only for missing generated decrypt grants %j", async ({ supported, missing, refresh }) => {
+  const restored = { address: SIGNED_PERSISTED.address, chainId: 1 };
+  const root = `urn:tinycloud:encryption:${pkhDid(restored.address, restored.chainId)}:default`;
+  const key = `${root}/secrets/token`;
+  const tcw = new TinyCloudWeb({
+    openkey: { client: { authorizeTinyCloud: mock() } as unknown as NonNullable<Config["openkey"]>["client"] },
+    includeAccountRegistryPermissions: false,
+    manifest: {
+      app_id: "xyz.tinycloud.reader", name: "Reader", defaults: false, secrets: { TOKEN: true },
+      permissions: [
+        { service: "tinycloud.sql", space: "applications", path: "notes", actions: ["read"] },
+        { service: "tinycloud.encryption", path: "urn:tinycloud:encryption:{owner}:default", actions: ["decrypt"] },
+        ...(missing === "explicit-key" ? [{ service: "tinycloud.encryption", path: key, actions: ["decrypt"] }] : []),
+      ],
+    },
+  });
+  await (tcw as any)._initPromise;
+  const node = {
+    hasRuntimePermissions: (requested: { service: string; path: string }[]) => requested.every(r =>
+      r.path !== key && !(missing === "root" && r.path === root) && r.service !== `tinycloud.${missing}`),
+    namedKeysSupported: mock(async () => supported),
+    prepareOpenKeySignIn: mock(async () => ({})),
+  };
+  (tcw as any)._node = node;
+  (tcw as any).restoreSession = async () => ({ status: "restored", session: restored });
+  (tcw as any).clearPersistedSession = mock(async () => undefined);
+  await tcw.prepareSignIn();
+  expect(node.namedKeysSupported).toHaveBeenCalledTimes(missing === "generated" ? 1 : 0);
+  expect(node.prepareOpenKeySignIn).toHaveBeenCalledTimes(refresh ? 1 : 0);
+  expect((tcw as any).clearPersistedSession).toHaveBeenCalledTimes(refresh ? 1 : 0);
 });
