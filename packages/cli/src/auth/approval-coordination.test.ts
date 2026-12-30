@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync } from "node:fs";
-import { mkdir, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createCipheriv, createECDH, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { join } from "node:path";
 import { NodeWasmBindings, PrivateKeySigner } from "@tinycloud/node-sdk";
@@ -33,6 +33,7 @@ const { clearProfileCredentials } = await import("../lib/logout-pending.js");
 const {
   acquireApprovalRequest,
   ApprovalAlreadySatisfiedError,
+  completeApprovalResult,
   configuredOrigin,
 } = await import("./approval-request.js");
 const { startAuthFlow } = await import("./browser-auth.js");
@@ -340,6 +341,40 @@ describe("TC-4910 approval coordination", () => {
     expect(existedAtDeletion).toBe(false);
   });
 
+  test.each(["empty", "malformed", "different token", "different inode"])(
+    "release leaves a lock with %s in place", async (change) => {
+      const hash = "b".repeat(64);
+      const path = join(coordDir(), `${hash.slice(0, 32)}.lock`);
+      const replacement = await withApprovalMatchLock(PROFILE, hash, async () => {
+        const owner = await readFile(path, "utf8");
+        let replacement = owner;
+        if (change === "empty") replacement = "";
+        if (change === "malformed") replacement = "{";
+        if (change === "different token") replacement = JSON.stringify({ ...JSON.parse(owner), token: "other" });
+        if (change === "different inode") await rename(path, `${path}.old`);
+        await writeFile(path, replacement);
+        return replacement;
+      });
+      expect(await readFile(path, "utf8").catch(() => undefined)).toBe(replacement);
+    },
+  );
+
+  test("release leaves the lock in place when acquisition did not capture its identity", async () => {
+    const hash = "b".repeat(64);
+    const path = join(coordDir(), `${hash.slice(0, 32)}.lock`);
+    const displaced = `${path}.saved`;
+    let moved = false;
+    await withApprovalMatchLock(PROFILE, hash, async () => {
+      await rename(displaced, path);
+    }, { assertLive: async () => {
+      if (!moved && existsSync(path)) {
+        await rename(path, displaced);
+        moved = true;
+      }
+    } });
+    expect(existsSync(path)).toBe(true);
+  });
+
   test("dead-owner recovery bounds profile lock contention by the caller deadline", async () => {
     await mkdir(coordDir());
     await writeFile(join(coordDir(), `${"c".repeat(32)}.lock`), JSON.stringify({
@@ -562,26 +597,64 @@ describe("TC-4910 approval coordination", () => {
     }
   });
 
-  test("interrupted collection retires an expired result before a deliberate retry creates a link", async () => {
+  test("interrupted collection retires an expired result after unrelated ordinary recovery and coordinated polling", async () => {
     const resume = (startedAtMs = Date.now()) => catchCliError(() => acquireApprovalRequest(did, baseOptions({
       startedAtMs, approvalWait: { deadlineMs: Date.now() + 1000, step: 1, of: 1 },
     })));
     expect((await resume()).code).toBe("APPROVAL_PENDING");
-    const [entry] = (await readJson<Pending[]>(pendingPath()))!;
+    const pollOther = () => catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      permissions: requestedFor("OTHER_KEY"), approvalWait: { deadlineMs: Date.now(), step: 1, of: 1 },
+    })));
+    expect((await pollOther()).code).toBe("APPROVAL_PENDING");
+    const [entry, other] = (await readJson<Pending[]>(pendingPath()))!;
     expect(Date.parse(entry!.requestExpiresAt)).toBeGreaterThan(Date.now());
     await writeJsonDurable(pendingPath(), [{
       ...entry, resultRef: "r".repeat(40), resultExpiresAt: new Date(Date.now() - 1).toISOString(),
-    }]);
+    }, other]);
     linkPosts = 0;
+
+    await completeApprovalResult(PROFILE);
+    const beforePoll = discoverCalls;
+    expect((await pollOther()).code).toBe("APPROVAL_PENDING");
+    expect(discoverCalls).toBe(beforePoll + 1);
+    expect(await readJson(retiredPath())).toBeNull();
+
     const overlap = Date.now();
     expect(await resume()).toMatchObject({ code: "APPROVAL_REQUEST_EXPIRED", exitCode: 3 });
-    expect(await readJson(pendingPath())).toBeNull();
+    expect((await readJson<Pending[]>(pendingPath()))?.map((item) => item.requestId)).toEqual([other!.requestId]);
     const [record] = await readApprovalRetirements(PROFILE);
     expect(record).toMatchObject({ requestId: entry!.requestId, code: "APPROVAL_REQUEST_EXPIRED", exitCode: 3 });
     expect((await resume(overlap)).code).toBe("APPROVAL_REQUEST_EXPIRED");
     expect(linkPosts).toBe(0);
     expect((await resume(record!.completedAtMs + 1)).code).toBe("APPROVAL_PENDING");
     expect(linkPosts).toBe(1);
+  });
+
+  test("ordinary recovery ignores expired results and prunes them once their links expire", async () => {
+    const direct = () => catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      coordinatePending: false, approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(await direct()).toMatchObject({ code: "APPROVAL_PENDING", exitCode: 8 });
+    const [entry] = (await readJson<Pending[]>(pendingPath()))!;
+    const expired = {
+      ...entry!, resultRef: "r".repeat(40), resultExpiresAt: new Date(Date.now() - 1).toISOString(), resultEnvelope: {},
+    };
+    await writeJsonDurable(pendingPath(), [expired]);
+
+    await completeApprovalResult(PROFILE);
+    expect((await readJson<Pending[]>(pendingPath()))?.map((item) => item.requestId)).toEqual([entry!.requestId]);
+    expect(await direct()).toMatchObject({ code: "APPROVAL_PENDING", exitCode: 8 });
+    expect(linkPosts).toBe(2);
+
+    const [, fresh] = (await readJson<Pending[]>(pendingPath()))!;
+    expect(fresh!.requestId).not.toBe(entry!.requestId);
+    await writeJsonDurable(pendingPath(), [{ ...expired, requestExpiresAt: new Date().toISOString() }, fresh]);
+    await completeApprovalResult(PROFILE);
+    expect((await readJson<Pending[]>(pendingPath()))?.map((item) => item.requestId)).toEqual([fresh!.requestId]);
+    expect([discoverCalls, fetchCalls, ackCalls]).toEqual([0, 0, 0]);
+    const files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
   });
 
   test("4b. Retirement table is bounded to MAX_RETIREMENT_ENTRIES and prunes expired TTL entries on access", async () => {

@@ -361,10 +361,10 @@ export async function withApprovalMatchLock<T>(
     if (acquired) {
       try {
         const stats = await lstat(lockPath, { bigint: true });
-        if (myIno === undefined || myDev === undefined || (stats.ino === myIno && stats.dev === myDev)) {
+        if (myIno !== undefined && myDev !== undefined && stats.ino === myIno && stats.dev === myDev) {
           const raw = await readFile(lockPath, "utf8").catch(() => "");
           const current = parseLockOwner(raw);
-          if (current === null || current.token === token) {
+          if (current?.token === token) {
             await unlink(lockPath).catch(() => undefined);
           }
         }

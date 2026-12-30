@@ -194,9 +194,7 @@ export async function recoverApprovalCommand(profile: string, approval: object,
   if (!acquired) return undefined;
   return ProfileManager.withLock(profile, async () => {
     const entries = await readJson<PendingApproval[]>(join(profilePath(profile), STATE_FILE)) ?? [];
-    const matching = entries.filter((item) => item.commandIntent === approvalCommandIntent(request));
-    if (matching.length !== 1 || matching[0]!.requestId !== acquired.requestId) throw invalid("Ambiguous command approval.");
-    const entry = matching[0]!;
+    const entry = matchAcquiredCommand(entries, acquired, request);
     if (!entry.command) return undefined;
     if (canonicalJson(entry.command.request) !== canonicalJson(request)) throw invalid("Prepared command changed.");
     await verifyApprovalCommand(profile, entry, request, entry.command.result);
@@ -213,9 +211,7 @@ export async function commitApprovalCommand(profile: string, approval: object,
   if (!acquired) throw invalid("Command approval is not tracked.");
   await ProfileManager.withLock(profile, async () => {
     const entries = await readJson<PendingApproval[]>(join(profilePath(profile), STATE_FILE)) ?? [];
-    const matching = entries.filter((item) => item.commandIntent === approvalCommandIntent(request));
-    if (matching.length !== 1 || matching[0]!.requestId !== acquired.requestId) throw invalid("Ambiguous command approval.");
-    const entry = matching[0]!;
+    const entry = matchAcquiredCommand(entries, acquired, request);
     await verifyApprovalCommand(profile, entry, request, result);
     if (entry.command && canonicalJson(entry.command.result) !== canonicalJson(JSON.parse(JSON.stringify(result)))) {
       throw invalid("A different result is already saved for this command.");
@@ -225,6 +221,16 @@ export async function commitApprovalCommand(profile: string, approval: object,
     await persistCommandFiles(profile, result);
     acquisitions.set(approval, entry);
   }, { requireProfile: true });
+}
+
+function matchAcquiredCommand(entries: PendingApproval[], acquired: PendingApproval, request: AuthRequestArtifact): PendingApproval {
+  const intent = approvalCommandIntent(request);
+  const now = Date.now();
+  // A result retained only for retirement must not make a newly acquired command ambiguous.
+  const matching = entries.filter((item) => item.commandIntent === intent &&
+    (item.requestId === acquired.requestId || !isUncommittedResultExpired(item, now)));
+  if (matching.length !== 1 || matching[0]!.requestId !== acquired.requestId) throw invalid("Ambiguous command approval.");
+  return matching[0]!;
 }
 
 const PENDING_LOCK_TIMEOUT_MS = 15_000;
@@ -291,6 +297,11 @@ function isPendingEntryActive(entry: PendingApproval, now: number): boolean {
   return expiry === undefined || !(Date.parse(expiry) <= now);
 }
 
+function isUncommittedResultExpired(entry: PendingApproval, now: number): boolean {
+  return !entry.command && !entry.committed && Boolean(entry.resultRef) &&
+    entry.resultExpiresAt !== undefined && Date.parse(entry.resultExpiresAt) <= now;
+}
+
 // Coordinated recovery must leave expired results on disk until the matching request can retire them.
 async function pendingSnapshot(profile: string): Promise<PendingApproval[]> {
   return await readJson<PendingApproval[]>(join(profilePath(profile), STATE_FILE)) ?? [];
@@ -303,11 +314,28 @@ async function activePending(profile: string): Promise<PendingApproval[]> {
   const now = Date.now();
   // Lock-free fast path when nothing needs pruning (approval-pending.json is replaced atomically).
   if (raw.every((entry) => isPendingEntryActive(entry, now))) return raw;
+  if (raw.every((entry) => isPendingEntryActive(entry, now) ||
+    (isUncommittedResultExpired(entry, now) && Date.parse(entry.requestExpiresAt) > now))) {
+    return raw.filter((entry) => isPendingEntryActive(entry, now));
+  }
   return ProfileManager.withLock(profile, async () => {
     const entries = await readJson<PendingApproval[]>(path) ?? [];
     const lockNow = Date.now();
-    const active = entries.filter((entry) => isPendingEntryActive(entry, lockNow));
-    if (active.length !== entries.length) await writePending(path, active);
+    const active: PendingApproval[] = [];
+    let kept = 0;
+    for (const entry of entries) {
+      if (isPendingEntryActive(entry, lockNow)) {
+        active.push(entry);
+      } else if (!(isUncommittedResultExpired(entry, lockNow) && Date.parse(entry.requestExpiresAt) > lockNow)) {
+        continue;
+      }
+      // Keep expired results for coordinated retirement without offering them to active callers.
+      entries[kept++] = entry;
+    }
+    if (kept !== entries.length) {
+      entries.length = kept;
+      await writePending(path, entries);
+    }
     return active;
   }, { requireProfile: true, timeoutMs: PENDING_LOCK_TIMEOUT_MS });
 }
@@ -1354,9 +1382,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
 
     const pending = await pendingSnapshot(profile);
     const now = clock();
-    const expired = findMatchingPending(pending.filter((item) =>
-      !item.command && !item.committed && item.resultRef && item.resultExpiresAt && Date.parse(item.resultExpiresAt) <= now
-    ), matchCriteria);
+    const expired = findMatchingPending(pending.filter((item) => isUncommittedResultExpired(item, now)), matchCriteria);
     if (expired.length) {
       const record = {
         matchHash, requestId: expired[0]!.requestId, completedAtMs: now,

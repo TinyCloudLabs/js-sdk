@@ -412,11 +412,11 @@ test("a login without expiry creates a fresh seven-day request instead of reusin
     })).rejects.toBe(interrupted);
   } finally { localOnly.mockRestore(); }
   const pending = await readJson<Array<{ requestId: string; request: { grantLifetimeSeconds: number }; signingKey?: unknown }>>(join(profilePath("approval"), "approval-pending.json"));
-  expect(pending).toHaveLength(1);
-  expect(pending![0]!.requestId).not.toBe(requestId);
-  expect(offered).toContain("/a/" + pending![0]!.requestId);
-  expect(pending![0]!.request.grantLifetimeSeconds).toBe(604800);
-  expect(pending![0]!.signingKey).toBeUndefined();
+  const fresh = pending?.filter((item) => item.requestId !== requestId);
+  expect(fresh).toHaveLength(1);
+  expect(offered).toContain("/a/" + fresh![0]!.requestId);
+  expect(fresh![0]!.request.grantLifetimeSeconds).toBe(604800);
+  expect(fresh![0]!.signingKey).toBeUndefined();
 });
 
 
