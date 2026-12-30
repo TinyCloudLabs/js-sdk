@@ -980,13 +980,15 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
     expiry?: string;
   }): Promise<void>;
   open: boolean;
+  coordinatePending?: boolean;
   startedAtMs?: number;
 }): Promise<void> {
       let present: ((url: string) => string) | undefined;
       let createdUrl: string | undefined;
       let openedBrowser = false;
       try {
-        const startedAtMs = secret?.startedAtMs ?? currentCommandEntryMs() ?? Date.now();
+        const coordinatePending = secret?.coordinatePending === true;
+        const startedAtMs = coordinatePending ? (secret.startedAtMs ?? currentCommandEntryMs() ?? Date.now()) : undefined;
         const renew = readRenewOption(options, cmd);
         noteUnneededYes(options.yes);
         if (options.secretsOnly && !options.manifest) {
@@ -1117,7 +1119,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           const grantRenewals = new Map<PortableDelegation, ReturnType<typeof approvalRenewalOf>>();
           const uncommittedGrants: StagedOpenKeyGrant[] = [];
           const groups = groupPermissionsBySpace(requested);
-          const eagerCommit = groups.length === 1;
+          const eagerCommit = coordinatePending && groups.length === 1;
           // OpenKey signs one space per approval; say so before the prompts stall a user at the second.
           const notices = approvalNotices(groups);
           if (notices) process.stderr.write(`${notices.intro}\n`);
@@ -1250,9 +1252,12 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                   delegationData = await startAuthFlow(profile.did, {
                     profileName: ctx.profile,
                     expectedOwner,
-                    startedAtMs,
-                    alreadySatisfied: options.fresh ? undefined : checkAlreadySatisfied,
-                    ...(eagerCommit ? { onApprovalCollected: commitCollectedGrant } : {}),
+                    ...(coordinatePending ? {
+                      coordinatePending: true,
+                      startedAtMs,
+                      alreadySatisfied: options.fresh ? undefined : checkAlreadySatisfied,
+                      ...(eagerCommit ? { onApprovalCollected: commitCollectedGrant } : {}),
+                    } : {}),
                     ...(present && {
                       onApprovalRequest: async ({ approvalUrl }) => {
                         createdUrl = present!(approvalUrl);
@@ -1351,14 +1356,14 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           const delegationCids = grants.map(({ delegation }) => delegation.cid);
           const expiry = grants.at(-1)?.delegation.expiry.toISOString();
           reportDeclined(declined);
-          if (delegationCids.length === 0) {
+          if (coordinatePending && delegationCids.length === 0) {
             const grant = { changed: false, missing: [], added: [] };
             if (secret) return await secret.reportAccess(node, grant);
             outputJson(grant);
             return;
           }
           const grant = {
-            changed: true,
+            changed: delegationCids.length > 0,
             added: grants.flatMap(({ effective }) => effective),
             delegationCid: delegationCids[0],
             delegationCids,

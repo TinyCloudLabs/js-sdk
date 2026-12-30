@@ -2343,7 +2343,7 @@ export async function runSecretsRequest(
           const space = `tinycloud:${link.owner.slice("did:".length)}:${SECRETS_SPACE}`;
           const requested = secretReadPermissions(`urn:tinycloud:encryption:${link.owner}:default`, name, { space });
           return runAuthRequest({ grant: true, expiry: "1h", popup: false, timeout }, cmd, {
-            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), startedAtMs, saveOnly,
+            context: { ...ctx, host }, owner: link.owner, requested, open: Boolean(options.open), coordinatePending: true, startedAtMs, saveOnly,
             async beforeCreate(host) {
               if (!(await secretManagerSupportsAccess(link.url, host))) {
                 throw new CLIError("SECRET_REQUEST_SAVE_ONLY", "Secret Manager does not offer combined access for this node.", ExitCode.USAGE_ERROR);

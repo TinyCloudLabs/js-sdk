@@ -35,6 +35,7 @@ const {
   ApprovalAlreadySatisfiedError,
   configuredOrigin,
 } = await import("./approval-request.js");
+const { startAuthFlow } = await import("./browser-auth.js");
 const {
   APPROVAL_COORD_DIR,
   APPROVAL_RETIRED_FILE,
@@ -241,6 +242,7 @@ function baseOptions(overrides: Record<string, unknown> = {}) {
     openkeyHost: "https://openkey.example",
     openkeyApiHost: server.url.origin,
     noPopup: true,
+    coordinatePending: true,
     ...overrides,
   };
 }
@@ -734,5 +736,77 @@ describe("TC-4910 approval coordination", () => {
     expect(retired.length).toBe(1);
     expect(retired[0]!.requestId).toBe(entry.requestId);
     expect(retired[0]!.code).toBe("APPROVAL_REQUEST_DECLINED");
+  });
+
+  test("12. Uncoordinated flows (auth login / onboard / plain auth request without coordinatePending) never create .approval-coord or approval-retired.json and preserve pre-TC-4910 behavior", async () => {
+    const directOptions = (overrides: Record<string, unknown> = {}) => {
+      const { coordinatePending: _omit, ...rest } = baseOptions(overrides);
+      return rest;
+    };
+
+    // Pending creation via startAuthFlow (as used by auth login / onboard / session refresh / plain auth request).
+    const pendingErr = await catchCliError(() => startAuthFlow(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(pendingErr.code).toBe("APPROVAL_PENDING");
+    expect(pendingErr.exitCode).toBe(8);
+    expect(linkPosts).toBe(1);
+
+    let files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+
+    // Decline clears approval-pending.json WITHOUT creating .approval-coord or approval-retired.json.
+    const entry = (await readJson<Pending[]>(pendingPath()))![0]!;
+    requestStatus.set(entry.requestId, "denied");
+    const declinedErr = await catchCliError(() => acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(declinedErr.code).toBe("APPROVAL_REQUEST_DECLINED");
+    expect(declinedErr.exitCode).toBe(5);
+    expect(await readJson(pendingPath())).toBeNull();
+    files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+
+    // Expiry clears approval-pending.json WITHOUT creating .approval-coord or approval-retired.json.
+    await catchCliError(() => acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    const second = (await readJson<Pending[]>(pendingPath()))![0]!;
+    requestStatus.set(second.requestId, "expired");
+    const expiredErr = await catchCliError(() => acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(expiredErr.code).toBe("APPROVAL_REQUEST_EXPIRED");
+    expect(expiredErr.exitCode).toBe(3);
+    files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+
+    // Approval collection succeeds WITHOUT creating .approval-coord or approval-retired.json.
+    await catchCliError(() => acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    const third = (await readJson<Pending[]>(pendingPath()))![0]!;
+    await approveEntry(third);
+    const collected = await acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 2_000, step: 1, of: 1 },
+    }));
+    expect(collected.delegationCid).toBeTruthy();
+    files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+
+    // Pre-existing duplicate pending entries preserve exact pre-TC-4910 refusal without coordinatePending.
+    await writeJsonDurable(pendingPath(), [entry, second]);
+    const dupErr = await catchCliError(() => acquireApprovalRequest(did, directOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    expect(dupErr.code).toBe("APPROVAL_RESULT_INVALID");
+    expect(dupErr.message).toContain("Multiple approvals match this command");
+    files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
   });
 });

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
@@ -232,6 +232,93 @@ test('starts, waits for, and collects one owner-signed approval without probing 
       expect(new URL(refused.body.url).hash).toBe('');
     }
     expect({ probes, starts }).toEqual(beforeInvalidHosts);
+  } finally {
+    server.stop(true);
+    await rm(home, { recursive: true, force: true });
+  }
+}, 40_000);
+
+test('TC-4910: plain auth request does not create coordination files while concurrent secrets request --with-access coalesces', async () => {
+  const wallet = new PrivateKeySigner(randomBytes(32).toString('hex'));
+  const address = await wallet.getAddress();
+  const owner = `did:pkh:eip155:1:${address}`;
+  let starts = 0;
+  let requestCounter = 0;
+  const statuses = new Map<string, 'pending' | 'denied'>();
+  let delayNextLinkPost = false;
+  let nodeOrigin = '';
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (/^\/v[12]\/locations\//.test(path)) {
+      return new Response(REGISTRY_NOT_FOUND_BODY, { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (path === '/request/access.json') {
+      return Response.json({ secretRequestAccess: 1, nodeOrigin });
+    }
+    if (path === '/v1/links') {
+      starts++;
+      if (delayNextLinkPost) await new Promise((resolve) => setTimeout(resolve, 150));
+      const record = await request.json() as LinkRecord;
+      const id = String.fromCharCode(97 + (requestCounter++ % 26)).repeat(26);
+      statuses.set(id, 'pending');
+      return Response.json({ id, expiresAt: record.header.expiresAt }, { status: 201 });
+    }
+    const discover = path.match(/^\/api\/approval-requests\/([a-z]{26})\/result$/);
+    if (discover) {
+      const st = statuses.get(discover[1]!);
+      if (st === 'denied') return Response.json({ code: 'expired_request', status: 'denied' }, { status: 410 });
+      return new Response(null, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  } });
+  nodeOrigin = `http://localhost:${server.port}`;
+  const home = await mkdtemp(join(tmpdir(), 'tc-request-narrow-'));
+  try {
+    const preload = join(home, 'redirect.mjs');
+    await writeFile(preload, `const send=fetch; globalThis.fetch=Object.assign((input,init)=>{
+      const url=new URL(input instanceof Request ? input.url : input);
+      if(url.origin===${JSON.stringify(manager)}||url.origin==='https://links.example')return send(new URL(url.pathname,process.env.TEST_SITE),init);
+      if(url.origin===process.env.TEST_NODE)return send(new URL(url.pathname+url.search,process.env.TEST_SITE),init);
+      if(url.hostname==='127.0.0.1')return send(input,init);
+      throw new Error('test network is loopback-only');
+    },{preconnect:()=>{}});`);
+    const env = { PATH: process.env.PATH, HOME: home, TC_HOME: home, TEST_SITE: server.url.origin, TEST_NODE: nodeOrigin,
+      TC_OPENKEY_API_HOST: server.url.origin, TC_LINKS_API_ORIGIN: 'https://links.example', TC_REGISTRY_URL: server.url.origin };
+    async function run(...args: string[]) {
+      const child = Bun.spawn([process.execPath, '--preload', preload, `${import.meta.dir}/../index.ts`, '--profile', 'narrow-agent', '--host', nodeOrigin, '--json', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
+      const [code, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      return { code, body: JSON.parse(stdout || 'null'), stderr };
+    }
+    expect((await run('init', '--name', 'narrow-agent', '--key-only')).code).toBe(0);
+    const profileDir = join(home, '.tinycloud', 'profiles', 'narrow-agent');
+
+    // 1. Plain `auth request --grant --timeout` creates pending and declines WITHOUT creating `.approval-coord` or `approval-retired.json`.
+    const authPending = await run('auth', 'request', '--cap', 'tinycloud.kv:applications:notes/:get', '--grant', '--timeout', '1s', '--no-popup');
+    expect(authPending.code).toBe(8);
+    expect(starts).toBe(1);
+    let entries = await readdir(profileDir);
+    expect(entries).not.toContain('.approval-coord');
+    expect(entries).not.toContain('approval-retired.json');
+
+    statuses.set('a'.repeat(26), 'denied');
+    const authDeclined = await run('auth', 'request', '--cap', 'tinycloud.kv:applications:notes/:get', '--grant', '--timeout', '1s', '--no-popup');
+    expect(authDeclined.code).toBe(5);
+    entries = await readdir(profileDir);
+    expect(entries).not.toContain('.approval-coord');
+    expect(entries).not.toContain('approval-retired.json');
+
+    // 2. Concurrent `secrets request --with-access` invocations coalesce to 1 POST /v1/links and share 1 approval URL.
+    starts = 0;
+    delayNextLinkPost = true;
+    const secretArgs = ['secrets', 'request', 'COALESCED_KEY', '--owner', owner, '--requester', 'Test Agent', '--with-access', '--timeout', '1s'];
+    const [first, second, third] = await Promise.all([run(...secretArgs), run(...secretArgs), run(...secretArgs)]);
+    expect([first.code, second.code, third.code]).toEqual([8, 8, 8]);
+    expect(starts).toBe(1);
+    expect(new Set([
+      first.body.pending.approvalUrl,
+      second.body.pending.approvalUrl,
+      third.body.pending.approvalUrl,
+    ]).size).toBe(1);
   } finally {
     server.stop(true);
     await rm(home, { recursive: true, force: true });

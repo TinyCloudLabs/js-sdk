@@ -47,6 +47,8 @@ export interface AuthFlowOptions {
   onApprovalRequest?: (request: { approvalUrl: string; requestId: string; expiresAt: string; ownerNotice?: string }) => void | Promise<void>;
   /** Optional preflight for a new request only. Never needed to collect an existing approval. */
   beforeNewApprovalRequest?: () => Promise<void>;
+  /** Opt in to per-match pending-approval coordination (used only by `secrets request --with-access`). */
+  coordinatePending?: boolean;
   /** Command entry timestamp captured before profile I/O so overlaps and serial retries are distinguished. */
   startedAtMs?: number;
   /** Re-check under fresh profile state whether another concurrent caller already satisfied this request. */

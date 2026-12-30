@@ -15,7 +15,15 @@ const originalHome = process.env.TC_HOME;
 const home = await mkdtemp(join(tmpdir(), "tc-request-timeout-"));
 process.env.TC_HOME = home;
 const recordedErrors: unknown[] = [];
-interface SeenFlow { permissions?: PermissionEntry[]; approvalWait?: { deadlineMs: number; step: number; of: number }; paste?: boolean }
+interface SeenFlow {
+  permissions?: PermissionEntry[];
+  approvalWait?: { deadlineMs: number; step: number; of: number };
+  paste?: boolean;
+  coordinatePending?: boolean;
+  startedAtMs?: number;
+  alreadySatisfied?: () => Promise<boolean>;
+  onApprovalCollected?: (delegation: unknown) => Promise<void>;
+}
 const flows: SeenFlow[] = [];
 let acquire: (did: string, options: SeenFlow) => Promise<unknown>;
 const activated: unknown[] = [];
@@ -140,6 +148,10 @@ describe("auth request --grant --timeout", () => {
     expect(recordedErrors).toEqual([expect.objectContaining({ code: "APPROVAL_PENDING", exitCode: 8 })]);
     expect(flows).toHaveLength(1);
     expect(flows[0]!.approvalWait).toMatchObject({ step: 1, of: 1 });
+    expect(flows[0]!.coordinatePending).toBeUndefined();
+    expect(flows[0]!.startedAtMs).toBeUndefined();
+    expect(flows[0]!.alreadySatisfied).toBeUndefined();
+    expect(flows[0]!.onApprovalCollected).toBeUndefined();
     expect(flows[0]!.approvalWait!.deadlineMs).toBeGreaterThanOrEqual(before + 59_000);
     expect(flows[0]!.approvalWait!.deadlineMs).toBeLessThanOrEqual(Date.now() + 60_000);
     expect(activated).toEqual([]);
