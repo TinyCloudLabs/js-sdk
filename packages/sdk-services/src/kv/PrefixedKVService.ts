@@ -126,6 +126,8 @@ export interface IPrefixedKVService {
    * to the prefix when removePrefix is true (default for prefixed service).
    * With `path`, keys keep it (`list({ path: 'data' })` returns
    * `data/user.json`), so every returned key can be passed to `get`.
+   * A key equal to the view's prefix itself is returned as `""`, which
+   * opens that key via `get("")`.
    *
    * @param options - Optional list configuration
    * @returns Result with array of matching keys
@@ -329,8 +331,8 @@ export class PrefixedKVService implements IPrefixedKVService {
    */
   constructor(kv: IKVServiceLike, prefix: string) {
     this._kv = kv;
-    // Normalize prefix: ensure it doesn't end with slash
-    this._prefix = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+    // Normalize prefix: strip trailing slashes
+    this._prefix = prefix.replace(/\/+$/, '');
   }
 
   /**
@@ -343,10 +345,19 @@ export class PrefixedKVService implements IPrefixedKVService {
   /**
    * Compute the full key path by combining prefix and key.
    *
+   * An empty prefix passes `key` through unchanged; an empty key on a
+   * non-empty prefix refers to the prefix itself (matching `KVService`).
+   *
    * @param key - The key to prefix
    * @returns The full path including prefix
    */
   private getFullKey(key: string): string {
+    if (!this._prefix) {
+      return key;
+    }
+    if (key === '') {
+      return this._prefix;
+    }
     // Handle keys that start with slash
     const normalizedKey = key.startsWith('/') ? key : `/${key}`;
     return `${this._prefix}${normalizedKey}`;
@@ -426,7 +437,11 @@ export class PrefixedKVService implements IPrefixedKVService {
     return ok({
       ...response.data,
       keys: response.data.keys.map((key) =>
-        key.startsWith(viewPrefix) ? key.slice(viewPrefix.length) : key
+        key === this._prefix
+          ? ''
+          : key.startsWith(viewPrefix)
+            ? key.slice(viewPrefix.length)
+            : key
       ),
     });
   }
@@ -515,6 +530,9 @@ export class PrefixedKVService implements IPrefixedKVService {
    * Create a nested prefix-scoped view.
    */
   withPrefix(subPrefix: string): IPrefixedKVService {
+    if (!this._prefix) {
+      return new PrefixedKVService(this._kv, subPrefix);
+    }
     // Normalize subPrefix
     const normalizedSubPrefix = subPrefix.startsWith('/')
       ? subPrefix

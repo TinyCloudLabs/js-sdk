@@ -1609,7 +1609,11 @@ export class KVService extends BaseService implements IKVService {
     if (removePrefix && listPath) {
       const prefixWithSlash = listPath.endsWith("/") ? listPath : `${listPath}/`;
       keys = keys.map((key) =>
-        key.startsWith(prefixWithSlash) ? key.slice(prefixWithSlash.length) : key
+        key === listPath
+          ? ""
+          : key.startsWith(prefixWithSlash)
+            ? key.slice(prefixWithSlash.length)
+            : key
       );
     }
     return ok({ keys, ...(page.truncated === undefined ? {} : { truncated: page.truncated }),
