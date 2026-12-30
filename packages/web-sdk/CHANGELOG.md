@@ -1,5 +1,21 @@
 # @tinycloudlabs/web-sdk
 
+## 3.43.3
+
+### Patch Changes
+
+- bcf18b9: On nodes with per-secret keys, sign-in with an app manifest now also asks to decrypt each secret the manifest reads, using only that secret's own key. The app can then read those secrets without a second approval.
+
+  People already signed in to a web app whose manifest reads secrets are asked to approve once more on their next visit.
+
+  A secret in the older format returns `LEGACY_ENVELOPE`, unless the session may also decrypt with the network key. Its owner can move it with `tinycloud secrets migrate NAME`.
+
+  Details: TC-2777
+
+- Updated dependencies [bcf18b9]
+  - @tinycloud/sdk-core@3.43.3
+  - @tinycloud/node-sdk@3.43.3
+
 ## 3.43.2
 
 ### Patch Changes
