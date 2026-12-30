@@ -98,7 +98,7 @@ program.hook("preAction", async (hookedCommand, actionCommand) => {
     disabled: process.env.TINYCLOUD_CLI_LOGS === "0" || opts.diagnosticLogs === false,
     cliVersion: version,
   });
-  commandStartedAt = recordCommandEntry();
+  commandStartedAt = Date.now();
   const actionFullCommand = fullCommandName(actionCommand);
   const skipGuard = isRootCommand || ["init", "setup", "node", "doctor", "completion", "help", "upgrade", "status"].includes(commandName) ||
                     actionFullCommand === "setup" || actionFullCommand === "node" || actionFullCommand.startsWith("node ") ||

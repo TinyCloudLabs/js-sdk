@@ -47,6 +47,7 @@ const {
 } = await import("./approval-coordination.js");
 const { relayPublicJwkOf } = await import("./device-auth.js");
 const { CLIError } = await import("../output/errors.js");
+const { currentCommandEntryMs, recordCommandEntry } = await import("../lib/command-entry.js");
 restoreEnvironment(original);
 let caseEnvironment = original;
 
@@ -625,5 +626,113 @@ describe("TC-4910 approval coordination", () => {
       deadlineMs: Date.now() + 2000,
     });
     expect(ran).toBe("reclaimed");
+  });
+
+  test("8. recordCommandEntry captures earliest startup timestamp once and never overwrites it", () => {
+    const first = recordCommandEntry(1_700_000_001_000);
+    const second = recordCommandEntry(first + 500);
+    expect(second).toBe(first);
+    expect(currentCommandEntryMs()).toBe(first);
+  });
+
+  test("9. Logout during Phase 1 match-lock contention aborts leader and follower with AUTH_REQUIRED and leaves no .approval-coord", async () => {
+    let releaseLinkPost!: () => void;
+    const linkStarted = new Promise<void>((resolve) => {
+      onLinkPost = async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseLinkPost = done; });
+      };
+    });
+
+    const leader = catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      approvalWait: { deadlineMs: Date.now() + 5_000, step: 1, of: 1 },
+    })));
+    await linkStarted;
+
+    // Follower spins waiting on the per-match coordination lock while leader is stalled in /v1/links.
+    const follower = catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      approvalWait: { deadlineMs: Date.now() + 5_000, step: 1, of: 1 },
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Logout runs while both leader and follower are active!
+    await clearProfileCredentials(PROFILE, true, false, false);
+    // Give follower a couple retry ticks to observe logout before releasing leader.
+    const followerErr = await follower;
+    expect(followerErr.code).toBe("AUTH_REQUIRED");
+    expect(followerErr.exitCode).toBe(3);
+
+    releaseLinkPost();
+    const leaderErr = await leader;
+    expect(leaderErr.code).toBe("AUTH_REQUIRED");
+    expect(leaderErr.exitCode).toBe(3);
+
+    const files = await readdir(profilePath(PROFILE));
+    expect(files).not.toContain(APPROVAL_COORD_DIR);
+    expect(files).not.toContain("approval-pending.json");
+    expect(files).not.toContain(APPROVAL_RETIRED_FILE);
+  });
+
+  test("10. updatePending TOCTOU fence refuses to write approval-pending.json if logout lands before ProfileManager.withLock", async () => {
+    let signOutAndRelease!: () => void;
+    let outerDoneResolve!: () => void;
+    const outerDone = new Promise<void>((r) => { outerDoneResolve = r; });
+    const profileLockAcquired = new Promise<void>((resolve) => {
+      void ProfileManager.withLock(PROFILE, async () => {
+        resolve();
+        await new Promise<void>((go) => { signOutAndRelease = go; });
+        const profile = await ProfileManager.getProfile(PROFILE);
+        await ProfileManager.setProfileDurable(PROFILE, { ...profile, authSignedOut: true });
+        await ProfileManager.removeKey(PROFILE);
+        outerDoneResolve();
+      }, { requireProfile: true, timeoutMs: 5_000 });
+    });
+    await profileLockAcquired;
+
+    // /v1/links completes and the lock-free assertApprovalProfileLive() passes while profile is still signed in;
+    // updatePending then waits on ProfileManager.withLock, where logout lands first and updatePending must abort.
+    onLinkPost = () => {
+      setTimeout(() => signOutAndRelease(), 60);
+    };
+
+    const err = await catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      approvalWait: { deadlineMs: Date.now() + 5_000, step: 1, of: 1 },
+    })));
+    await outerDone;
+    expect(err.code).toBe("AUTH_REQUIRED");
+    expect(err.exitCode).toBe(3);
+    expect(await readJson(pendingPath())).toBeNull();
+  });
+
+  test("11. retireEntry persists retirement and clears approval-pending.json even when 410 arrives after approvalWait.deadlineMs", async () => {
+    await catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      approvalWait: { deadlineMs: Date.now() + 1_000, step: 1, of: 1 },
+    })));
+    const entry = (await readJson<Pending[]>(pendingPath()))![0]!;
+    requestStatus.set(entry.requestId, "denied");
+
+    // Advance synthetic clock past deadlineMs during discover so 0ms remain on approvalWait when retireEntry runs!
+    const baseNow = Date.now();
+    let syntheticNow = baseNow;
+    onDiscover = () => {
+      syntheticNow = baseNow + 10_000;
+    };
+
+    const err = await catchCliError(() => acquireApprovalRequest(did, baseOptions({
+      approvalWait: {
+        deadlineMs: baseNow + 1_000,
+        step: 1,
+        of: 1,
+        now: () => syntheticNow,
+        sleep: async () => undefined,
+      },
+    })));
+    expect(err.code).toBe("APPROVAL_REQUEST_DECLINED");
+    expect(err.exitCode).toBe(5);
+    expect(await readJson(pendingPath())).toBeNull();
+    const retired = await readApprovalRetirements(PROFILE, syntheticNow);
+    expect(retired.length).toBe(1);
+    expect(retired[0]!.requestId).toBe(entry.requestId);
+    expect(retired[0]!.code).toBe("APPROVAL_REQUEST_DECLINED");
   });
 });

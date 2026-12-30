@@ -222,18 +222,11 @@ export function approvalMatchHash(params: {
     .digest("hex");
 }
 
-async function ensureCoordDir(profile: string): Promise<string> {
-  const profileDir = await ProfileManager.ensureProfileDir(profile);
-  const coordDir = join(profileDir, APPROVAL_COORD_DIR);
-  await mkdir(coordDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  await chmod(coordDir, PRIVATE_DIR_MODE).catch(() => undefined);
-  return coordDir;
-}
-
 /**
  * Per-match coordination lock stored under `<profile>/.approval-coord/<hash>.lock`.
  * Never holds `ProfileManager.withLock` across caller `action` (so unrelated profile commands
- * and network calls never block), honors `deadlineMs`, and recovers dead owners race-free.
+ * and network calls never block), honors `deadlineMs`, enforces an optional logout/liveness
+ * check before touching `.approval-coord`, and recovers dead owners race-free.
  */
 export async function withApprovalMatchLock<T>(
   profile: string,
@@ -243,11 +236,15 @@ export async function withApprovalMatchLock<T>(
     readonly deadlineMs?: number;
     readonly now?: () => number;
     readonly sleep?: (ms: number) => Promise<void>;
+    readonly assertLive?: () => Promise<void>;
   },
 ): Promise<T> {
   const now = options?.now ?? Date.now;
   const sleep = options?.sleep ?? ((ms: number) => wait(ms));
-  const coordDir = await ensureCoordDir(profile);
+  const assertLive = options?.assertLive;
+  await assertLive?.();
+  const profileDir = await ProfileManager.ensureProfileDir(profile);
+  const coordDir = join(profileDir, APPROVAL_COORD_DIR);
   const lockPath = join(coordDir, `${matchHash.slice(0, 32)}.lock`);
   const token = randomUUID();
   const origin = readLinuxProcessOrigin();
@@ -267,17 +264,29 @@ export async function withApprovalMatchLock<T>(
   activeCoordTokens.add(token);
   try {
     for (;;) {
-      await mkdir(coordDir, { recursive: true, mode: PRIVATE_DIR_MODE }).catch(() => undefined);
-      await writeFile(tmpPath, ownerPayload, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
+      await assertLive?.();
       try {
-        await link(tmpPath, lockPath);
-        acquired = true;
+        await mkdir(coordDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+        await chmod(coordDir, PRIVATE_DIR_MODE).catch(() => undefined);
+        await writeFile(tmpPath, ownerPayload, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
+        try {
+          await link(tmpPath, lockPath);
+          acquired = true;
+        } catch (error) {
+          if (!isErrno(error, "EEXIST")) throw error;
+        } finally {
+          await unlink(tmpPath).catch(() => undefined);
+        }
       } catch (error) {
-        if (!isErrno(error, "EEXIST")) throw error;
-      } finally {
-        await unlink(tmpPath).catch(() => undefined);
+        if (isErrno(error, "ENOENT")) {
+          // Concurrent logout removed .approval-coord mid-attempt: re-check liveness before retrying.
+          await assertLive?.();
+          continue;
+        }
+        throw error;
       }
       if (acquired) {
+        await assertLive?.();
         const stats = await lstat(lockPath, { bigint: true }).catch(() => null);
         if (stats) {
           myIno = stats.ino;
@@ -348,6 +357,17 @@ export async function withApprovalMatchLock<T>(
         }
       } catch {
         // Already removed (e.g. by logout cleanup).
+      }
+    }
+    // If logout raced with mkdir(coordDir) on a signed-in flow, ensure no empty .approval-coord directory survives.
+    if (assertLive) {
+      let stillLive = true;
+      try { await assertLive(); } catch { stillLive = false; }
+      if (!stillLive) {
+        const currentProfile = await readJson<ProfileConfig>(join(profilePath(profile), "profile.json")).catch(() => null);
+        if (currentProfile?.authSignedOut === true) {
+          await rm(coordDir, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
     }
   }

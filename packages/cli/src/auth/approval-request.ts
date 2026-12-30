@@ -228,6 +228,7 @@ export async function commitApprovalCommand(profile: string, approval: object,
 }
 
 const PENDING_LOCK_TIMEOUT_MS = 15_000;
+const RETIRE_PERSIST_GRACE_MS = 5_000;
 
 function invalid(message: string): CLIError {
   return new CLIError("APPROVAL_RESULT_INVALID", message, ExitCode.PERMISSION_DENIED);
@@ -263,8 +264,13 @@ async function writePending(path: string, entries: PendingApproval[]): Promise<v
   await writeJsonDurable(path, entries);
 }
 
-async function updatePending(profile: string, update: (pending: PendingApproval[]) => PendingApproval[]): Promise<void> {
+async function updatePending(
+  profile: string,
+  update: (pending: PendingApproval[]) => PendingApproval[],
+  beforeWrite?: () => Promise<void>,
+): Promise<void> {
   await ProfileManager.withLock(profile, async () => {
+    await beforeWrite?.();
     const directory = await ProfileManager.ensureProfileDir(profile);
     const path = join(directory, STATE_FILE);
     const before = await readJson<PendingApproval[]>(path) ?? [];
@@ -1086,7 +1092,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (code === "APPROVAL_REQUEST_NOT_FOUND" || code === "APPROVAL_RESULT_NOT_FOUND") {
         if (await checkAlreadySatisfied()) return { kind: "satisfied" as const };
       }
-      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId));
+      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId), assertApprovalProfileLive);
       await recordApprovalRetirement(profile, {
         matchHash,
         requestId: targetEntry.requestId,
@@ -1099,9 +1105,10 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     let outcome: { readonly kind: "satisfied" } | { readonly kind: "error"; readonly error: CLIError };
     try {
       outcome = await withApprovalMatchLock(profile, matchHash, retireLocked, {
-        deadlineMs: approvalWait ? approvalLimitMs(approvalWait, false) : undefined,
+        deadlineMs: approvalWait ? Math.max(approvalLimitMs(approvalWait, false), clock() + RETIRE_PERSIST_GRACE_MS) : undefined,
         now: clock,
         sleep: approvalWait?.sleep,
+        assertLive: assertApprovalProfileLive,
       });
     } catch (error) {
       if (error instanceof CoordLockTimeoutError) throw buildError();
@@ -1134,7 +1141,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       ...(options.commandIntent === undefined ? {} : { commandIntent: options.commandIntent }),
       ...(codeHandoff ? { codeClaim: randomBytes(32).toString("base64url") } : {}) };
     // Saved (mode 0600) before the link is shown, so a run that ends now resumes this same request.
-    await updatePending(profile, (items) => [...items, fresh]);
+    await updatePending(profile, (items) => [...items, fresh], assertApprovalProfileLive);
     return fresh;
   };
 
@@ -1208,7 +1215,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (deadIds.size > 0 || approvedEntry !== undefined) {
         await updatePending(profile, (items) => items
           .filter((item) => !deadIds.has(item.requestId))
-          .map((item) => approvedEntry && item.requestId === approvedEntry.requestId ? approvedEntry : item));
+          .map((item) => approvedEntry && item.requestId === approvedEntry.requestId ? approvedEntry : item), assertApprovalProfileLive);
       }
       if (approvedEntry) {
         return {
@@ -1269,7 +1276,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (lapsedPastRetention(current, clock())) {
         if (approvalWait) {
           const expiredId = current.requestId;
-          await updatePending(profile, (items) => items.filter((item) => item.requestId !== expiredId));
+          await updatePending(profile, (items) => items.filter((item) => item.requestId !== expiredId), assertApprovalProfileLive);
           const record = {
             matchHash,
             requestId: expiredId,
@@ -1282,7 +1289,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
         }
         if (await openKeySaysExpired(current, signingKey)) {
           const staleRequestId = current.requestId;
-          await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId));
+          await updatePending(profile, (items) => items.filter((item) => item.requestId !== staleRequestId), assertApprovalProfileLive);
           current = undefined;
           currentLocallyExpired = false;
         }
@@ -1322,6 +1329,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       deadlineMs: approvalWait?.deadlineMs,
       now: clock,
       sleep: approvalWait?.sleep,
+      assertLive: assertApprovalProfileLive,
     });
   } catch (error) {
     if (!(error instanceof CoordLockTimeoutError)) throw error;
@@ -1380,7 +1388,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
           if (existing) { isNewRequest = false; return existing; }
           isNewRequest = true;
           return createEntry();
-        }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep });
+        }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep, assertLive: assertApprovalProfileLive });
       }
       await awaitApprovalCode(profile, entry, options, signingKey, input, pasted, isNewRequest);
       codeCollected = entry.resultRef !== undefined;
@@ -1394,7 +1402,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (existing) { isNewRequest = false; return existing; }
       isNewRequest = true;
       return createEntry();
-    }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep });
+    }, { deadlineMs: approvalWait?.deadlineMs, now: clock, sleep: approvalWait?.sleep, assertLive: assertApprovalProfileLive });
   }
 
   let linkWithheld = false;
@@ -1439,7 +1447,12 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
           if (ret.kind === "retired") return { kind: "retired" as const, record: ret.record };
           if (await checkAlreadySatisfied()) return { kind: "satisfied" as const };
           return { kind: "missing" as const };
-        }, { deadlineMs: approvalWait ? approvalLimitMs(approvalWait, false) : undefined, now: clock, sleep: approvalWait?.sleep })
+        }, {
+          deadlineMs: approvalWait ? Math.max(approvalLimitMs(approvalWait, false), clock() + RETIRE_PERSIST_GRACE_MS) : undefined,
+          now: clock,
+          sleep: approvalWait?.sleep,
+          assertLive: assertApprovalProfileLive,
+        })
           .catch((error) => {
             if (error instanceof CoordLockTimeoutError) return { kind: "missing" as const };
             throw error;
@@ -1546,7 +1559,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       } else if (diskEntry.resultRef !== undefined && entry!.resultRef === undefined) {
         entry = diskEntry;
       } else if (entry!.resultRef !== undefined && diskEntry.resultRef === undefined) {
-        await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+        await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item), assertApprovalProfileLive);
       }
     }
 
@@ -1556,7 +1569,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       if (code === "APPROVAL_REQUEST_NOT_FOUND" || code === "APPROVAL_RESULT_NOT_FOUND") {
         if (await checkAlreadySatisfied()) throw new ApprovalAlreadySatisfiedError();
       }
-      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId));
+      await updatePending(profile, (items) => items.filter((item) => item.requestId !== targetEntry.requestId), assertApprovalProfileLive);
       await recordApprovalRetirement(profile, {
         matchHash,
         requestId: targetEntry.requestId,
@@ -1604,7 +1617,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
     }
     await assertApprovalProfileLive();
     if (verified.renewal) renewals.set(verified.delegation, verified.renewal);
-    await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item));
+    await updatePending(profile, (items) => items.map((item) => item.requestId === entry!.requestId ? entry! : item), assertApprovalProfileLive);
     acquisitions.set(verified.delegation, entry!);
     if (approvalWait) approvalWaits.set(entry!, approvalWait);
     if (options.onApprovalCollected) {
@@ -1619,6 +1632,7 @@ export async function acquireApprovalRequest(_did: string, options: AuthFlowOpti
       deadlineMs: approvalWait ? approvalLimitMs(approvalWait, true) : undefined,
       now: clock,
       sleep: approvalWait?.sleep,
+      assertLive: assertApprovalProfileLive,
     });
   } catch (error) {
     if (!(error instanceof CoordLockTimeoutError)) throw error;
