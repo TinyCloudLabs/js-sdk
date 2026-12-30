@@ -228,9 +228,33 @@ describe("issuer set validity", () => {
     bad(setOf(entryA(), entryA()));
     bad(setOf(entryA(), entryA({ issuerDid: ISSUER_B })));
   });
+  test("one key after another under one kid: accepted without overlap, resolved by time; anything unclear is refused", () => {
+    const CUT = "2027-01-12T15:00:00Z", cut = Date.parse(CUT);
+    const other = encodeBase64Url(ed25519.getPublicKey(new Uint8Array(32).fill(9)));
+    const before = entryA({ notAfter: CUT }), after = entryA({ publicKey: other, notBefore: CUT, notAfter: null });
+    for (const set of [setOf(before, after), setOf(after, before)]) {
+      const parsed = parseIssuerSet(set, { didMethods: METHODS });
+      const keyAt = (at: number) => encodeBase64Url(parsed.resolveIssuer(ISSUER_A, KID_A, new Date(at))!.publicKey);
+      expect(keyAt(cut - 1)).toBe(before.publicKey as string);
+      expect(keyAt(cut)).toBe(other);
+      expect(parsed.resolveIssuer(ISSUER_B, KID_A, new Date(cut))).toBeUndefined();
+      expect(parsed.resolveIssuer(ISSUER_A, KID_A, new Date(Number.NaN))).toBeUndefined();
+    }
+    bad(setOf(before, { ...after, notBefore: "2027-01-12T14:59:59Z" }));
+    bad(setOf(entryA(), after));
+    bad(setOf(entryA({ notAfter: null, retiredAt: CUT }), after));
+    bad(setOf(before, before));
+    bad(setOf(before, { ...after, notBefore: "2027-01-12T15:00:00" }));
+  });
   test("kid not issuerDid#fragment", () => { bad(setOf(entryA({ kid: "did:web:issuer.credentials.org" }))); bad(setOf(entryA({ kid: `${ISSUER_B}#x` }))); bad(setOf(entryA({ kid: `${ISSUER_A}#` }))); });
   test("non-EdDSA entry", () => bad(setOf(entryA({ alg: "ES256K" }))));
   test("null notBefore, bad or non-Z times", () => { bad(setOf(entryA({ notBefore: null }))); bad(setOf(entryA({ notBefore: "2026-10-01" }))); bad(setOf(entryA({ notBefore: "2026-10-01T00:00:00+00:00" }))); bad(setOf(entryA({ notBefore: "2026-02-31T00:00:00Z" }))); });
+  test("a window that ends before it begins, retiredAt before notBefore", () => {
+    const start = entryA().notBefore as string;
+    bad(setOf(entryA({ notAfter: start })));
+    bad(setOf(entryA({ notAfter: "2020-01-01T00:00:00Z", notBefore: "2021-01-01T00:00:00Z" })));
+    bad(setOf(entryA({ notBefore: "2021-01-01T00:00:00Z", retiredAt: "2020-01-01T00:00:00Z" })));
+  });
   test("retiredAt after notAfter", () => bad(setOf(entryA({ retiredAt: "2027-01-01T00:00:00Z", notAfter: "2026-12-01T00:00:00Z" }))));
   test("small-order and non-canonical public keys, wrong length", () => {
     bad(setOf(entryA({ publicKey: encodeBase64Url(Uint8Array.from([1, ...new Array(31).fill(0)])) })));

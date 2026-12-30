@@ -146,6 +146,8 @@ export type StoredVerifier = typeof verifyStoredEmailProof;
  *   verifier proves both equal the signed `iat` and `exp`): a credential with less than 60 s of its own
  *   `exp` left, or issued more than the maximum age ago, is deleted and reported as absent.
  *   Nothing is deleted on the strength of a stored field the verifier has not accepted.
+ * - The issuer key is judged by the device's own time: a record whose key no longer counts is deleted
+ *   and reported as absent, so that a new credential is requested.
  */
 export class StoredCredentialSource {
   constructor(
@@ -158,22 +160,28 @@ export class StoredCredentialSource {
     const record = readOwnerOnly<StoredEmailProofRecord>(this.home, file);
     if (!record) return undefined;
     const now = input.now ?? new Date();
-    // The verifier enforces the validity window against the instant it is given. Authenticating at the
-    // record's own issuance instant proves the signature and every stored field regardless of the clock,
-    // so an honestly expired record is classified below from authenticated fields instead of being refused.
+    const verifyAt = (instant: number) => this.verify({ record, requirement: input.requirement, holderDid: input.holderDid, now: new Date(instant) });
+    // The verifier enforces the validity windows of the credential and of the issuer key against the instant it is
+    // given. Two instants matter here. `issuedAt`, the record's own issuance instant, proves the signature and every
+    // stored field regardless of the clock, so an honestly expired record is classified below from authenticated
+    // fields instead of being refused. `usedAt`, the device's time, then decides whether the key still counts.
     // A stored issuedAt or expiresAt that differs from the signed iat or exp is refused by the verifier.
-    const authenticatedAt = Math.max(Date.parse(record.issuedAt), Date.parse(record.notBefore));
+    const issuedAt = Math.max(Date.parse(record.issuedAt), Date.parse(record.notBefore));
     try {
       // The lifecycle below does arithmetic on these fields, so a verifier that accepted the record must not let a
       // field that is not a date through: NaN comparisons are all false and would keep an expired record.
-      if (!Number.isFinite(authenticatedAt) || !Number.isFinite(Date.parse(record.expiresAt))) throw new Error('stored record has no usable dates');
-      await this.verify({ record, requirement: input.requirement, holderDid: input.holderDid, now: new Date(authenticatedAt) });
+      if (!Number.isFinite(issuedAt) || !Number.isFinite(Date.parse(record.expiresAt))) throw new Error('stored record has no usable dates');
+      await verifyAt(issuedAt);
     } catch {
       throw new CourierError('credential-record-invalid', 'Stored credential failed offline verification and was not returned. Run `credential acquire` again.');
     }
     const expired = Date.parse(record.expiresAt) - EXPIRY_MARGIN_MS <= now.getTime();
     const stale = now.getTime() - Date.parse(record.issuedAt) > EMAIL_CREDENTIAL_MAX_AGE_SECONDS * 1000;
-    if (expired || stale) {
+    // Verified once already, so only time can fail this: the key was replaced since. A device clock behind the
+    // issuer's is not held against the record.
+    const usedAt = Math.max(now.getTime(), issuedAt);
+    const usable = !expired && !stale && await verifyAt(usedAt).then(() => true, () => false);
+    if (!usable) {
       removeFile(file);
       return undefined;
     }

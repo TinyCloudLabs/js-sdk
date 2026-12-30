@@ -8,6 +8,7 @@ import { cmdCredential } from '../dist/credential.js';
 import { profileDir } from '../dist/profile.js';
 import { DEFAULT_EMAIL_PROOF_PROFILE, EMAIL_PROOF_CREDENTIAL_TYPE, emailProofRequirement } from '@tinycloud/node-sdk/credentials';
 import { credentialRequirementDigest } from '@tinycloud/sdk-core';
+import { timedEmailIssuer } from './support/email-proof.mjs';
 import { generateHolderKey, makeWitness } from './support/witness-stub.mjs';
 
 const ADDRESS = 'qa.owner@example.test';
@@ -86,6 +87,27 @@ test('find honours the 3600 s freshness window on issuedAt: a record issued 3599
   await stale.store({ result: resultFor(holder.bare, ms(T0, -3_601_000), expiresAt), requirement, requirementDigest: await digest(), holderDid: holder.bare, now: T0 });
   assert.equal(await stale.find({ requirement, requirementDigest: await digest(), holderDid: holder.bare, now: T0 }), undefined, 'record issued 3601 s ago must not be returned');
   assert.equal(credentialFilesIn(staleHome).length, 0, 'a stale record is deleted');
+});
+
+test('find judges the issuer key by the device time, not by the date in the credential', async () => {
+  const issuer = timedEmailIssuer(), holder = generateHolderKey(), start = Date.now(), cut = start + 5 * 60_000;
+  issuer.changeKeyAt(cut);
+  const result = await issuer.issueResult(ADDRESS, holder.bare);
+  const ask = { requirement, requirementDigest: await digest(), holderDid: holder.bare };
+  const save = async () => {
+    const home = freshHome(), source = new StoredCredentialSource(home, issuer.verifyStored);
+    await source.store({ ...ask, result, now: new Date(start) });
+    return { home, find: (at) => source.find({ ...ask, now: new Date(at) }) };
+  };
+  const saved = await save();
+  assert.ok(await saved.find(cut - 1));
+  assert.ok(await saved.find(start - 30_000), 'a device clock slightly behind the issuer');
+  assert.equal(await saved.find(cut), undefined, 'the key no longer counts');
+  assert.equal(credentialFilesIn(saved.home).length, 0, 'the record is gone, so a new credential can be requested');
+  // An honestly expired record is still recognised and removed after the change.
+  const expired = await save();
+  assert.equal(await expired.find(start + 11 * 60_000), undefined);
+  assert.equal(credentialFilesIn(expired.home).length, 0);
 });
 
 test('store refuses a record the real offline verifier rejects, and writes nothing', async () => {

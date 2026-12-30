@@ -1,7 +1,8 @@
-import { CredentialError, decodeBase64Url, type IKVService } from "@tinycloud/sdk-core";
+import { CredentialError, decodeBase64Url, encodeBase64Url, type IKVService } from "@tinycloud/sdk-core";
 import { HeldCredentialError, IssuerSet, pkhPrincipalsEqual } from "@tinycloud/sdk-core/held-credentials";
 import {
   acquireEmailProof,
+  credentialsOrgKeyAt,
   EMAIL_PROOF_PINS,
   type EmailProofAcquireInput,
   type EmailProofAcquisition,
@@ -47,15 +48,17 @@ const LISTING_LIMIT_MESSAGE = "Saved held credentials list is too long to read; 
 /**
  * The caller's policy must accept the pinned issuer for the held profile now, or nothing is requested. No network: the witness mails
  * a code on the first challenge, and `storeHeldCredential` would refuse an unaccepted issuer only after that mail and the issuance.
+ * With `keyAt`, the policy must also name the key the issuer signs with now: a policy from before a key change is refused here.
  */
-function assertPolicyAcceptsPinnedIssuer(policy: HeldIssuerPolicy, now: Date): void {
+function assertPolicyAcceptsPinnedIssuer(policy: HeldIssuerPolicy, now: Date, keyAt: typeof credentialsOrgKeyAt | undefined): void {
   const refuse = () => new CredentialError("VERIFICATION_FAILED", "The issuer policy does not accept the held credential issuer");
   const { issuerDid, issuerKid } = EMAIL_PROOF_PINS;
   if (!Array.isArray(policy.acceptedIssuers) || !policy.acceptedIssuers.some((a) => a.issuerDid === issuerDid && (a.kid === undefined || a.kid === issuerKid))) throw refuse();
   if (!IssuerSet.is(policy.issuerSet)) throw refuse();
-  const entry = policy.issuerSet.resolveIssuer(issuerDid, issuerKid);
+  const entry = policy.issuerSet.resolveIssuer(issuerDid, issuerKid, now);
   const at = now.getTime();
   if (!entry || !entry.vcts.includes(HELD_VCT) || !entry.profiles.includes(HELD_PROFILE) || at < entry.notBefore || (entry.retiredAt !== null && at >= entry.retiredAt) || (entry.notAfter !== null && at >= entry.notAfter)) throw refuse();
+  if (keyAt !== undefined && encodeBase64Url(entry.publicKey) !== keyAt(now)?.jwk.x) throw refuse();
 }
 
 /**
@@ -154,14 +157,15 @@ export type HeldAcquireStep = (input: EmailProofAcquireInput) => Promise<EmailPr
  * Stored records are returned without network. A store failure after verification is VERIFIED_NOT_SAVED.
  */
 export async function acquireHeldCredential(input: HeldAcquireInput): Promise<HeldCredentialResult> {
-  return acquireHeldCredentialWith(input, acquireEmailProof);
+  return acquireHeldCredentialWith(input, acquireEmailProof, credentialsOrgKeyAt);
 }
 
 /**
  * `acquireHeldCredential` with the acquisition step injected. Production calls `acquireHeldCredential`.
- * This seam exists so the issued branch can be exercised while the held profile pin stays disabled.
+ * This seam exists so the issued branch can be exercised while the held profile pin stays disabled. `keyAt` names the issuer key
+ * that `acquire` checks against, when the policy must hold the same one.
  */
-export async function acquireHeldCredentialWith(input: HeldAcquireInput, acquire: HeldAcquireStep): Promise<HeldCredentialResult> {
+export async function acquireHeldCredentialWith(input: HeldAcquireInput, acquire: HeldAcquireStep, keyAt?: typeof credentialsOrgKeyAt): Promise<HeldCredentialResult> {
   const { kv, address, holder, sessionDid, getCode, pendingStore, fetch, signal, now: clock, allowHeldProfile, ...policy } = input;
   const now = clock ?? (() => new Date());
   const holderDid = heldAccountOwner(holder.did);
@@ -182,7 +186,7 @@ export async function acquireHeldCredentialWith(input: HeldAcquireInput, acquire
     return { credential: cached.record.credential, holderDid, expiresAt: cached.verified.expiresAt };
   }
   // About to acquire, opted in: the caller's policy must accept the pinned issuer, before any request and so before any mail.
-  if (optedIn) assertPolicyAcceptsPinnedIssuer(policy, now());
+  if (optedIn) assertPolicyAcceptsPinnedIssuer(policy, now(), keyAt);
 
   const acquisition = await acquire({
     address,

@@ -85,7 +85,7 @@ test('a verified record past the expiry margin is deleted only after the verifie
   assert.equal(credentialFilesIn(home).length, 0, 'a verified credential inside the margin is dropped');
 });
 
-test('find hands the verifier the caller holder and requirement, not the record fields, and the record issuance instant as now', async () => {
+test('find hands the verifier the caller holder and requirement, not the record fields, first at the record issuance instant and then at the device time', async () => {
   const home = freshHome();
   const holder = generateHolderKey();
   const other = generateHolderKey();
@@ -97,12 +97,12 @@ test('find hands the verifier the caller holder and requirement, not the record 
   const spy = async (input) => { seen.push(input); };
   const callerNow = new Date(nowMs + 60_000);
   await new StoredCredentialSource(home, spy).find({ requirement, requirementDigest: await digest(), holderDid: holder.bare, now: callerNow });
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].holderDid, holder.bare, 'the verifier is asked about the caller, not about the record holderDid');
-  assert.notEqual(seen[0].record.holderDid, seen[0].holderDid);
-  assert.equal(seen[0].requirement, requirement, 'the caller requirement is passed through');
-  assert.equal(seen[0].now.getTime(), Date.parse(original.issuedAt), 'the record is authenticated at its own issuance instant');
-  assert.notEqual(seen[0].now.getTime(), callerNow.getTime());
+  assert.deepEqual(seen.map((input) => input.now.getTime()), [Date.parse(original.issuedAt), callerNow.getTime()]);
+  for (const input of seen) {
+    assert.equal(input.holderDid, holder.bare, 'the verifier is asked about the caller, not about the record holderDid');
+    assert.notEqual(input.record.holderDid, input.holderDid);
+    assert.equal(input.requirement, requirement, 'the caller requirement is passed through');
+  }
 });
 
 test('find refuses a credential file with loose permissions (0644) and leaves it untouched', async () => {

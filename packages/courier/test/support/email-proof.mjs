@@ -15,11 +15,22 @@ const sha = (text) => createHash('sha256').update(text).digest('base64url');
 
 /** Credentials that are valid for ten minutes from when they are issued. */
 export function timedEmailIssuer({ lifetimeSeconds = 600 } = {}) {
-  const key = generateKeyPairSync('ed25519');
-  const issuerKeys = [{ kid: DESCRIPTOR.issuer.kid, alg: 'EdDSA', jwk: { kty: 'OKP', crv: 'Ed25519', x: key.publicKey.export({ format: 'jwk' }).x }, validFrom: '2020-01-01T00:00:00Z', validUntil: '2100-01-01T00:00:00Z' }];
+  const issuerKeys = [], signers = [];
+  function addKey(validFrom) {
+    const key = generateKeyPairSync('ed25519');
+    signers.push(key.privateKey);
+    issuerKeys.push({ kid: DESCRIPTOR.issuer.kid, alg: 'EdDSA', jwk: { kty: 'OKP', crv: 'Ed25519', x: key.publicKey.export({ format: 'jwk' }).x }, validFrom, validUntil: '2100-01-01T00:00:00Z' });
+  }
+  addKey('2020-01-01T00:00:00Z');
+  /** From `at` on the issuer signs with another key under the same name. */
+  function changeKeyAt(at) {
+    const cut = new Date(at).toISOString();
+    issuerKeys.at(-1).validUntil = cut;
+    addKey(cut);
+  }
   const verifyStored = makeWitnessStoredVerifier(issuerKeys);
   async function issue(email, holderDid) {
-    const now = Date.now(), iat = Math.floor(now / 1000), exp = iat + lifetimeSeconds, jti = b64u(randomBytes(18));
+    const now = Date.now(), signer = signers[issuerKeys.findIndex((k) => now < Date.parse(k.validUntil))], iat = Math.floor(now / 1000), exp = iat + lifetimeSeconds, jti = b64u(randomBytes(18));
     const disclosure = b64u(JSON.stringify(['salt', 'email', email]));
     const signing = `${b64u(JSON.stringify({ alg: 'EdDSA', typ: 'vc+sd-jwt', kid: DESCRIPTOR.issuer.kid }))}.${b64u(JSON.stringify({
       iss: DESCRIPTOR.issuer.did, sub: holderDid, iat, nbf: iat, exp, jti, vct: DESCRIPTOR.format.vct, profile: DESCRIPTOR.profile, profileVersion: 1,
@@ -31,7 +42,7 @@ export function timedEmailIssuer({ lifetimeSeconds = 600 } = {}) {
       credentialType: { id: DESCRIPTOR.format.vct, version: 1 }, schema: DESCRIPTOR.format.vct, format: 'vc+sd-jwt',
       issuerDid: DESCRIPTOR.issuer.did, issuerKid: DESCRIPTOR.issuer.kid, subjectDid: holderDid, holderDid, claims, claimsDigest: await canonicalDigest(claims),
       descriptorDigest: DESCRIPTOR_DIGEST, credentialId: jti, issuedAt: at(iat), notBefore: at(iat), expiresAt: at(exp),
-      status: { method: 'none', freshnessSeconds: DESCRIPTOR.status.freshnessSeconds }, credential: `${signing}.${b64u(sign(null, Buffer.from(signing), key.privateKey))}~${disclosure}~`,
+      status: { method: 'none', freshnessSeconds: DESCRIPTOR.status.freshnessSeconds }, credential: `${signing}.${b64u(sign(null, Buffer.from(signing), signer))}~${disclosure}~`,
     };
     const requirement = emailProofRequirement(email);
     const verified = await verifyIssuedCredential({
@@ -42,5 +53,7 @@ export function timedEmailIssuer({ lifetimeSeconds = 600 } = {}) {
     const base = await createStoredCredentialRecord({ verified, ownerDid: holderDid, requirement, requirementDigest: await credentialRequirementDigest(requirement), storedAt: new Date(now).toISOString() });
     return { record: { ...base, subjectDid: holderDid, descriptor: DESCRIPTOR }, result: { envelope, verified, descriptor: DESCRIPTOR } };
   }
-  return { issue: async (...a) => (await issue(...a)).record, issueResult: async (...a) => (await issue(...a)).result, verifyStored, verifier: createEmailProofVerifier(verifyStored) };
+  /** A check that knows only the present key. */
+  const presentKeyOnly = () => createEmailProofVerifier(makeWitnessStoredVerifier(issuerKeys.slice(-1)));
+  return { changeKeyAt, presentKeyOnly, issue: async (...a) => (await issue(...a)).record, issueResult: async (...a) => (await issue(...a)).result, verifyStored, verifier: createEmailProofVerifier(verifyStored) };
 }

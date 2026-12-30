@@ -4,6 +4,8 @@ import {
   credentialError,
   credentialRequirementDigest,
   CredentialError,
+  CREDENTIALS_ORG_KEYS,
+  issuerKeyAt,
   descriptorSatisfiesRequirement,
   encodeBase64Url,
   sha256Base64Url,
@@ -31,15 +33,7 @@ export const EMAIL_PROOF_CREDENTIAL_TYPE = { id: "opencredentials.email/v1", ver
 export const EMAIL_PROOF_PENDING_MAX_MS = 15 * 60_000;
 
 const DISCOVERY_URL = `${EMAIL_PROOF_PINS.witnessOrigin}/.well-known/opencredentials`;
-export const EMAIL_PROOF_ISSUER_KEYS: readonly IssuerVerificationKey[] = [
-  {
-    kid: EMAIL_PROOF_PINS.issuerKid,
-    alg: "EdDSA",
-    jwk: { kty: "OKP", crv: "Ed25519", x: EMAIL_PROOF_PINS.issuerX },
-    validFrom: "2020-01-01T00:00:00Z",
-    validUntil: "2100-01-01T00:00:00Z",
-  },
-];
+export const EMAIL_PROOF_ISSUER_KEYS = CREDENTIALS_ORG_KEYS;
 
 export type EmailProofProfileId = "tinycloud.email-proof/v1" | "tinycloud.email-held/v1";
 export const DEFAULT_EMAIL_PROOF_PROFILE: EmailProofProfileId = "tinycloud.email-proof/v1";
@@ -803,14 +797,15 @@ async function verifyHeldResult(input: {
   const iatMs = Date.parse(envelope.issuedAt);
   const clientMs = input.now().getTime();
   if (!Number.isFinite(iatMs) || iatMs - clientMs > CLOCK_SKEW_BOUND_MS) throw refuse("client clock is more than 5 minutes behind the issuer");
-  const key = input.issuerKeys.find((candidate) => candidate.kid === EMAIL_PROOF_PINS.issuerKid);
-  if (!key) throw refuse("no pinned issuer key");
+  const verifyAt = new Date(Math.max(clientMs, iatMs));
+  const key = issuerKeyAt(input.issuerKeys, EMAIL_PROOF_PINS.issuerKid, verifyAt);
+  if (!key) throw refuse("no pinned issuer key is valid now");
   const issuerSet = parseIssuerSet(
-    { format: "tinycloud.credentials-issuers/v1", version: 1, issuers: [{ issuerDid: EMAIL_PROOF_PINS.issuerDid, kid: EMAIL_PROOF_PINS.issuerKid, alg: "EdDSA", publicKey: key.jwk.x, vcts: [EMAIL_PROOF_CREDENTIAL_TYPE.id], profiles: [HELD_PROFILE], notBefore: "2020-01-01T00:00:00Z", retiredAt: null, notAfter: null }] },
+    { format: "tinycloud.credentials-issuers/v1", version: 1, issuers: [{ issuerDid: EMAIL_PROOF_PINS.issuerDid, kid: EMAIL_PROOF_PINS.issuerKid, alg: "EdDSA", publicKey: key.jwk.x, vcts: [EMAIL_PROOF_CREDENTIAL_TYPE.id], profiles: [HELD_PROFILE], notBefore: key.validFrom, retiredAt: key.retiredAt ?? null, notAfter: key.validUntil }] },
     { didMethods: { issuer: ["web"] } },
   );
   const verified = verifyHeldEmailCredential(envelope.credential, {
-    now: new Date(Math.max(clientMs, iatMs)),
+    now: verifyAt,
     owner: pending.holderDid,
     didMethods: { issuer: ["web"] },
     acceptedIssuers: [{ issuerDid: EMAIL_PROOF_PINS.issuerDid, kid: EMAIL_PROOF_PINS.issuerKid }],

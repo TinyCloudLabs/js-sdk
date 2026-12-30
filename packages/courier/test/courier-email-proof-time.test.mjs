@@ -76,6 +76,33 @@ test('members refuse a join that is made with an email proof older than ten minu
   await assert.rejects(advance(state, late, verify), /email proof/);
   assert.equal((await advance(state, ok, verify)).epoch, ok.epoch);
 });
+test('a room keeps its members when the issuer changes its key: a later device follows the old joins, and only the new key admits', async () => {
+  const x = await setup(), other = 'other@example.test';
+  x.issuer.changeKeyAt(Date.now() + 5 * MINUTE);
+  await x.g.rooms.join(x.link, { recipient: await x.proof() });
+  await settle(x.a, x.g);
+  const h = await person(x.node, { name: 'H', recipients: { email: x.issuer.verifier } });
+  const link = await openLink(x.node, (await x.a.rooms.invite(x.room, { recipient: other })).url);
+  const proof = async () => ({ kind: 'email', identifier: other, credential: await x.issuer.issue(other, h.key.did) });
+  // A proof from before the change is refused after it, although its ten minutes aren't over.
+  const early = await proof();
+  mock.timers.tick(6 * MINUTE);
+  await assert.rejects(h.rooms.join(link, { recipient: early }), /email proof/);
+  // The new key's proof admits, and the newcomer reads the whole history, with the join made under the old key.
+  await h.rooms.join(link, { recipient: await proof() });
+  await settle(x.a, x.g, h);
+  await h.rooms.send(x.room, 'from the newcomer');
+  await settle(x.a, x.g, h);
+  for (const p of [x.a, x.g, h]) {
+    assert.equal(p.texts().at(-1), 'from the newcomer');
+    assert.equal(p.rooms.snapshot().rooms[0].members.length, 3);
+  }
+  // Without the ended key the history can't be read past the first join, so that key stays in the list.
+  const readTo = async (email) => (await client.latestRecord(x.node, x.owner.account, x.room, { recipients: { email } })).epoch;
+  const last = await readTo(x.issuer.verifier);
+  assert.ok(await readTo(x.issuer.presentKeyOnly()).catch(() => -1) < last);
+});
+
 /** The record of a join with this proof, made now. */
 async function makeJoin(x, dev, recipient) {
   let record;
