@@ -1117,6 +1117,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
           const grantRenewals = new Map<PortableDelegation, ReturnType<typeof approvalRenewalOf>>();
           const uncommittedGrants: StagedOpenKeyGrant[] = [];
           const groups = groupPermissionsBySpace(requested);
+          const eagerCommit = groups.length === 1;
           // OpenKey signs one space per approval; say so before the prompts stall a user at the second.
           const notices = approvalNotices(groups);
           if (notices) process.stderr.write(`${notices.intro}\n`);
@@ -1140,6 +1141,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
             let satisfiedInCoordination = false;
             let coordinatedGrant: StagedOpenKeyGrant | undefined;
             let activeSeen: { result?: object } | undefined;
+            let deferredBootstrapSession: Record<string, unknown> | undefined;
             const commitCollectedGrant = async (delegationData: Record<string, unknown>): Promise<void> => {
               if (activeSeen) activeSeen.result = delegationData;
               const approval = verifyOpenKeyApproval(delegationData, request, ctx.host, proof);
@@ -1153,6 +1155,13 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
               const freshSnapshot = await readProfileSnapshot(ctx.profile);
               if (!freshSnapshot.profile || freshSnapshot.profile.authSignedOut === true ||
                 !freshSnapshot.key || keyToDID(freshSnapshot.key) !== expectedKeyDid) {
+                if (keyOnlyOpenKey) {
+                  throw new CLIError(
+                    "PROFILE_CHANGED_DURING_LOGIN",
+                    `Profile "${ctx.profile}" changed while this login was in progress (another login, key rotation or logout). Nothing was saved; check \`${CLI_NAME} --profile ${ctx.profile} context\` and run the login again if it is still needed.`,
+                    ExitCode.ERROR,
+                  );
+                }
                 throw new CLIError(
                   "AUTH_REQUIRED",
                   `Profile "${ctx.profile}" was signed out or rotated its key while the approval request was in progress. Nothing was saved.`,
@@ -1243,7 +1252,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                     expectedOwner,
                     startedAtMs,
                     alreadySatisfied: options.fresh ? undefined : checkAlreadySatisfied,
-                    onApprovalCollected: commitCollectedGrant,
+                    ...(eagerCommit ? { onApprovalCollected: commitCollectedGrant } : {}),
                     ...(present && {
                       onApprovalRequest: async ({ approvalUrl }) => {
                         createdUrl = present!(approvalUrl);
@@ -1274,7 +1283,7 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                 if (committedInCoordination) {
                   return coordinatedGrant?.delegation;
                 }
-                if (!options.device) {
+                if (!options.device && eagerCommit) {
                   await commitCollectedGrant(delegationData);
                   return coordinatedGrant?.delegation;
                 }
@@ -1282,6 +1291,9 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
                 // The lease was verified against this grant and admitted at the node when the result was collected.
                 const renewal = approvalRenewalOf(delegationData);
                 if (renewal !== undefined) grantRenewals.set(approval.delegation, renewal);
+                if (keyOnlyOpenKey && index === 0) {
+                  deferredBootstrapSession = renewal ? { ...approval.session, renewal } : approval.session;
+                }
                 return approval.delegation;
               });
             } catch (error) {
@@ -1297,7 +1309,33 @@ export async function runAuthRequest(options: Record<string, any>, cmd: Command,
               continue;
             }
             if (!delegation) continue;
-            // Device-auth path (no approval-request coordination): commit using a fresh snapshot.
+            if (deferredBootstrapSession) {
+              const bootstrapProfile: ProfileConfig = {
+                ...profile,
+                posture: profile.posture ?? "owner-openkey",
+                sessionDid: profile.sessionDid ?? profile.did,
+                authMethod: "openkey",
+                spaceId: delegation.spaceId,
+                ...(typeof deferredBootstrapSession.ownerDid === "string"
+                  ? { ownerDid: deferredBootstrapSession.ownerDid }
+                  : {}),
+              };
+              await commitLogin(ctx.profile, initialSnapshot!, {
+                key,
+                session: deferredBootstrapSession,
+                profile: bootstrapProfile,
+                durable: true,
+              });
+              await completeApprovalResult(ctx.profile, delegation);
+              node = await ensureAuthenticated(ctx);
+              grants.push({
+                delegation,
+                effective: permissionsFromDelegation(delegation),
+                renewal: grantRenewals.get(delegation),
+              });
+              continue;
+            }
+            // Multi-space or device-auth path: defer runtime activation until all groups are approved.
             const staged: StagedOpenKeyGrant = {
               delegation,
               effective: permissionsFromDelegation(delegation),
