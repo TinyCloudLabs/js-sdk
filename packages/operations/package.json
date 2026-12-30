@@ -1,6 +1,6 @@
 {
   "name": "@tinycloud/operations",
-  "version": "0.17.15",
+  "version": "0.17.16",
   "description": "TinyCloud shared operations contracts and runtime",
   "author": "TinyCloud, Inc.",
   "license": "EGPL",
@@ -104,7 +104,7 @@
     "check:generated": "bun scripts/generate.ts --check"
   },
   "dependencies": {
-    "@tinycloud/node-sdk": "3.43.1",
+    "@tinycloud/node-sdk": "3.43.2",
     "@tinycloud/sdk-core": "3.43.1",
     "@tinycloud/sdk-services": "3.43.1",
     "@tinycloud/share-envelope": "1.9.0",

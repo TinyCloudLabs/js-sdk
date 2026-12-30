@@ -1,5 +1,12 @@
 # @tinycloud/vfs
 
+## 0.2.31
+
+### Patch Changes
+
+- Updated dependencies [a608c60]
+  - @tinycloud/node-sdk@3.43.2
+
 ## 0.2.30
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # @tinycloudlabs/web-sdk
 
+## 3.43.2
+
+### Patch Changes
+
+- a608c60: Fail fast with typed error code `WALLET_REQUIRED` before opening the approval modal when `TinyCloudWeb.requestPermissions()` is called on a signer-less restored session (no wallet provider, no `setRuntimePermissionSigner(...)`, and no OpenKey client with `signMessage`), and attach `code: "WALLET_REQUIRED"` to `TinyCloudNode.grantRuntimePermissions()` when called without a signer or `signMessage` callback.
+
+  Details: TC-1805
+
+- Updated dependencies [a608c60]
+  - @tinycloud/node-sdk@3.43.2
+
 ## 3.43.1
 
 ### Patch Changes
