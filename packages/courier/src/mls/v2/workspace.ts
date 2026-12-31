@@ -17,6 +17,8 @@ import {revocationKey,signTombstone} from './revocation.js'
 import * as client from './room.js'
 import {RoomFailure, spentInvites} from './room-mls.js'
 import type {Message, RoomClient, RoomNode} from './room.js'
+import {answeredReplyError, checkDelivery, packetHash, pendingReplyError, type ReplyCheck, type ReplyLog} from './room-reply.js'
+import type {RoomClock, RoomDeadline} from './room-deadline.js'
 
 /** What an account approved for this device: room abilities and the storage the rooms live in. */
 export interface AccountSession{
@@ -44,6 +46,7 @@ export interface RoomsOptions{
   /** Join every room of the account, not only those this device created or was invited to (the web app). */
   allRooms?:boolean
   now?:()=>number
+  clock?:()=>RoomClock
 }
 export interface Rooms{
   /** did:key of this device. */
@@ -62,7 +65,8 @@ export interface Rooms{
   invites(room?:string):Promise<InviteInfo[]>
   inviteOff(inviteId:string):Promise<void>
   removeMember(room:string,member:string):Promise<void>
-  send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown):Promise<Post>
+  send(room:string,text:string,mentions?:string[],replyTo?:string,task?:Post['task'],a2a?:unknown,reply?:ReplyOptions):Promise<Post>
+  replyState(room:string,target:string):Promise<{answeredAt?:number; recovered:boolean; blocked?:{until?:number}}>
   /**
    * What is saved of the invite with this id (`parseInviteStub`), when this device joined with it or started to. Look here
    * before opening the link: the link of a one-person invite closes once it was used.
@@ -117,8 +121,10 @@ interface State{
   /** Invites whose saved link could not be carried over from an older Courier, until each is turned off. */
   unread?:string[]
   notices?:string[]
+  replies?:Record<string,ReplyLog>
 }
 interface Entry extends Omit<StoredRoom,'client'>{client:RoomClient;dirty?:boolean}
+interface ReplyOptions{deadline:RoomDeadline;claimed:boolean}
 
 /** What members send each other inside a room. Every body names its sender. */
 type Body=
@@ -246,6 +252,7 @@ async function loadState(vault:Vault,seed:Uint8Array|undefined):Promise<State>{
 
 export async function openRooms(o:RoomsOptions):Promise<Rooms>{
   const now=o.now??Date.now
+  const clock:()=>RoomClock=o.clock??(()=>({now:now(),uptime:0}))
   const from:From={name:label(o.name,'The name'),role:o.role}
   const s=await loadState(o.vault,o.seed)
   const me=s.device.id
@@ -406,9 +413,48 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
     const known=new Set(r.roster.map(x=>x.did))
     for(const x of saved)if(!known.has(x.did)&&typeof x.did==='string'&&cleanFrom(x))r.roster.push(x)
   }
-  async function post(r:Entry,body:Body){
+  async function reconcile(node:RoomNode,epoch:number,log:ReplyLog):Promise<ReplyCheck>{
+    if(!log.pending)return {kind:'free'}
+    const result=await checkDelivery(node,epoch,log.pending,clock())
+    if(result.kind==='answered'){
+      log.answeredAt=now();delete log.pending;await save()
+    }
+    return result
+  }
+  async function post(r:Entry,body:Body,reply?:ReplyOptions){
     const node=await nodeOf(r), got:Message[]=[]
-    try{await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,received:m=>{got.push(...m)}})}finally{await receive(r,got)}
+    const flush=async()=>{if(got.length)await receive(r,got.splice(0))}
+    const target=body.t==='post'?body.post.replyTo:undefined
+    const log=reply&&target?((s.replies??={})[`${r.client.room}/${target}`]??={}):undefined
+    const journal:client.SendJournal|undefined=log&&reply?{
+      async recover(epoch){
+        await flush()
+        const result=await reconcile(node,epoch,log)
+        if(result.kind==='blocked')throw pendingReplyError(result.until)
+        if((reply.claimed||result.kind==='answered')&&log.answeredAt!==undefined)throw answeredReplyError(log.answeredAt)
+        return result.kind==='free'?result.row:undefined
+      },
+      async beforeCreate(epoch,key,packet){
+        const pending=log.pending??={...reply.deadline,attempts:[]}
+        Object.assign(pending,reply.deadline)
+        const sent=clock()
+        pending.attempts.push({key,epoch,hash:packetHash(packet),at:sent.now,boot:sent.boot,atUptime:sent.uptime})
+        await flush() // Save the posts read during catch-up with the state that marks them seen.
+        await save() // The sending ratchet and attempt become durable together, before create.
+      },
+      async occupied(key){
+        const packet=await node.get(key)
+        if(packet===undefined)throw pendingReplyError()
+        const hash=packetHash(packet),pending=log.pending!
+        if(pending.attempts.some(a=>a.key===key&&a.hash===hash)){
+          log.answeredAt=now();delete log.pending;await save()
+          throw answeredReplyError(log.answeredAt)
+        }
+        pending.attempts=pending.attempts.filter(a=>a.key!==key)
+      },
+    }:undefined
+    try{await client.send(node,r.client,JSON.stringify(body),{...recipients,persist:save,journal,received:m=>{got.push(...m)}})}finally{await flush()}
+    if(log){log.answeredAt=now();delete log.pending}
   }
   /** Run a change to the room. What the others wrote meanwhile is read with it, not lost. */
   async function change<T>(r:Entry,fn:(node:RoomNode,opts:{recipients?:RecipientVerifiers;received:(m:Message[])=>void})=>Promise<T>):Promise<T>{
@@ -805,7 +851,13 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       await save();emit()
       if(failed)throw failed.error
     }),
-    send:(room,text,mentions=[],replyTo,task,a2a)=>run(async()=>{
+    replyState:(room,target)=>run(async()=>{
+      const r=entry(room),log=s.replies?.[`${room}/${target}`]
+      const result=log?.pending?await nodeOf(r).then(node=>reconcile(node,r.client.state.epoch,log),()=>({kind:'blocked',until:undefined} as const)):undefined
+      const answeredAt=log?.answeredAt??s.messages.find(p=>p.room===room&&p.replyTo===target&&p.sender===self)?.at
+      return {answeredAt,recovered:result?.kind==='answered',...(result?.kind==='blocked'?{blocked:{until:result.until}}:{})}
+    }),
+    send:(room,text,mentions=[],replyTo,task,a2a,reply)=>run(async()=>{
       const r=entry(room)
       if(typeof text!=='string'||(!text.trim()&&!task)||text.length>MAX_TEXT)bad(`A message needs 1 to ${MAX_TEXT} characters.`)
       const people=new Set(peopleOf(r).map(p=>p.id))
@@ -817,8 +869,12 @@ export async function openRooms(o:RoomsOptions):Promise<Rooms>{
       const p:Post={id,room,sender:self,text,at,mentions:named,...(replyTo!==undefined?{replyTo}:{}),...(t?{task:t}:{}),a2a:a2a??defaultA2A(r.account,self,from.role,room,id,at,text,replyTo,t)}
       const {room:_r,sender:_s,...body}=p
       if(r.client.behind)await rejoin(r)
-      await post(r,{t:'post',from,post:body})
+      await post(r,{t:'post',from,post:body},reply)
       keep(p)
+      if(s.replies&&s.messages.length===MAX_MESSAGES){
+        const visible=new Set(s.messages.map(m=>`${m.room}/${m.id}`))
+        for(const [key,log] of Object.entries(s.replies))if(!log.pending&&!visible.has(key))delete s.replies[key]
+      }
       await save();emit()
       return structuredClone(p)
     }),

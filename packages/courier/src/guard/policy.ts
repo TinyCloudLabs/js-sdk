@@ -616,7 +616,7 @@ function classifyCourier(args: Word[], sc: Scope): void {
   if (COURIER_HUMAN_ONLY.has(sub)) {
     return never(sc, `courier ${sub} is for humans (pairing, grants, the wake budget, the watcher, the broker credential and the guard settings are never touched by an agent)`);
   }
-  if (!['manifest', 'send', 'inbox', 'read', 'task', 'request', 'orders', 'approval', 'run-approved'].includes(sub)) return unresolved(sc.sh, 'Courier subcommand is outside the agent allowlist');
+  if (!['manifest', 'send', 'inbox', 'read', 'claim', 'reply', 'unclaim', 'task', 'request', 'orders', 'approval', 'run-approved'].includes(sub)) return unresolved(sc.sh, 'Courier subcommand is outside the agent allowlist');
   if (sub === 'approval' && !parsed.has('peek')) {
     return never(sc, 'courier approval without --peek would use the approval up; check with --peek, and run the approved action with `courier run-approved <requestId>`');
   }

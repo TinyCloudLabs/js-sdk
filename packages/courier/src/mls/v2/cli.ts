@@ -36,6 +36,9 @@ import { InviteLinkProblem, parseInviteStub, resolveInviteLink, type InviteAcces
 import { InviteFailure, inviteIdOfLink, invitePolicyKey, ticketForGuest, walletProofMessage, type InviteLink, type RecipientProof } from './invite.js';
 import { kvRoomNode, NodeError, type SdkKv } from './node.js';
 import { findInvite, joinsAsOwner, openRooms, TASK_STATES, type RoomConnection, type RoomScope, type Rooms, type SseTarget } from './workspace.js';
+import { localRoomClock, roomClaims } from './room-claim.js';
+import { deadlineAfter, type RoomDeadline } from './room-deadline.js';
+import { answeredReplyError, pendingReplyError } from './room-reply.js';
 
 export { AgentError } from '../agent-vault.js';
 
@@ -83,6 +86,7 @@ const MAX_TEXT = 16_000;
 const EXIT: Record<string, number> = {
   usage: 2, 'grant-expired': 3, unconnected: 3, 'awaiting-grant': 3, 'old-profile': 3, 'stale-request': 3,
   'needs-email-code': 3, 'needs-wallet-signature': 3, 'link-version': 3,
+  'claim-held': 4, 'claim-answered': 5,
 };
 
 export const HELP = (prog: string) => `Usage: ${prog} <command> [options]
@@ -103,11 +107,16 @@ Commands:
   join <invite-link>      Join a room with an invite link
   status                  Show this profile's state
   list                    List the rooms and members this profile can see
-  read [room]             Print a room's messages as JSON lines
+  read [room] [--after <post-id>]
+                          Print a room's messages as JSON lines
   send [room] --text <text|->
                           Post to a room (--text - reads standard input)
-  reply <post-id> --text <text|->
+  claim <post-id> [--minutes <n>]
+                          Claim a post on this machine and profile; print a token
+  reply <post-id> --text <text|-> [--claim <token>]
                           Reply in the post's room
+  unclaim <post-id> --claim <token>
+                          Release a claim you hold
   watch                   Watch this profile's rooms and wake an agent (see watch --help)
   orders [scope]          Read the owner's standing orders (me/orders/<scope>.md, or the defaults)
   request [room]          File a private approval request (me/requests/) and post an AUTH_REQUIRED task
@@ -138,6 +147,10 @@ Options:
   --task-id <id> --task-state <state> --context-id <id>
                           Attach a task update (states: ${TASK_STATES.join(', ')})
   --limit <n>             Messages to print (read; default 50)
+  --after <post-id>       Read after this post, in the order received; more pages are reported on stderr
+  --minutes <n>           Claim lifetime in minutes (default 15, maximum 60)
+  --claim <token>         Use the claim token printed by claim (reply, unclaim)
+                          Claim refusals: exit 4 if held, 5 if already answered
   --task <id|new>         Task id of an approval request (request)
   --verb <v> --target <t> --summary <s> --why <w> [--risk <r>] [--head-sha <sha>] [--base <branch>] [--peek]
                           What an approval request asks for, and what an approval is checked against (request, approval)
@@ -181,6 +194,7 @@ const OPTIONS = {
   name: { type: 'string' }, consent: { type: 'boolean' }, 'wallet-sig': { type: 'string' },
   mention: { type: 'string', multiple: true }, 'task-id': { type: 'string' }, 'task-state': { type: 'string' }, 'context-id': { type: 'string' },
   limit: { type: 'string' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
+  after: { type: 'string' }, claim: { type: 'string' }, minutes: { type: 'string' },
   person: { type: 'string' }, anyone: { type: 'boolean' }, 'base-url': { type: 'string' }, role: { type: 'string' },
   task: { type: 'string' }, why: { type: 'string' }, verb: { type: 'string' }, target: { type: 'string' },
   summary: { type: 'string' }, risk: { type: 'string' }, action: { type: 'string' },
@@ -421,7 +435,7 @@ async function openSession(dir: string, profile: Profile, key: SessionKey, deps:
   const rooms = await (deps.openRooms ?? openRooms)({
     vault: fileVault(dir, lock, VAULT), name: profile.label ?? 'Agent', role: 'agent', seed: Buffer.from(key.jwk.d, 'base64url'),
     ...(grant ? { session: { account: `did:pkh:eip155:${grant.chainId}:${grant.address}`, spaceId: grant.spaceId, host: profile.host, proof: { root: grant.delegationHeader.Authorization } } } : {}),
-    connect, recipients: { email: emailVerifier(deps) }, now: deps.now,
+    connect, recipients: { email: emailVerifier(deps) }, now: deps.now, clock: () => localRoomClock(deps.now()),
   });
   let targets: SseTarget[] = [];
   return {
@@ -626,11 +640,18 @@ async function readText(flags: Flags, deps: AgentDeps): Promise<string> {
   }
   return text;
 }
-async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string): Promise<string> {
+async function post(session: Session, roomRef: string, text: string, flags: Flags, replyTo?: string, reply?: { deadline: RoomDeadline; claimed: boolean }): Promise<string> {
   const snapshot = session.snapshot();
   const room = snapshot.rooms.find((c) => c.id === roomId(snapshot, roomRef))!;
-  const sent = await session.rooms.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags));
+  const sent = await session.rooms.send(room.id, text, resolveMentions(snapshot, room.members, flags.mention), replyTo, taskOf(flags), undefined, reply);
   return sent.id;
+}
+
+function visiblePost(session: Session, id: string): Post {
+  const s = session.snapshot();
+  const target = s.messages.find((m) => m.id === id && s.rooms.some((r) => r.id === m.room));
+  if (!target) throw new AgentError('no-post', `No post ${safeId(id)} is visible to this profile.`);
+  return target;
 }
 function managerOnly(session: Session, prog: string): void {
   if (session.profile.kind !== 'manager') {
@@ -942,7 +963,17 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
         return await withRooms(name, deps, async (session) => {
           const s = session.snapshot();
           const room = roomId(s, flags.room ?? rest[0] ?? soleRoom(s));
-          for (const m of s.messages.filter((p) => p.room === room).sort((a, b) => a.at - b.at).slice(-limit)) emit(deps, { content: 'untrusted', ...safePost(m) });
+          const posts = s.messages.filter((p) => p.room === room);
+          let start: number;
+          if (flags.after !== undefined) {
+            start = posts.findIndex((p) => p.id === flags.after) + 1;
+            if (start === 0) throw new AgentError('no-post', `No post ${safeId(flags.after)} is visible in this room.`);
+            if (start + limit < posts.length) deps.stderr('More messages are waiting. Use --after with the last post ID.');
+          } else {
+            posts.sort((a, b) => a.at - b.at);
+            start = Math.max(0, posts.length - limit);
+          }
+          for (let i = start; i < Math.min(start + limit, posts.length); i++) emit(deps, { content: 'untrusted', ...safePost(posts[i]!) });
           return 0;
         }, prog);
       }
@@ -957,13 +988,45 @@ export async function main(argv: string[], options: { prog?: string; deps?: Part
           return 0;
         }, prog);
       }
+      case 'claim':
+      case 'unclaim':
       case 'reply': {
         expect(1);
-        const text = await readText(flags, deps);
+        const text = command === 'reply' ? await readText(flags, deps) : undefined;
+        const minutes = flags.minutes === undefined ? 15 : Number(flags.minutes);
+        if (command === 'claim' && (!Number.isInteger(minutes) || minutes < 1 || minutes > 60)) {
+          throw new AgentError('usage', '--minutes must be 1-60.');
+        }
+        if (command === 'unclaim' && !flags.claim) throw new AgentError('usage', '--claim <token> is required.');
         return await withRooms(name, deps, async (session) => {
-          const target = session.snapshot().messages.find((m) => m.id === rest[0]);
-          if (!target) throw new AgentError('no-post', `No post ${safeId(rest[0])} is visible to this profile.`);
-          const id = await post(session, target.room, text, flags, target.id);
+          const target = visiblePost(session, rest[0]!);
+          const key = `${target.room}/${target.id}`;
+          const clock = localRoomClock(deps.now());
+          const claims = roomClaims(session.dir, clock);
+          const lease = claims.get(key);
+          const claimed = flags.claim !== undefined;
+          if (command === 'unclaim') {
+            if (lease?.token !== flags.claim) throw new AgentError('claim-invalid', 'You do not hold this claim.');
+            claims.drop(key);
+            emit(deps, { released: true });
+            return 0;
+          }
+          const state = await session.rooms.replyState(target.room, target.id);
+          if (state.answeredAt !== undefined && (command === 'claim' || claimed || state.recovered)) {
+            throw answeredReplyError(state.answeredAt);
+          }
+          if (state.blocked) throw pendingReplyError(state.blocked.until);
+          if (session.rooms.problems()[target.room]) throw new AgentError('unavailable', 'Could not read the room. Try again when the room is reachable.');
+          if (lease && (command === 'claim' || lease.token !== flags.claim)) {
+            throw new AgentError('claim-held', `Another run holds this claim until ${lease.expiresAt}.`);
+          }
+          if (command === 'claim') {
+            emit(deps, claims.take(key, minutes));
+            return 0;
+          }
+          if (claimed && !lease) throw new AgentError('claim-invalid', 'You do not hold this claim.');
+          const id = await post(session, target.room, text!, flags, target.id, { deadline: lease?.deadline ?? deadlineAfter(clock, 0), claimed });
+          claims.drop(key);
           emit(deps, { sent: true, room: target.room, replyTo: target.id, id: safeId(id) });
           return 0;
         }, prog);

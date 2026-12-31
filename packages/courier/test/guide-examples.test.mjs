@@ -122,6 +122,9 @@ test('documented unified MLS CLI guide examples work on both standalone courier 
       ['credential', '--help'],
       ['send', '--help'],
       ['read', '--help'],
+      ['claim', '--help'],
+      ['reply', '--help'],
+      ['unclaim', '--help'],
       ['watch', '--help'],
     ]) {
       const r = runBin(binPath, [...prefix, ...helpArgs], home);
