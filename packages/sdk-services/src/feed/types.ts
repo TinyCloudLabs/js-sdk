@@ -79,6 +79,29 @@ export interface NewFeedMessage extends FeedResponseIdentity {
   createdAt: string;
 }
 
+export type FeedRatingVote = "up" | "down" | "clear";
+
+export interface FeedCardRatingPayloadData {
+  vote: FeedRatingVote;
+  reason?: string;
+  /** Well-formed, trimmed, single-line normalized, <= 280 UTF-16 code units; disallowed when vote === "clear". */
+  note?: string;
+  /** Advisory reference to a previous feed.rating responseId (1..128 safe ID chars); active vote resolves by highest sequence. */
+  supersedesResponseId?: string;
+}
+
+export interface FeedCardRatingPayload {
+  type: "feed.rating";
+  version: 1;
+  data: FeedCardRatingPayloadData;
+}
+
+export interface ParsedFeedCardRating {
+  vote: FeedRatingVote;
+  reason?: string;
+  note?: string;
+}
+
 export interface FeedResponse extends Omit<NewFeedResponse, "kind"> {
   kind: NewFeedResponse["kind"] | "message";
   sequence: number;
