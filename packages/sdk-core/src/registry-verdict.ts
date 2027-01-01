@@ -53,6 +53,8 @@ export interface RegistryHost {
   readonly source: RegistryHostSource;
   /** Expiry of the node record the origins came from, when it has one. */
   readonly expiresAt?: string;
+  /** How a signed v2 record lists the node for the requested space. */
+  readonly mode?: "read-write" | "read-only";
 }
 
 export type RegistryUnavailableReason =

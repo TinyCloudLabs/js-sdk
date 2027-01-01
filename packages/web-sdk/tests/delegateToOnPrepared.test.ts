@@ -48,9 +48,13 @@ afterAll(() => {
 
 const BOB_DID = "did:pkh:eip155:1:0x00000000000000000000000000000000000000BB";
 const OWNER = "0x0000000000000000000000000000000000000001";
+const NODE_DID = "did:key:z6MkwebNode";
 const SPACE = `tinycloud:pkh:eip155:1:${OWNER}:default`;
 
 let events: string[] = [];
+let signedStarts: unknown[] = [];
+/** What the node's `/info` lists. */
+let nodeFeatures: string[] = [];
 let registry: UnregisteredLocationRegistry;
 let activation: Bun.Server<undefined>;
 
@@ -69,8 +73,9 @@ mock.module("@tinycloud/web-sdk-wasm", () => ({
     ensureEip55: (address: string) => address,
     makeSpaceId: (address: string, chainId: number, prefix: string) =>
       `tinycloud:pkh:eip155:${chainId}:${address}:${prefix}`,
-    createDelegation: () => {
+    createDelegation: (...args: unknown[]) => {
       events.push("sign");
+      signedStarts.push(args[5]);
       return {
         delegation: "web-ucan-delegation",
         cid: "bafyweb",
@@ -149,7 +154,7 @@ async function makeSignedInWeb(): Promise<InstanceType<typeof TinyCloudWeb>> {
   await internals._initPromise;
   Object.assign(internals._node, {
     auth: {
-      resolveResourceDestinations: async () => [{ url: activation.url.origin }],
+      resolveResourceDestinations: async () => [{ url: activation.url.origin, nodeDid: NODE_DID }],
       tinyCloudSession: {
         address: OWNER,
         chainId: 1,
@@ -176,11 +181,16 @@ const permission = {
 
 beforeEach(() => {
   events = [];
+  nodeFeatures = [];
+  signedStarts = [];
   registry = startUnregisteredLocationRegistry();
   activation = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/info") return Response.json({ nodeId: NODE_DID, features: nodeFeatures });
+      if (pathname.endsWith("/node-keys")) return Response.json({ nodeDid: NODE_DID });
       events.push(`fetch:${request.url}`);
       return new Response(JSON.stringify({ activated: [], skipped: [] }), {
         status: 200,
@@ -226,4 +236,17 @@ test("tcw.delegateTo rejects with the onPrepared error and never activates", asy
   ).rejects.toBe(failure);
 
   expect(events).toEqual(["sign", "hook"]);
+});
+
+test("tcw.delegateTo signs one grant, adding a default start only on a node that lists the feature", async () => {
+  for (const [features, starts] of [[["delegation-inherited-start-v1"], true], [[], false]] as const) {
+    nodeFeatures = [...features];
+    signedStarts = [];
+    events = [];
+    const before = Math.floor(Date.now() / 1000);
+    await (await makeSignedInWeb()).delegateTo(BOB_DID, [permission]);
+    expect(signedStarts).toEqual([starts ? expect.any(Number) : undefined]);
+    if (starts) expect(Math.abs((signedStarts[0] as number) - (before - 60))).toBeLessThanOrEqual(1);
+    expect(events.map((event) => event.replace(/:.*\//, ":"))).toEqual(["sign", "fetch:delegate"]);
+  }
 });

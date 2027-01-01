@@ -5,6 +5,7 @@ import {
   isSecretKeyEntry,
   legacyParamsToPermissionEntries,
   resolveExpiryMs,
+  signedGrantStartSecs,
 } from "./delegateToHelpers";
 
 describe("legacyParamsToPermissionEntries", () => {
@@ -208,5 +209,37 @@ describe("isSecretKeyEntry", () => {
 
   test("returns false for non-encryption services", () => {
     expect(isSecretKeyEntry({ service: "tinycloud.kv", space: "secrets", path: "vault/", actions: ["get"] })).toBe(false);
+  });
+});
+
+describe("signedGrantStartSecs", () => {
+  const siwe = (line: string) => `tinycloud.test wants you to sign in with your Ethereum account:
+0x71C7656EC7ab88b098defB751B7401B5f6d8976F
+
+Sign in.
+
+URI: https://tinycloud.test
+Version: 1
+Chain ID: 1
+Nonce: 32891756
+Issued At: 2026-05-05T00:00:00.000Z
+Expiration Time: 2026-05-06T00:00:00.000Z${line}`;
+  const ucan = (payload: string) => `e30.${Buffer.from(payload).toString("base64url")}.c2ln`;
+
+  test("reads a UCAN's nbf, keeping a fraction, whatever other text the payload holds", () => {
+    expect(signedGrantStartSecs(ucan('{"nbf":1780000000.25,"fct":["zażółć ~~~???"]}'))).toBe(1780000000.25);
+    expect(signedGrantStartSecs(`Bearer ${ucan('{"nbf":1780000000}')}`)).toBe(1780000000);
+  });
+
+  test("reads the Not Before of a wallet-signed grant's message, not its Issued At", () => {
+    expect(signedGrantStartSecs("cacao", siwe("\nNot Before: 2026-05-05T00:00:01.500Z"))).toBe(Date.parse("2026-05-05T00:00:01.500Z") / 1000);
+    expect(signedGrantStartSecs("cacao", siwe(""))).toBeUndefined();
+  });
+
+  test("a grant that carries no start, or cannot be read, has none", () => {
+    for (const authorization of ["", "cacao", "a.b.c", ucan("null"), ucan("{}"), ucan('{"nbf":"1780000000"}'), ucan('{"nbf":null}')]) {
+      expect(signedGrantStartSecs(authorization)).toBeUndefined();
+    }
+    expect(signedGrantStartSecs("cacao", "not a siwe message")).toBeUndefined();
   });
 });

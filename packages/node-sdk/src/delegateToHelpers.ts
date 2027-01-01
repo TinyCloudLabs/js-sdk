@@ -164,3 +164,42 @@ export function extractSiweExpiration(siwe: string): Date | undefined {
 export function wholeSecondExpiry(parentExpiry: Date): Date {
   return new Date(Math.floor(parentExpiry.getTime() / 1000) * 1000);
 }
+
+/** How far before now `delegateTo` starts a delegation when the caller gives no `notBefore`. */
+export const DEFAULT_NOT_BEFORE_BACKDATE_SECS = 60;
+
+/**
+ * The start a grant was signed with, in seconds since the epoch (fractions kept): a compact UCAN's `nbf`, or the
+ * `Not Before` of `siwe`, the message of a wallet-signed grant. `undefined` when the grant carries no start or cannot be
+ * read here; the node, which reads the signed bytes itself, then has the last word.
+ */
+export function signedGrantStartSecs(authorization: string, siwe?: string): number | undefined {
+  const parts = authorization.replace(/^Bearer\s+/i, "").split(".");
+  try {
+    if (parts.length === 3) {
+      const payload: unknown = JSON.parse(
+        new TextDecoder().decode(Uint8Array.from(atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))),
+      );
+      const nbf = (payload as { nbf?: unknown } | null)?.nbf;
+      return typeof nbf === "number" && Number.isFinite(nbf) ? nbf : undefined;
+    }
+    const notBefore = siwe === undefined ? undefined : new SiweMessage(siwe).notBefore;
+    const ms = notBefore === undefined ? Number.NaN : Date.parse(notBefore);
+    return Number.isNaN(ms) ? undefined : ms / 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The start `delegateTo` signs when the caller gives none: {@link DEFAULT_NOT_BEFORE_BACKDATE_SECS} before now, but
+ * never before a start its parent was signed with (rounded up, so whole seconds never fall before it). `undefined`, for
+ * no start, when that would be later than `latestMs`.
+ */
+export function defaultNotBeforeSecs(parentStarts: readonly (number | undefined)[], nowMs: number, latestMs: number): number | undefined {
+  const start = parentStarts.reduce<number>(
+    (latest, parent) => parent === undefined ? latest : Math.max(latest, Math.ceil(parent)),
+    Math.floor(nowMs / 1000) - DEFAULT_NOT_BEFORE_BACKDATE_SECS,
+  );
+  return start * 1000 <= latestMs ? start : undefined;
+}

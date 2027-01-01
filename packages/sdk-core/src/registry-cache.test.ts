@@ -99,7 +99,7 @@ test("each warm routing decision awaits a coalesced refresh and immediately appl
   await Promise.resolve();
   expect(settled).toBe(0);
   reply.resolve(new Response(await body(12, "read-only")));
-  expect((await read).hosts).toEqual([{ nodeDid, urls: ["https://test-node.invalid"], source: "offchain" }]);
+  expect((await read).hosts).toEqual([{ nodeDid, urls: ["https://test-node.invalid"], source: "offchain", mode: "read-only" }]);
   expect(await write).toMatchObject({ code: "node_not_found" });
   expect(requests).toBe(1);
   let nextRequests = 0;

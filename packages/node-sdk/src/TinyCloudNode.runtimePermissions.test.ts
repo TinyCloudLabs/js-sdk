@@ -1134,8 +1134,8 @@ describe("TinyCloudNode runtime permission delegations", () => {
     });
     const activated: string[] = [];
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = withRegistryMetadata((async (_input: RequestInfo | URL, init?: RequestInit) => {
-      activated.push(new Headers(init?.headers).get("Authorization") ?? "");
+    globalThis.fetch = withRegistryMetadata((async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/delegate")) activated.push(new Headers(init?.headers).get("Authorization") ?? "");
       return new Response(JSON.stringify({ activated: ["x"] }), {
         status: 200,
         headers: { "content-type": "application/json" },

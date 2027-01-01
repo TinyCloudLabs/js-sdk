@@ -1167,27 +1167,25 @@ export async function resolveRegistryResource(
     throw new NodeNotFoundError(subject, verdict, { resource, access });
   };
 
-  let targetDids: string[];
+  let targets: readonly { readonly did: string; readonly mode?: "read-write" | "read-only" }[];
   if (access === "encryption") {
     if (record.encryptionNode === null) return denyRoute();
-    targetDids = [record.encryptionNode];
+    targets = [{ did: record.encryptionNode }];
   } else {
     const space = record.spaces.find(({ space: signedSpace }) => sameSpaceIdentifier(signedSpace, resource));
     if (space === undefined) return denyRoute();
-    targetDids = space.nodes
-      .filter(({ mode }) => access !== "write" || mode === "read-write")
-      .map(({ did }) => did);
+    targets = space.nodes.filter(({ mode }) => access !== "write" || mode === "read-write");
   }
 
   const nodeByDid = new Map(record.nodes.map((node) => [node.did, node.url]));
-  const hosts = targetDids.map((nodeDid) => {
+  const hosts = targets.map(({ did: nodeDid, mode }) => {
     const url = nodeByDid.get(nodeDid);
     if (url === undefined) {
       throw new RegistryUnavailableError(subject, undefined, {
         message: "verified membership references a missing node",
       });
     }
-    return { nodeDid, urls: [url], source: "offchain" as const };
+    return { nodeDid, urls: [url], source: "offchain" as const, ...(mode === undefined ? {} : { mode }) };
   });
   if (hosts.length === 0) return denyRoute();
   warnRegistryCachedSettings(verdict, options);
